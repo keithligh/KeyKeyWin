@@ -16,11 +16,14 @@ OVLoaderUserPersistence::OVLoaderUserPersistence(const string& userDatabasePath)
 {
     m_userDatabase = OVSQLiteConnection::Open(userDatabasePath);
     if (m_userDatabase) {
+        sqlite3_busy_timeout(m_userDatabase->connection(), 200);
+#ifdef OVLOADER_USE_SQLITE_CRYPTO
         pair<char*, size_t> cle = ObtenirUserDonneCle();
         if (cle.first) {
             sqlite3_key(m_userDatabase->connection(), cle.first, (int)cle.second);
             free(cle.first);
         }
+#endif
     }
     else {
         m_userDatabase = OVSQLiteConnection::Open(":memory:");
@@ -89,6 +92,7 @@ pair<string, time_t> OVLoaderUserPersistence::fetchValueWithTimestampByKey(OVSQL
         while (find->step() == SQLITE_ROW) {
             result.second = OVDateTimeHelper::GetTimeIntervalSince1970FromString(find->textOfColumn(0));
         }
+        delete find;
     }    
     
     return result;

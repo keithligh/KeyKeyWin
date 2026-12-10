@@ -1,0 +1,15 @@
+.antigravity/
+build/
+build-x64/
+build-x86/
+dist/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.tlog
+*.log
+.cache/
+__pycache__/
+*.pyc

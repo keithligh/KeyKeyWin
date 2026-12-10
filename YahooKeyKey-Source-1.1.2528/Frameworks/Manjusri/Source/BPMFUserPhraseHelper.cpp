@@ -7,7 +7,9 @@ file for terms.
 #include "BPMFUserPhraseHelper.h"
 #include "Mandarin.h"
 #include "StringVectorHelper.h"
+#ifdef OVIMSMARTMANDARIN_USE_SQLITE_CRYPTO
 #include "Minotaur.h"
+#endif
 
 #ifdef OVIMSMARTMANDARIN_USE_SQLITE_CRYPTO
 using namespace std;
@@ -142,6 +144,7 @@ bool BPMFUserPhraseHelper::Import(OVSQLiteConnection* db, const string& filename
         dbHex += line;
     }
     
+#ifdef OVIMSMARTMANDARIN_USE_SQLITE_CRYPTO
     pair<char*, size_t> binData = Minotaur::Minos::BinaryFromHexString(dbHex);
     if (binData.first) {
 		string cacheImportTempFile = OVDirectoryHelper::GenerateTempFilename();
@@ -152,14 +155,64 @@ bool BPMFUserPhraseHelper::Import(OVSQLiteConnection* db, const string& filename
             
             int result = 0;
             result = db->execute("ATTACH DATABASE %Q AS export KEY %Q", cacheImportTempFile.c_str(), MANJUSRI_EXPORT_KEY);
-            result = db->execute("DELETE FROM user_bigram_cache");
-            result = db->execute("INSERT INTO user_bigram_cache (qstring, previous, current, probability) SELECT qstring, previous, current, probability FROM export.user_bigram_cache");
-            result = db->execute("DELETE FROM user_candidate_override_cache");
-            result = db->execute("INSERT INTO user_candidate_override_cache (qstring, current) SELECT qstring, current FROM export.user_candidate_override_cache");
-            result = db->execute("DETACH DATABASE export");            
+            if (result == SQLITE_OK) {
+                if (db->hasTable("user_bigram_cache")) {
+                    db->execute("DELETE FROM user_bigram_cache");
+                    db->execute("INSERT INTO user_bigram_cache (qstring, previous, current, probability) SELECT qstring, previous, current, probability FROM export.user_bigram_cache");
+                }
+                if (db->hasTable("user_candidate_override_cache")) {
+                    db->execute("DELETE FROM user_candidate_override_cache");
+                    db->execute("INSERT INTO user_candidate_override_cache (qstring, current) SELECT qstring, current FROM export.user_candidate_override_cache");
+                }
+                db->execute("DETACH DATABASE export");
+            }
 			OVPathHelper::RemoveEverythingAtPath(cacheImportTempFile);
         }
+        free(binData.first);
     }
+#else
+    if (!dbHex.empty()) {
+        vector<unsigned char> decoded;
+        decoded.reserve(dbHex.size() / 2);
+        int hi = -1;
+        for (size_t i = 0; i < dbHex.size(); ++i) {
+            char c = dbHex[i];
+            int val = -1;
+            if (c >= '0' && c <= '9') val = c - '0';
+            else if (c >= 'a' && c <= 'f') val = 10 + (c - 'a');
+            else if (c >= 'A' && c <= 'F') val = 10 + (c - 'A');
+            else continue;
+            if (hi < 0) {
+                hi = val;
+            } else {
+                decoded.push_back(static_cast<unsigned char>((hi << 4) | val));
+                hi = -1;
+            }
+        }
+        if (!decoded.empty()) {
+            string cacheImportTempFile = OVDirectoryHelper::GenerateTempFilename();
+            FILE* f = OVFileHelper::OpenStream(cacheImportTempFile, "wb");
+            if (f) {
+                fwrite(&decoded[0], 1, decoded.size(), f);
+                fclose(f);
+
+                int result = db->execute("ATTACH DATABASE %Q AS export", cacheImportTempFile.c_str());
+                if (result == SQLITE_OK) {
+                    if (db->hasTable("user_bigram_cache")) {
+                        db->execute("DELETE FROM user_bigram_cache");
+                        db->execute("INSERT INTO user_bigram_cache (qstring, previous, current, probability) SELECT qstring, previous, current, probability FROM export.user_bigram_cache");
+                    }
+                    if (db->hasTable("user_candidate_override_cache")) {
+                        db->execute("DELETE FROM user_candidate_override_cache");
+                        db->execute("INSERT INTO user_candidate_override_cache (qstring, current) SELECT qstring, current FROM export.user_candidate_override_cache");
+                    }
+                    db->execute("DETACH DATABASE export");
+                }
+                OVPathHelper::RemoveEverythingAtPath(cacheImportTempFile);
+            }
+        }
+    }
+#endif
     
 
     delete insert;
@@ -197,11 +250,19 @@ bool BPMFUserPhraseHelper::Export(OVSQLiteConnection* db, const string& filename
     
 	string cacheExportTempFile = OVDirectoryHelper::GenerateTempFilename();
 	
+#ifdef OVIMSMARTMANDARIN_USE_SQLITE_CRYPTO
     db->execute("ATTACH DATABASE %Q AS export KEY %Q", cacheExportTempFile.c_str(), MANJUSRI_EXPORT_KEY);
+#else
+    db->execute("ATTACH DATABASE %Q AS export", cacheExportTempFile.c_str());
+#endif
     db->execute("CREATE TABLE export.user_bigram_cache (qstring, previous, current, probability)");
     db->execute("CREATE TABLE export.user_candidate_override_cache (qstring, current)");
-    db->execute("INSERT INTO export.user_bigram_cache (qstring, previous, current, probability) SELECT qstring, previous, current, probability FROM user_bigram_cache");
-    db->execute("INSERT INTO export.user_candidate_override_cache (qstring, current) SELECT qstring, current FROM user_candidate_override_cache");
+    if (db->hasTable("user_bigram_cache")) {
+        db->execute("INSERT INTO export.user_bigram_cache (qstring, previous, current, probability) SELECT qstring, previous, current, probability FROM user_bigram_cache");
+    }
+    if (db->hasTable("user_candidate_override_cache")) {
+        db->execute("INSERT INTO export.user_candidate_override_cache (qstring, current) SELECT qstring, current FROM user_candidate_override_cache");
+    }
     db->execute("DETACH DATABASE export");
     
     pair<char*, size_t> data = OVFileHelper::SlurpFile(cacheExportTempFile);
@@ -223,6 +284,7 @@ bool BPMFUserPhraseHelper::Export(OVSQLiteConnection* db, const string& filename
         }
         
         ofs << endl << "</database>" << endl;
+        free(data.first);
     }
     
     ofs.close();        

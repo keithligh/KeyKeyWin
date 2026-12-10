@@ -21,7 +21,7 @@ namespace OpenVanilla {
 
     class StaticPack {
     public:
-        static const vector<pair<OVModulePackage*, string> > StaticPack::InitializedModulePackages(OVPathInfo* pathInfo, OVLoaderService* loaderService);
+        static const vector<pair<OVModulePackage*, string> > InitializedModulePackages(OVPathInfo* pathInfo, OVLoaderService* loaderService);
     };    
 };
 

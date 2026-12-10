@@ -1,0 +1,232 @@
+//
+// PhraseBridge.cpp
+// C-ABI user phrase database bridge backed by Manjusri::BPMFUserPhraseHelper & SQLite.
+//
+
+#include "PhraseBridge.h"
+#include "KeyKeyEngine.h"
+
+#include <OpenVanilla.h>
+#include <Mandarin.h>
+#include <BPMFUserPhraseHelper.h>
+
+#include <cstring>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace OpenVanilla;
+using namespace Formosa::Mandarin;
+using namespace Manjusri;
+using namespace KeyKeyWin;
+
+namespace {
+
+void CopyWideString(const std::wstring& src, wchar_t* dst, int cap) {
+    if (!dst || cap <= 0) {
+        return;
+    }
+    size_t n = (src.size() < static_cast<size_t>(cap - 1)) ? src.size() : static_cast<size_t>(cap - 1);
+    if (n > 0) {
+        std::wmemcpy(dst, src.data(), n);
+    }
+    dst[n] = L'\0';
+}
+
+OVSQLiteConnection* OpenOrInitUserDb(const wchar_t* userDbPath) {
+    if (!userDbPath || !*userDbPath) {
+        return nullptr;
+    }
+    std::string pathUtf8 = KeyKeyEngineRuntime::WideToUtf8(userDbPath);
+    std::string parentDir = OVPathHelper::DirectoryFromPath(pathUtf8);
+    if (!parentDir.empty()) {
+        OVDirectoryHelper::MakeDirectoryWithImmediates(parentDir);
+    }
+
+    OVSQLiteConnection* db = OVSQLiteConnection::Open(pathUtf8);
+    if (!db) {
+        return nullptr;
+    }
+    sqlite3_busy_timeout(db->connection(), 1000);
+    if (!db->hasTable("user_unigrams")) {
+        db->createTable("user_unigrams", "qstring, current, probability, backoff");
+        db->createIndexOnTable("user_unigrams_index", "user_unigrams", "qstring");
+    }
+    if (!db->hasTable("user_bigram_cache")) {
+        db->createTable("user_bigram_cache", "qstring, previous, current, probability");
+    }
+    if (!db->hasTable("user_candidate_override_cache")) {
+        db->createTable("user_candidate_override_cache", "qstring, current");
+    }
+    return db;
+}
+
+} // namespace
+
+int __stdcall KeyKeyPhrase_GetCount(const wchar_t* userDbPath) {
+    OVSQLiteConnection* db = OpenOrInitUserDb(userDbPath);
+    if (!db) {
+        return -1;
+    }
+    int count = 0;
+    OVSQLiteStatement* stmt = db->prepare("SELECT COUNT(*) FROM user_unigrams");
+    if (stmt) {
+        if (stmt->step() == SQLITE_ROW) {
+            count = stmt->intOfColumn(0);
+        }
+        delete stmt;
+    }
+    delete db;
+    return count;
+}
+
+int __stdcall KeyKeyPhrase_GetRow(const wchar_t* userDbPath,
+                                  int rowIndex,
+                                  wchar_t* phraseOut,
+                                  int phraseCap,
+                                  wchar_t* readingOut,
+                                  int readingCap) {
+    if (rowIndex < 0) {
+        return 0;
+    }
+    OVSQLiteConnection* db = OpenOrInitUserDb(userDbPath);
+    if (!db) {
+        return 0;
+    }
+    int ok = 0;
+    OVSQLiteStatement* stmt = db->prepare("SELECT qstring, current FROM user_unigrams ORDER BY rowid ASC LIMIT 1 OFFSET %d", rowIndex);
+    if (stmt) {
+        if (stmt->step() == SQLITE_ROW) {
+            const char* qs = stmt->textOfColumn(0);
+            const char* cur = stmt->textOfColumn(1);
+            std::string bpmf = qs ? BPMFUserPhraseHelper::BPMFString(qs) : "";
+            CopyWideString(KeyKeyEngineRuntime::Utf8ToWide(cur ? cur : ""), phraseOut, phraseCap);
+            CopyWideString(KeyKeyEngineRuntime::Utf8ToWide(bpmf), readingOut, readingCap);
+            ok = 1;
+        }
+        delete stmt;
+    }
+    delete db;
+    return ok;
+}
+
+int __stdcall KeyKeyPhrase_GetReadingsForChar(const wchar_t* systemDbPath,
+                                              const wchar_t* singleChar,
+                                              wchar_t* readingsOut,
+                                              int readingsCap) {
+    if (!systemDbPath || !*systemDbPath || !singleChar || !*singleChar) {
+        return 0;
+    }
+    std::string dbUtf8 = KeyKeyEngineRuntime::WideToUtf8(systemDbPath);
+    std::string chUtf8 = KeyKeyEngineRuntime::WideToUtf8(singleChar);
+
+    sqlite3* conn = nullptr;
+    if (sqlite3_open_v2(dbUtf8.c_str(), &conn, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK || !conn) {
+        if (conn) {
+            sqlite3_close(conn);
+        }
+        return 0;
+    }
+
+    std::vector<std::string> readings;
+    std::set<std::string> seen;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(conn, "SELECT key FROM 'Mandarin-bpmf-cin' WHERE value = ?", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, chUtf8.c_str(), -1, SQLITE_TRANSIENT);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char* key = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+            if (key && *key && key[0] != '_') {
+                BPMF b = BPMF::FromAbsoluteOrderString(key);
+                std::string composed = b.composedString();
+                if (!composed.empty() && seen.insert(composed).second) {
+                    readings.push_back(composed);
+                }
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(conn);
+
+    std::string joined;
+    for (size_t i = 0; i < readings.size(); ++i) {
+        if (i > 0) {
+            joined.push_back('|');
+        }
+        joined += readings[i];
+    }
+    CopyWideString(KeyKeyEngineRuntime::Utf8ToWide(joined), readingsOut, readingsCap);
+    return readings.empty() ? 0 : 1;
+}
+
+int __stdcall KeyKeyPhrase_AddOrUpdate(const wchar_t* userDbPath,
+                                       const wchar_t* phrase,
+                                       const wchar_t* bpmfReading) {
+    if (!phrase || !*phrase || !bpmfReading || !*bpmfReading) {
+        return 0;
+    }
+    std::string phraseUtf8 = KeyKeyEngineRuntime::WideToUtf8(phrase);
+    std::string readingUtf8 = KeyKeyEngineRuntime::WideToUtf8(bpmfReading);
+    auto qsPair = BPMFUserPhraseHelper::QString(readingUtf8);
+    if (qsPair.first.empty() || qsPair.second == 0) {
+        return 0;
+    }
+
+    OVSQLiteConnection* db = OpenOrInitUserDb(userDbPath);
+    if (!db) {
+        return 0;
+    }
+
+    db->execute("DELETE FROM user_unigrams WHERE qstring = %Q AND current = %Q", qsPair.first.c_str(), phraseUtf8.c_str());
+    int rc = db->execute("INSERT INTO user_unigrams VALUES(%Q, %Q, -0.001, 0.0)", qsPair.first.c_str(), phraseUtf8.c_str());
+    delete db;
+    return rc == SQLITE_OK ? 1 : 0;
+}
+
+int __stdcall KeyKeyPhrase_DeleteRow(const wchar_t* userDbPath, int rowIndex) {
+    if (rowIndex < 0) {
+        return 0;
+    }
+    OVSQLiteConnection* db = OpenOrInitUserDb(userDbPath);
+    if (!db) {
+        return 0;
+    }
+    int ok = 0;
+    OVSQLiteStatement* stmt = db->prepare("SELECT rowid FROM user_unigrams ORDER BY rowid ASC LIMIT 1 OFFSET %d", rowIndex);
+    if (stmt) {
+        if (stmt->step() == SQLITE_ROW) {
+            int rowId = stmt->intOfColumn(0);
+            delete stmt;
+            ok = (db->execute("DELETE FROM user_unigrams WHERE rowid = %d", rowId) == SQLITE_OK) ? 1 : 0;
+        } else {
+            delete stmt;
+        }
+    }
+    delete db;
+    return ok;
+}
+
+int __stdcall KeyKeyPhrase_ImportFile(const wchar_t* userDbPath, const wchar_t* filePath) {
+    if (!filePath || !*filePath) {
+        return 0;
+    }
+    OVSQLiteConnection* db = OpenOrInitUserDb(userDbPath);
+    if (!db) {
+        return 0;
+    }
+    bool ok = BPMFUserPhraseHelper::Import(db, KeyKeyEngineRuntime::WideToUtf8(filePath));
+    delete db;
+    return ok ? 1 : 0;
+}
+
+int __stdcall KeyKeyPhrase_ExportFile(const wchar_t* userDbPath, const wchar_t* filePath) {
+    if (!filePath || !*filePath) {
+        return 0;
+    }
+    OVSQLiteConnection* db = OpenOrInitUserDb(userDbPath);
+    if (!db) {
+        return 0;
+    }
+    bool ok = BPMFUserPhraseHelper::Export(db, KeyKeyEngineRuntime::WideToUtf8(filePath));
+    delete db;
+    return ok ? 1 : 0;
+}

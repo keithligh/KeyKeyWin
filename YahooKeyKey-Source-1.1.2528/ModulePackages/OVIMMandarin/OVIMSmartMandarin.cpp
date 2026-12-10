@@ -594,9 +594,6 @@ CallForthCandidateWindow:
                         loaderService->beep();
 					}
                     else if (!m_module->m_LM->isInDictionary(queryString, true, &filter)) {
-//						loaderService->logger("debug") << "didn't find!" << endl;
-						
-#if defined(__APPLE__)
 						if (readingText->isEmpty() && composingText->isEmpty()) {							
 							// don't eat up ctrl keys if not a punctuation key
 							return false;							
@@ -604,9 +601,6 @@ CallForthCandidateWindow:
 						else {
 							loaderService->beep();
 						}
-#else
-                        loaderService->beep();
-#endif						
                     }
                     else {
                         if (m_manjusri.insertAt(m_cursor, queryString, &filter)) {
@@ -905,6 +899,9 @@ bool OVIMSmartMandarin::initialize(OVPathInfo* pathInfo, OVLoaderService* loader
     // }
     
     OVSQLiteConnection* lmdb = dbService->connection();
+    if (lmdb && lmdb->connection()) {
+        sqlite3_busy_timeout(lmdb->connection(), 200);
+    }
     
     // lmdb = OVSQLiteConnection::Open(dbPath);
     // if (!lmdb) {
@@ -948,24 +945,11 @@ bool OVIMSmartMandarin::initialize(OVPathInfo* pathInfo, OVLoaderService* loader
     // loaderService->logger(OVIMMANDARIN_IDENTIFIER) << "attempting to open " << dbPath << endl;
     
     OVSQLiteConnection* userDB = OVSQLiteConnection::Open(dbPath);
-    
-    // attempt to open the DB clear, if it's readable, we must rekey it
-//     if (userDB) {
-//         OVSQLiteStatement* tryStatement = userDB->prepare("SELECT * FROM sqlite_master");        
-//         if (tryStatement) {
-//             while (tryStatement->step() == SQLITE_ROW) {}
-//             loaderService->logger(OVIMMANDARIN_IDENTIFIER) << "DB is in clear text, we must rekey" << endl;
-//         
-//             char* key = UserDonnecle();
-//             int result = sqlite3_rekey(userDB->connection(), key, strlen(key));
-//             free(key);   
-// loaderService->logger(OVIMMANDARIN_IDENTIFIER) << "Rekey returns: " << result << endl;     
-//         }
-//         else {
-//             loaderService->logger(OVIMMANDARIN_IDENTIFIER) << "DB is probably not in clear text" << endl;
-//         }
-//     }
+    if (userDB && userDB->connection()) {
+        sqlite3_busy_timeout(userDB->connection(), 200);
+    }
 
+#ifdef OVIMSMARTMANDARIN_USE_SQLITE_CRYPTO
     if (userDB) {
         pair<char*, size_t> cle = ObtenirUserDonneCle();
         if (cle.first) {
@@ -1006,6 +990,7 @@ bool OVIMSmartMandarin::initialize(OVPathInfo* pathInfo, OVLoaderService* loader
             }
         }
     }
+#endif
     
     if (userDB) {
         if (!userDB->hasTable("user_unigrams")) {
@@ -1053,6 +1038,7 @@ bool OVIMSmartMandarin::initialize(OVPathInfo* pathInfo, OVLoaderService* loader
                         // #warning do we need to free textOfColumn()'s return value? look-it up at SQLite doc
                         userDB->execute("INSERT INTO user_unigrams VALUES(%Q, %Q, %Q, %f)", fetch->textOfColumn(0), fetch->textOfColumn(1), fetch->textOfColumn(2), fetch->doubleOfColumn(3));
                     }
+                    delete fetch;
                 }
                 else {
                     // loaderService->logger(OVIMMANDARIN_IDENTIFIER) << "prepare failed" << endl;

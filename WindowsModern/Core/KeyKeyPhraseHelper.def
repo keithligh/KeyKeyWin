@@ -1,0 +1,9 @@
+LIBRARY KeyKeyPhraseHelper
+EXPORTS
+    KeyKeyPhrase_GetCount
+    KeyKeyPhrase_GetRow
+    KeyKeyPhrase_GetReadingsForChar
+    KeyKeyPhrase_AddOrUpdate
+    KeyKeyPhrase_DeleteRow
+    KeyKeyPhrase_ImportFile
+    KeyKeyPhrase_ExportFile

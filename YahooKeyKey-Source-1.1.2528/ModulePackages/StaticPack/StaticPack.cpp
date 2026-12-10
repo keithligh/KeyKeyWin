@@ -7,12 +7,15 @@
 
 #include <OVAFBopomofoCorrectionPackage.h>
 #include <OVAFEvalPackage.h>
+#include <OVAFReverseLookupPackage.h>
 #include <OVIMGenericPackage.h>
 #include <OVIMMandarinPackage.h>
 #include <OVOFFullWidthCharacterPackage.h>
 #include <OVOFHanConvertPackage.h>
 
+#ifdef KEYKEY_ENABLE_LEGACY_ONEKEY
 #include <YKAFOneKeyPackage.h>
+#endif
 
 namespace OpenVanilla {
 
@@ -24,12 +27,15 @@ const vector<pair<OVModulePackage*, string> > StaticPack::InitializedModulePacka
 
 	ADD(OVAFEvalPackage, "OVAFEvalPackage");
     ADD(OVAFBopomofoCorrectionPackage, "OVAFBopomofoCorrectionPackage");
+    ADD(OVAFReverseLookupPackage, "OVAFReverseLookupPackage");
     ADD(OVIMGenericPackage, "OVIMGenericPackage");
 	ADD(OVIMMandarinPackage, "OVIMMandarinPackage");
     ADD(OVOFFullWidthCharacterPackage, "OVOFFullWidthCharacterPackage");
     ADD(OVOFHanConvertPackage, "OVOFHanConvertPackage");
 
+#ifdef KEYKEY_ENABLE_LEGACY_ONEKEY
 	ADD(YKAFOneKeyPackage, "YKAFOneKeyPackage");
+#endif
     #undef ADD
     
     return results;

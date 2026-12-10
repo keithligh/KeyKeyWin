@@ -830,11 +830,15 @@ void OVIMGeneric::loadConfig(OVKeyValueMap* moduleConfig, OVLoaderService* loade
     if (moduleConfig->hasKey("ClearReadingBufferAtCompositionError"))
         m_cfgClearReadingBufferAtCompositionError = moduleConfig->isKeyTrue("ClearReadingBufferAtCompositionError");
         
-    if (moduleConfig->hasKey("MatchOneChar"))
-        m_cfgMatchOneChar = moduleConfig->stringValueForKey("MatchOneChar")[0];
+    if (moduleConfig->hasKey("MatchOneChar")) {
+        string s = moduleConfig->stringValueForKey("MatchOneChar");
+        m_cfgMatchOneChar = s.empty() ? 0 : s[0];
+    }
         
-    if (moduleConfig->hasKey("MatchZeroOrMoreChar"))
-        m_cfgMatchZeroOrMoreChar = moduleConfig->stringValueForKey("MatchZeroOrMoreChar")[0];
+    if (moduleConfig->hasKey("MatchZeroOrMoreChar")) {
+        string s = moduleConfig->stringValueForKey("MatchZeroOrMoreChar");
+        m_cfgMatchZeroOrMoreChar = s.empty() ? 0 : s[0];
+    }
         
     if (moduleConfig->hasKey("UseDynamicFrequency")) {
         m_cfgUseDynamicFrequency = moduleConfig->isKeyTrue("UseDynamicFrequency");
@@ -866,6 +870,9 @@ void OVIMGeneric::loadConfig(OVKeyValueMap* moduleConfig, OVLoaderService* loade
     
     if (m_cfgUseDynamicFrequency && !m_userDatabaseConnection) {            
         m_userDatabaseConnection = OVSQLiteConnection::Open(m_userDatabasePath);            
+        if (m_userDatabaseConnection) {
+            sqlite3_busy_timeout(m_userDatabaseConnection->connection(), 200);
+        }
         // loaderService->logger(OVIMGENERIC_IDENTIFIER_PREFIX) << "opening database connection: " << (m_userDatabasePath.size() ? "done" : "failed") << endl;        
     }
     else if (!m_cfgUseDynamicFrequency && m_userDatabaseConnection) {

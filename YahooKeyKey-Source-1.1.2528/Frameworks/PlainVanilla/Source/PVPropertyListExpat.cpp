@@ -47,6 +47,7 @@ namespace OpenVanilla {
         vector<PVPlistValue*> stack;
         vector<string> keyStack;
         PVPlistValue* current;
+        string m_stringBuffer;
         
         PVPlistValue* validLast()
         {
@@ -61,8 +62,6 @@ namespace OpenVanilla {
             : current(0)
             , last(0)
         {
-            if (!stringBuffer)
-                stringBuffer = new string;
         }
 
         ~PVExpatPlistParser()
@@ -110,7 +109,7 @@ namespace OpenVanilla {
             PVExpatPlistParser* parsedData = (PVExpatPlistParser*)data;
 
             string element = el;
-            *stringBuffer = "";
+            parsedData->m_stringBuffer.clear();
 
             if (element == "plist") {
             }
@@ -158,7 +157,7 @@ namespace OpenVanilla {
             PVPlistValue* current = parsedData->current;
             if (current) {
                 if (current->type() == PVPlistValue::String)
-                    current->setStringValue(*stringBuffer);
+                    current->setStringValue(parsedData->m_stringBuffer);
                 
                 if (previous) {
                     switch(previous->type()) {
@@ -181,20 +180,17 @@ namespace OpenVanilla {
             }
 
             if (element == "key")
-                parsedData->keyStack.push_back(*stringBuffer);
+                parsedData->keyStack.push_back(parsedData->m_stringBuffer);
 
             parsedData->current = previous;
         }
             
         static void CharData(void *data, const XML_Char *s, int len)
         {
-            *stringBuffer += string(s, len);
+            PVExpatPlistParser* parsedData = (PVExpatPlistParser*)data;
+            parsedData->m_stringBuffer.append(s, len);
         }
-
-        static string* stringBuffer;
     };
-    
-    string* PVExpatPlistParser::stringBuffer;
 };
 
 namespace OpenVanilla {
@@ -224,25 +220,49 @@ void PVPropertyList::WritePlist(const string& filename, PVPlistValue* rootDictio
     if (rootDictionary->type() != PVPlistValue::Dictionary)
         return;
 
-	FILE *f = OVFileHelper::OpenStream(filename, "w");
-	if (!f) {
-		return;
-	}
-
 	stringstream sst;
     sst << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" << endl;
     
     #ifndef WIN32
     // we suppress DTD because this really slows .NET's XML parser down...
-    ofs << "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">" << endl;
+    sst << "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">" << endl;
     #endif
     
     sst << "<plist version=\"1.0\">" << endl;
     sst << *rootDictionary;
     sst << "</plist>" << endl;
 
-	fputs(sst.str().c_str(), f);
+    string payload = sst.str();
+
+#ifdef WIN32
+    static volatile LONG s_writeSeq = 0;
+    LONG seq = InterlockedIncrement(&s_writeSeq);
+    stringstream tmpNameStream;
+    tmpNameStream << filename << "." << GetCurrentProcessId() << "." << GetCurrentThreadId() << "." << GetTickCount() << "." << seq << ".tmp";
+    string tmpFilename = tmpNameStream.str();
+
+    FILE *f = OVFileHelper::OpenStream(tmpFilename, "wb");
+    if (!f) {
+        return;
+    }
+
+    size_t written = fwrite(payload.data(), 1, payload.size(), f);
+    fflush(f);
+    fclose(f);
+
+    wstring wTmp = OVUTF16::FromUTF8(tmpFilename);
+    wstring wDst = OVUTF16::FromUTF8(filename);
+    if (written != payload.size() || !MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(wTmp.c_str());
+    }
+#else
+	FILE *f = OVFileHelper::OpenStream(filename, "w");
+	if (!f) {
+		return;
+	}
+	fputs(payload.c_str(), f);
 	fclose(f);
+#endif
 }
 
 };

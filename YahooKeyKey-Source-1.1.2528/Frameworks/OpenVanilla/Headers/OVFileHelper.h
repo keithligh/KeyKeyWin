@@ -365,11 +365,20 @@ namespace OpenVanilla {
                 timestamp = OVFileTimestamp(buf.st_mtimespec.tv_sec, buf.st_mtimespec.tv_nsec);
             }
             #elif defined(WIN32)
-            struct _stat buf;
+            WIN32_FILE_ATTRIBUTE_DATA fad = {};
             wstring wpath = OVUTF16::FromUTF8(path);
-            if (!_wstat(wpath.c_str(), &buf))
+            if (GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad))
             {
-                timestamp = OVFileTimestamp(buf.st_mtime);
+                ULARGE_INTEGER ui = {};
+                ui.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+                ui.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+                const unsigned long long kEpochDiff100ns = 116444736000000000ULL;
+                unsigned long long ticks = (ui.QuadPart > kEpochDiff100ns)
+                    ? (ui.QuadPart - kEpochDiff100ns)
+                    : ui.QuadPart;
+                time_t secs = static_cast<time_t>(ticks / 10000000ULL);
+                time_t sub = static_cast<time_t>(ticks % 10000000ULL);
+                timestamp = OVFileTimestamp(secs, sub);
             }
             #else
                 #error Sorry, no idea for Linux yet.
