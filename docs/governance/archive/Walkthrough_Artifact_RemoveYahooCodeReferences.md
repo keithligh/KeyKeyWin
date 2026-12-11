@@ -1,7 +1,7 @@
 # Walkthrough Artifact — Remove Yahoo Code References
 
-**Plan:** `docs/governance/Implementation_Plan_RemoveYahooCodeReferences.md`
-**System Impact:** `docs/governance/System_Impact_RemoveYahooCodeReferences.md`
+**Plan:** `docs/governance/archive/Implementation_Plan_RemoveYahooCodeReferences.md`
+**System Impact:** `docs/governance/archive/System_Impact_RemoveYahooCodeReferences.md`
 **Independent Auditor:** `asga-poet` (`b5d0fd2c-e892-48e6-84e9-c6bd504c2db5`)
 
 ## 1. Mission & Scope

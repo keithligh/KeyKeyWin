@@ -6,6 +6,7 @@
 #pragma once
 
 #include <msctf.h>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -13,14 +14,17 @@ namespace KeyKeyWin {
 
 class KeyKeyCandidateUIElement final : public ITfCandidateListUIElement {
 public:
+    using ShowCallback = std::function<void(bool show)>;
+
     KeyKeyCandidateUIElement();
     ~KeyKeyCandidateUIElement();
 
-    void updateState(const std::vector<std::wstring>& allCandidates,
-                     UINT currentPage,
-                     UINT pageSize,
-                     UINT pageLocalHighlight,
-                     bool shown);
+    void updateCandidates(const std::vector<std::wstring>& allCandidates,
+                          UINT currentPage,
+                          UINT pageSize,
+                          UINT pageLocalHighlight);
+    void setShownState(bool shown);
+    void setShowCallback(ShowCallback cb);
 
     void setDocumentMgr(ITfDocumentMgr* docMgr);
 
@@ -53,6 +57,7 @@ private:
     UINT m_pageSize = 8;
     UINT m_selection = 0;
     BOOL m_shown = FALSE;
+    ShowCallback m_onShowChanged;
 };
 
 } // namespace KeyKeyWin

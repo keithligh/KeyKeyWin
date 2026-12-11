@@ -92,7 +92,7 @@ STDMETHODIMP KeyKeyLangBarButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
     ZeroMemory(pInfo, sizeof(*pInfo));
     pInfo->clsidService = CLSID_KeyKeyTextService;
     pInfo->guidItem = kGUID_LBI_INPUTMODE;
-    pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+    pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
     pInfo->ulSort = 0;
     StringCchCopyW(pInfo->szDescription, ARRAYSIZE(pInfo->szDescription), L"KeyKey Mode");
     return S_OK;
@@ -163,7 +163,8 @@ STDMETHODIMP KeyKeyLangBarButton::InitMenu(ITfMenu* pMenu) {
     pMenu->AddMenuItem(0, TF_LBMENUF_SEPARATOR, nullptr, nullptr, nullptr, 0, nullptr);
 
     std::wstring symLabel = L"\u7B26\u865F\u8868 / \u7F50\u982D\u8A0A\u606F (Ctrl+Alt+,)";
-    pMenu->AddMenuItem(kMenuIdOpenSymbols, 0, nullptr, nullptr,
+    DWORD symFlags = m_owner->isSymbolPickerAvailable() ? 0 : TF_LBMENUF_GRAYED;
+    pMenu->AddMenuItem(kMenuIdOpenSymbols, symFlags, nullptr, nullptr,
                        symLabel.c_str(), static_cast<ULONG>(symLabel.size()), nullptr);
 
     std::wstring phraseLabel = L"\u8A5E\u5F59\u7DE8\u8F2F\u5668...";
@@ -193,7 +194,11 @@ STDMETHODIMP KeyKeyLangBarButton::OnMenuSelect(UINT wID) {
         case kMenuIdToggleAlpha:      m_owner->toggleAlphanumericFromLangBar(); break;
         case kMenuIdToggleFullWidth:  m_owner->toggleFullWidthFromLangBar(); break;
         case kMenuIdToggleSimplified: m_owner->toggleSimplifiedFromLangBar(); break;
-        case kMenuIdOpenSymbols:      m_owner->openSymbolPopupFromLangBar(); break;
+        case kMenuIdOpenSymbols:
+            if (m_owner->isSymbolPickerAvailable()) {
+                m_owner->openSymbolPopupFromLangBar();
+            }
+            break;
         case kMenuIdOpenPhraseEditor: m_owner->launchPreferencesApp(L"/phrases"); break;
         case kMenuIdOpenPreferences:  m_owner->launchPreferencesApp(L""); break;
         default: break;

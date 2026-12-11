@@ -107,7 +107,8 @@ target_compile_definitions(KeyKeyCore PUBLIC
 )
 target_link_libraries(KeyKeyCore PUBLIC KeyKeyDeps advapi32 shell32 ole32)
 if(MSVC)
-    target_compile_options(KeyKeyCore PUBLIC "/FI${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyBuildConfig.h")
+    # /utf-8: sources are BOM-less UTF-8 with CJK wide literals; decode them identically on every build-host code page.
+    target_compile_options(KeyKeyCore PUBLIC "/FI${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyBuildConfig.h" /utf-8)
     target_compile_options(KeyKeyCore PRIVATE /W2 /wd4244 /wd4267 /wd4018 /wd4996 /wd4800 /wd4305 /wd4819 /EHsc)
 endif()
 

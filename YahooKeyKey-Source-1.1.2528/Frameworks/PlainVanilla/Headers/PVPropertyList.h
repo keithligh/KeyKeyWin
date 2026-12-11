@@ -94,22 +94,28 @@ namespace OpenVanilla {
             m_timestamp = OVPathHelper::TimestampForPath(m_filename);            
         }
         
-        void write()
+        bool write()
         {
-            if (m_rootDictionary && m_mirroredRootDictionary)
+            if (!m_rootDictionary)
+                return false;
+
+            if (m_mirroredRootDictionary)
                 if (*m_rootDictionary == *m_mirroredRootDictionary)
-                    return;
+                    return true;
                 
             string directory = OVPathHelper::DirectoryFromPath(m_filename);
             OVDirectoryHelper::MakeDirectoryWithImmediates(directory);
             
-            WritePlist(m_filename, m_rootDictionary);
+            if (!WritePlist(m_filename, m_rootDictionary))
+                return false;
+
             m_timestamp = OVPathHelper::TimestampForPath(m_filename);
             
             if (m_mirroredRootDictionary)
                 delete m_mirroredRootDictionary;
         
             m_mirroredRootDictionary = m_rootDictionary->copy();
+            return true;
         }
         
         PVPlistValue* rootDictionary()
@@ -137,7 +143,7 @@ namespace OpenVanilla {
         
     protected:
         static PVPlistValue* ParsePlist(const string& filename);
-        static void WritePlist(const string& filename, PVPlistValue* rootDictionary);
+        static bool WritePlist(const string& filename, PVPlistValue* rootDictionary);
       
         OVFileTimestamp m_timestamp;
         string m_filename;

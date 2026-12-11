@@ -39,6 +39,12 @@ namespace KeyKeyPreferences
             int rowIndex);
 
         [DllImport(DllName, CallingConvention = CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+        public static extern int KeyKeyPhrase_DeletePhrase(
+            string userDbPath,
+            string phrase,
+            string bpmfReading);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.StdCall, CharSet = CharSet.Unicode)]
         public static extern int KeyKeyPhrase_ImportFile(
             string userDbPath,
             string filePath);

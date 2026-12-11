@@ -37,4 +37,4 @@
 
 ## 4. Verification Evidence
 
-- Recorded after build, CTest (`x64` 3/3, `x86` 2/2), `Stage-Distribution.ps1`, binary ASCII/UTF-16LE scan, non-comment code scan, and independent `asga-poet` audit in `docs/governance/Walkthrough_Artifact_RemoveYahooCodeReferences.md`.
+- Recorded after build, CTest (`x64` 3/3, `x86` 2/2), `Stage-Distribution.ps1`, binary ASCII/UTF-16LE scan, non-comment code scan, and independent `asga-poet` audit in `docs/governance/archive/Walkthrough_Artifact_RemoveYahooCodeReferences.md`.

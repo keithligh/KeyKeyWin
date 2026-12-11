@@ -36,9 +36,15 @@ int __stdcall KeyKeyPhrase_AddOrUpdate(const wchar_t* userDbPath,
                                        const wchar_t* phrase,
                                        const wchar_t* bpmfReading);
 
-// Deletes row matching exact phrase & reading (or by 0-based index when phrase is nullptr).
+// Deletes row at 0-based rowid order offset (retained for ABI backwards compatibility).
 int __stdcall KeyKeyPhrase_DeleteRow(const wchar_t* userDbPath,
                                      int rowIndex);
+
+// Deletes row(s) matching exact phrase and Bopomofo reading.
+// Returns 1 if at least one matching row was deleted, 0 if not found or on error.
+int __stdcall KeyKeyPhrase_DeletePhrase(const wchar_t* userDbPath,
+                                        const wchar_t* phrase,
+                                        const wchar_t* bpmfReading);
 
 // Imports phrases from a UTF-8 text file (compatible with Yahoo! KeyKey PhraseEditor export format).
 int __stdcall KeyKeyPhrase_ImportFile(const wchar_t* userDbPath,

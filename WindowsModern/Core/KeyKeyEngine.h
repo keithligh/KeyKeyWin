@@ -15,6 +15,7 @@
 
 #include <windows.h>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -145,6 +146,7 @@ public:
     static std::wstring Utf8ToWide(const std::string& utf8);
     static std::string WideToUtf8(const std::wstring& wide);
     static bool EnsureDirectoryAppContainerAccessible(const std::wstring& dirPath);
+    static bool ConfigureUserDirectoryAppContainerAccess(const std::wstring& userDir);
     static std::wstring ResolveDefaultDataDirectory(HMODULE moduleHandle);
     static std::wstring ResolveDefaultUserDirectory(bool applyAcl);
 
@@ -159,6 +161,9 @@ private:
     void loadSymbolCategoriesLocked();
     void initPunctuationKeyboard();
     bool validateDatabaseReadOnly(const std::string& dbPathUtf8, std::string& errorOut) const;
+    std::map<std::string, ULONGLONG> snapshotUserCinFilesLocked() const;
+    bool refreshUserCinPackagesIfNeededLocked();
+    bool verifyLoaderPlistPersistedLocked() const;
 
     mutable std::recursive_mutex m_mutex;
     bool m_initialized = false;
@@ -185,6 +190,7 @@ private:
     ULONGLONG m_lastLoaderWriteTime = 0;
     ULONGLONG m_lastModuleWriteTime = 0;
     std::string m_lastTrackedModuleId;
+    std::map<std::string, ULONGLONG> m_userCinFiles;
 };
 
 class KeyKeyEngineSession {

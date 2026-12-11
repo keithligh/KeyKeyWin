@@ -22,6 +22,7 @@ struct CandidateWindowData {
     size_t pageCount = 1;
     bool horizontal = false;
     int fontSizePt = 14;
+    int maxWorkWidthPx = 0; // 0 = use monitor work-area width
     std::string themeMode = "Auto";
 };
 
@@ -42,11 +43,14 @@ public:
     bool isVisible() const;
     HWND hwnd() const { return m_hwnd; }
     bool getRenderTargetDpi(float& dpiX, float& dpiY) const;
+    const std::vector<RECT>& itemRects() const { return m_itemRects; }
+    RECT prevPageRect() const { return m_prevPageRect; }
+    RECT nextPageRect() const { return m_nextPageRect; }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handleMessage(UINT msg, WPARAM wp, LPARAM lp);
-    void computeLayout(UINT dpi, int& outWidth, int& outHeight);
+    void computeLayout(UINT dpi, int maxWorkWidth, int& outWidth, int& outHeight);
     void render();
     void ensureD2DResources();
     void discardD2DResources();

@@ -5,6 +5,8 @@
 #include "EditSession.h"
 #include "ComServer.h"
 
+#include <new>
+
 namespace KeyKeyWin {
 
 KeyKeyEditSession::KeyKeyEditSession(Callback cb)
@@ -46,7 +48,11 @@ STDMETHODIMP KeyKeyEditSession::DoEditSession(TfEditCookie ec) {
     if (!m_callback) {
         return S_OK;
     }
-    return m_callback(ec);
+    try {
+        return m_callback(ec);
+    } catch (const std::bad_alloc&) {
+        return E_OUTOFMEMORY;
+    }
 }
 
 } // namespace KeyKeyWin

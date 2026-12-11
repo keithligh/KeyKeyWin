@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <set>
 
 using namespace OpenVanilla;
@@ -233,6 +234,129 @@ std::vector<std::string> ReadStringArrayFromDict(PVPlistValue* dict, const std::
     return out;
 }
 
+PSID ExtractSidFromStandardAce(void* pAce, BYTE aceType) {
+    if (!pAce) {
+        return nullptr;
+    }
+    if (aceType == ACCESS_ALLOWED_ACE_TYPE ||
+        aceType == ACCESS_DENIED_ACE_TYPE ||
+        aceType == SYSTEM_AUDIT_ACE_TYPE) {
+        return reinterpret_cast<PSID>(&reinterpret_cast<ACCESS_ALLOWED_ACE*>(pAce)->SidStart);
+    }
+    return nullptr;
+}
+
+bool ApplyAppContainerExplicitAces(const std::wstring& path,
+                                   PSID appPackagesSid,
+                                   const std::vector<std::pair<BYTE, DWORD>>& allowSpecs,
+                                   bool forceUnprotect) {
+    if (path.empty() || !appPackagesSid) {
+        return false;
+    }
+    PACL oldDacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, &oldDacl, nullptr, &sd) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    GetSecurityDescriptorControl(sd, &control, &revision);
+    const bool keepProtected = !forceUnprotect && ((control & SE_DACL_PROTECTED) != 0);
+
+    std::vector<ACE_HEADER*> keptDenyAces;
+    std::vector<ACE_HEADER*> keptOtherAces;
+    DWORD newAclBytes = sizeof(ACL);
+
+    if (oldDacl) {
+        ACL_SIZE_INFORMATION aclInfo = {};
+        if (GetAclInformation(oldDacl, &aclInfo, sizeof(aclInfo), AclSizeInformation)) {
+            for (DWORD i = 0; i < aclInfo.AceCount; ++i) {
+                void* pAce = nullptr;
+                if (!GetAce(oldDacl, i, &pAce) || !pAce) {
+                    continue;
+                }
+                auto* header = reinterpret_cast<ACE_HEADER*>(pAce);
+                if (!keepProtected && (header->AceFlags & INHERITED_ACE) != 0) {
+                    continue;
+                }
+                PSID aceSid = ExtractSidFromStandardAce(pAce, header->AceType);
+                if (aceSid && IsValidSid(aceSid) && EqualSid(aceSid, appPackagesSid)) {
+                    continue;
+                }
+                newAclBytes += header->AceSize;
+                if (header->AceType == ACCESS_DENIED_ACE_TYPE ||
+                    header->AceType == ACCESS_DENIED_OBJECT_ACE_TYPE) {
+                    keptDenyAces.push_back(header);
+                } else {
+                    keptOtherAces.push_back(header);
+                }
+            }
+        }
+    }
+
+    const DWORD sidLen = GetLengthSid(appPackagesSid);
+    for (size_t i = 0; i < allowSpecs.size(); ++i) {
+        newAclBytes += static_cast<DWORD>(sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sidLen);
+    }
+    newAclBytes = (newAclBytes + 3u) & ~3u;
+
+    PACL newDacl = reinterpret_cast<PACL>(LocalAlloc(LPTR, newAclBytes));
+    if (!newDacl) {
+        LocalFree(sd);
+        return false;
+    }
+
+    bool ok = InitializeAcl(newDacl, newAclBytes, ACL_REVISION) != FALSE;
+    for (ACE_HEADER* ace : keptDenyAces) {
+        if (ok && !AddAce(newDacl, ACL_REVISION, MAXDWORD, ace, ace->AceSize)) {
+            ok = false;
+        }
+    }
+    for (const auto& spec : allowSpecs) {
+        if (ok && !AddAccessAllowedAceEx(newDacl, ACL_REVISION, spec.first, spec.second, appPackagesSid)) {
+            ok = false;
+        }
+    }
+    for (ACE_HEADER* ace : keptOtherAces) {
+        if (ok && !AddAce(newDacl, ACL_REVISION, MAXDWORD, ace, ace->AceSize)) {
+            ok = false;
+        }
+    }
+
+    if (ok) {
+        SECURITY_INFORMATION secInfo = DACL_SECURITY_INFORMATION |
+            (keepProtected ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
+        ok = (SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+                                    secInfo, nullptr, nullptr, newDacl, nullptr) == ERROR_SUCCESS);
+    }
+
+    LocalFree(newDacl);
+    LocalFree(sd);
+    return ok;
+}
+
+bool ApplyMandatoryLabelSddl(const std::wstring& path, const wchar_t* sddl) {
+    if (path.empty() || !sddl) {
+        return false;
+    }
+    PSECURITY_DESCRIPTOR saclSd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &saclSd, nullptr)) {
+        return false;
+    }
+    BOOL saclPresent = FALSE;
+    BOOL saclDefaulted = FALSE;
+    PACL sacl = nullptr;
+    bool ok = false;
+    if (GetSecurityDescriptorSacl(saclSd, &saclPresent, &sacl, &saclDefaulted) && saclPresent) {
+        ok = (SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+                                    LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl) == ERROR_SUCCESS);
+    }
+    LocalFree(saclSd);
+    return ok;
+}
+
 } // namespace
 
 std::wstring KeyKeyEngineRuntime::Utf8ToWide(const std::string& utf8) {
@@ -261,55 +385,78 @@ std::string KeyKeyEngineRuntime::WideToUtf8(const std::wstring& wide) {
     return utf8;
 }
 
-bool KeyKeyEngineRuntime::EnsureDirectoryAppContainerAccessible(const std::wstring& dirPath) {
-    if (dirPath.empty() || IsProcessAppContainer()) {
+bool KeyKeyEngineRuntime::ConfigureUserDirectoryAppContainerAccess(const std::wstring& userDir) {
+    if (userDir.empty() || IsProcessAppContainer()) {
         return false;
     }
-    EnsureDirectoryTreeW(dirPath);
+
+    const std::wstring dataTablesDir = JoinPathW(userDir, L"DataTables");
+    const std::wstring genericDir = JoinPathW(dataTablesDir, L"Generic");
+    const std::wstring mandarinDir = JoinPathW(userDir, L"OVIMMandarinPackage");
+
+    EnsureDirectoryTreeW(userDir);
+    EnsureDirectoryTreeW(dataTablesDir);
+    EnsureDirectoryTreeW(genericDir);
+    EnsureDirectoryTreeW(mandarinDir);
 
     PSID appPackagesSid = nullptr;
     if (!ConvertStringSidToSidW(L"S-1-15-2-1", &appPackagesSid)) {
         return false;
     }
 
-    PACL oldDacl = nullptr;
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    bool ok = false;
-    if (GetNamedSecurityInfoW(dirPath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-                              nullptr, nullptr, &oldDacl, nullptr, &sd) == ERROR_SUCCESS) {
-        EXPLICIT_ACCESSW ea = {};
-        ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
-        ea.grfAccessMode = GRANT_ACCESS;
-        ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
-        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
-        ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(appPackagesSid);
-
-        PACL newDacl = nullptr;
-        if (SetEntriesInAclW(1, &ea, oldDacl, &newDacl) == ERROR_SUCCESS) {
-            ok = (SetNamedSecurityInfoW(const_cast<LPWSTR>(dirPath.c_str()), SE_FILE_OBJECT,
-                                        DACL_SECURITY_INFORMATION, nullptr, nullptr, newDacl, nullptr) == ERROR_SUCCESS);
-            LocalFree(newDacl);
+    std::error_code ec;
+    // Strip any legacy explicit S-1-15-2-1 ACEs from existing root files before re-applying root inheritance.
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(userDir), ec)) {
+        if (!ec && !entry.is_directory(ec)) {
+            ApplyAppContainerExplicitAces(entry.path().wstring(), appPackagesSid, {}, true);
         }
-        LocalFree(sd);
     }
+
+    // On userDir root:
+    // 1. Non-inheriting directory read/execute + FILE_ADD_FILE + FILE_DELETE_CHILD (no FILE_ADD_SUBDIRECTORY)
+    //    so AppContainer hosts can create and atomically replace root *.plist / UserData.db files.
+    // 2. Files-only (OI)(NP)(IO) Modify so root files inherit read/write/delete without propagating into subtrees.
+    // 3. Subtree (OI)(CI) Read+Execute so DataTables and other subdirectories are readable/traversable only.
+    const std::vector<std::pair<BYTE, DWORD>> rootAces = {
+        {0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | FILE_ADD_FILE | FILE_DELETE_CHILD},
+        {static_cast<BYTE>(OBJECT_INHERIT_ACE | NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE),
+         FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE},
+        {static_cast<BYTE>(CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE),
+         FILE_GENERIC_READ | FILE_GENERIC_EXECUTE},
+    };
+    bool ok = ApplyAppContainerExplicitAces(userDir, appPackagesSid, rootAces, false);
+    ApplyMandatoryLabelSddl(userDir, L"S:(ML;OINP;NW;;;LW)");
+
+    // Strip any legacy explicit S-1-15-2-1 ACEs on DataTables and all descendants, enforcing read/execute-only
+    // DACL plus Medium Mandatory Integrity Level so AppContainers cannot inject or alter .cin tables.
+    if (!ApplyAppContainerExplicitAces(dataTablesDir, appPackagesSid, {}, true)) {
+        ok = false;
+    }
+    ApplyMandatoryLabelSddl(dataTablesDir, L"S:(ML;OICI;NW;;;ME)");
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(dataTablesDir), ec)) {
+        if (!ec) {
+            std::wstring p = entry.path().wstring();
+            ApplyAppContainerExplicitAces(p, appPackagesSid, {}, true);
+            ApplyMandatoryLabelSddl(p, L"S:(ML;OICI;NW;;;ME)");
+        }
+    }
+
+    // Grant (OI)(CI) Modify + Low Mandatory Integrity Level on OVIMMandarinPackage for SmartMandarinUserData.db.
+    const std::vector<std::pair<BYTE, DWORD>> mandarinAces = {
+        {static_cast<BYTE>(CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE),
+         FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE},
+    };
+    if (!ApplyAppContainerExplicitAces(mandarinDir, appPackagesSid, mandarinAces, true)) {
+        ok = false;
+    }
+    ApplyMandatoryLabelSddl(mandarinDir, L"S:(ML;OICI;NW;;;LW)");
+
     LocalFree(appPackagesSid);
-
-    // Also attach Low-Integrity label so Low-IL/AppContainer sandboxes can write learned user phrases.
-    PSECURITY_DESCRIPTOR saclSd = nullptr;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"S:(ML;OICI;NW;;;LW)", SDDL_REVISION_1, &saclSd, nullptr)) {
-        BOOL saclPresent = FALSE;
-        BOOL saclDefaulted = FALSE;
-        PACL sacl = nullptr;
-        if (GetSecurityDescriptorSacl(saclSd, &saclPresent, &sacl, &saclDefaulted) && saclPresent) {
-            SetNamedSecurityInfoW(const_cast<LPWSTR>(dirPath.c_str()), SE_FILE_OBJECT,
-                                  LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, sacl);
-        }
-        LocalFree(saclSd);
-    }
-
     return ok;
+}
+
+bool KeyKeyEngineRuntime::EnsureDirectoryAppContainerAccessible(const std::wstring& dirPath) {
+    return ConfigureUserDirectoryAppContainerAccess(dirPath);
 }
 
 std::wstring KeyKeyEngineRuntime::ResolveDefaultDataDirectory(HMODULE moduleHandle) {
@@ -352,7 +499,7 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
         if (!IsProcessAppContainer()) {
             EnsureDirectoryTreeW(candidate);
             if (applyAcl) {
-                EnsureDirectoryAppContainerAccessible(candidate);
+                ConfigureUserDirectoryAppContainerAccess(candidate);
             }
             if (DirectoryIsWritable(candidate)) {
                 return candidate;
@@ -439,7 +586,7 @@ KeyKeyEngineRuntime::KeyKeyEngineRuntime(const std::wstring& dataDir,
     , m_userDir(userDir) {
     initPunctuationKeyboard();
     if (applyAppContainerAcl && !m_userDir.empty()) {
-        EnsureDirectoryAppContainerAccessible(m_userDir);
+        ConfigureUserDirectoryAppContainerAccess(m_userDir);
     }
     m_reloadEvent = CreateEventW(nullptr, TRUE, FALSE, kConfigReloadEventName);
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -579,8 +726,98 @@ bool KeyKeyEngineRuntime::initializeLocked() {
 
     loadAppearanceSettingsLocked();
     loadSymbolCategoriesLocked();
+    m_userCinFiles = snapshotUserCinFilesLocked();
     m_loaderCallback->loaderConfigSaved(m_loader);
     return true;
+}
+
+std::map<std::string, ULONGLONG> KeyKeyEngineRuntime::snapshotUserCinFilesLocked() const {
+    std::map<std::string, ULONGLONG> snapshot;
+    if (m_userDir.empty()) {
+        return snapshot;
+    }
+    std::string userCinDir = OVPathHelper::PathCat(WideToUtf8(m_userDir), "DataTables");
+    if (!OVPathHelper::PathExists(userCinDir)) {
+        return snapshot;
+    }
+    std::string pathPrefix = OVPathHelper::NormalizeByExpandingTilde(userCinDir) + OVPathHelper::Separator();
+    std::vector<std::string> tables = OVDirectoryHelper::Glob(pathPrefix, "*.cin", "", 2);
+    for (const std::string& fullPath : tables) {
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        ULONGLONG stamp = 1;
+        if (GetFileAttributesExW(Utf8ToWide(fullPath).c_str(), GetFileExInfoStandard, &fad)) {
+            ULARGE_INTEGER writeTime = {};
+            writeTime.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+            writeTime.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+            ULARGE_INTEGER fileSize = {};
+            fileSize.LowPart = fad.nFileSizeLow;
+            fileSize.HighPart = fad.nFileSizeHigh;
+            stamp = writeTime.QuadPart ^ (fileSize.QuadPart * 1315423911ULL);
+            if (stamp == 0) {
+                stamp = 1;
+            }
+        }
+        snapshot[fullPath] = stamp;
+    }
+    return snapshot;
+}
+
+bool KeyKeyEngineRuntime::refreshUserCinPackagesIfNeededLocked() {
+    if (!m_loader || !m_loaderPolicy || !m_loaderService || !m_staticLoadingSystem || !m_cinDb) {
+        return false;
+    }
+    std::map<std::string, ULONGLONG> currentCinFiles = snapshotUserCinFilesLocked();
+    if (currentCinFiles == m_userCinFiles) {
+        return false;
+    }
+
+    const std::string previousPrimary = m_loader->primaryInputMethod();
+    m_loader->prepareReload();
+    m_staticLoadingSystem->flushModules();
+
+    const std::string cinDir = OVPathHelper::PathCat(WideToUtf8(m_dataDir), "DataTables");
+    const std::string userCinDir = OVPathHelper::PathCat(WideToUtf8(m_userDir), "DataTables");
+    *m_cinDb = OVCINDatabaseService(cinDir, "*.cin", "", 2);
+    if (OVPathHelper::PathExists(userCinDir)) {
+        m_cinDb->addDirectory(userCinDir, "*.cin", "", 2);
+    }
+
+    OVPathInfo pathInfo = m_loaderPolicy->modulePackagePathInfoFromPath("OVIMMandarinPackage");
+    std::vector<std::pair<OVModulePackage*, std::string>> staticPkgs =
+        StaticPack::InitializedModulePackages(&pathInfo, m_loaderService);
+    for (auto& pkgPair : staticPkgs) {
+        m_staticLoadingSystem->addInitializedPackage(pkgPair.second, pkgPair.first);
+    }
+
+    m_loader->reload(false);
+    if (m_loader->primaryInputMethod().empty()) {
+        if (!previousPrimary.empty()) {
+            m_loader->setPrimaryInputMethod(previousPrimary);
+        }
+        if (m_loader->primaryInputMethod().empty()) {
+            m_loader->setPrimaryInputMethod("SmartMandarin");
+        }
+    }
+    if (m_loaderCallback) {
+        m_loaderCallback->loaderConfigSaved(m_loader);
+    }
+
+    m_userCinFiles = std::move(currentCinFiles);
+    return true;
+}
+
+bool KeyKeyEngineRuntime::verifyLoaderPlistPersistedLocked() const {
+    if (!m_loader || !m_loaderPolicy) {
+        return false;
+    }
+    const std::string plistPath = m_loaderPolicy->propertyListPathForLoader();
+    if (!OVPathHelper::PathExists(plistPath)) {
+        return false;
+    }
+    PVPropertyList persisted(plistPath, true);
+    PVPlistValue* diskDict = persisted.rootDictionary();
+    PVPlistValue* memDict = m_loader->configRootDictionary();
+    return diskDict && memDict && (*diskDict == *memDict);
 }
 
 void KeyKeyEngineRuntime::loadAppearanceSettingsLocked() {
@@ -797,10 +1034,16 @@ void KeyKeyEngineRuntime::checkAndReloadConfigIfNeeded(bool force) {
         return ui.QuadPart;
     };
 
+    const bool cinTablesChanged = refreshUserCinPackagesIfNeededLocked();
     const ULONGLONG loaderWriteTime = readFileTime64(m_loaderPolicy->propertyListPathForLoader());
     const bool loaderFileChanged = (loaderWriteTime != 0 && loaderWriteTime != m_lastLoaderWriteTime);
 
-    m_loader->syncLoaderConfig(false);
+    if (!cinTablesChanged) {
+        m_loader->syncLoaderConfig(false);
+        if (m_loader->primaryInputMethod().empty()) {
+            m_loader->setPrimaryInputMethod("SmartMandarin");
+        }
+    }
     const std::string activeIm = m_loader->primaryInputMethod();
     const ULONGLONG moduleWriteTime = activeIm.empty()
         ? 0
@@ -808,7 +1051,7 @@ void KeyKeyEngineRuntime::checkAndReloadConfigIfNeeded(bool force) {
     const bool moduleFileChanged = (activeIm != m_lastTrackedModuleId) ||
         (moduleWriteTime != 0 && moduleWriteTime != m_lastModuleWriteTime);
 
-    if (force || signaled || loaderFileChanged || moduleFileChanged) {
+    if (force || signaled || cinTablesChanged || loaderFileChanged || moduleFileChanged) {
         if (!activeIm.empty()) {
             m_loader->forceSyncModuleConfigForNextRound(activeIm);
         }
@@ -870,11 +1113,18 @@ std::wstring KeyKeyEngineRuntime::primaryInputMethodLocalizedName() const {
 
 bool KeyKeyEngineRuntime::setPrimaryInputMethod(const std::string& identifier) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (!m_loader) {
+    if (!m_loader || identifier.empty()) {
         return false;
     }
+    const std::string previous = m_loader->primaryInputMethod();
     m_loader->setPrimaryInputMethod(identifier);
-    return m_loader->primaryInputMethod() == identifier;
+    if (m_loader->primaryInputMethod() != identifier) {
+        if (!previous.empty()) {
+            m_loader->setPrimaryInputMethod(previous);
+        }
+        return false;
+    }
+    return verifyLoaderPlistPersistedLocked();
 }
 
 std::string KeyKeyEngineRuntime::cycleNextInputMethod() {
@@ -962,7 +1212,7 @@ bool KeyKeyEngineRuntime::setReverseLookup(const std::string& identifier) {
     if (!identifier.empty() && !m_loader->isAroundFilterActivated(identifier)) {
         m_loader->toggleAroundFilter(identifier);
     }
-    return activeReverseLookup() == identifier;
+    return activeReverseLookup() == identifier && verifyLoaderPlistPersistedLocked();
 }
 
 std::vector<KeyKeySymbolCategory> KeyKeyEngineRuntime::symbolCategories() const {
@@ -1183,6 +1433,12 @@ KeyKeyStepResult KeyKeyEngineSession::toggleFullWidthModeWithToast() {
     }
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    if (m_runtime->m_loaderService) {
+        m_runtime->m_loaderService->resetState();
+    }
+    if (m_context) {
+        res = populateSnapshotLocked(true);
+    }
     m_fullWidthMode = !m_fullWidthMode;
     res.handled = true;
     res.stateChanged = true;
@@ -1200,6 +1456,12 @@ KeyKeyStepResult KeyKeyEngineSession::toggleSimplifiedChineseWithToast() {
     }
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    if (m_runtime->m_loaderService) {
+        m_runtime->m_loaderService->resetState();
+    }
+    if (m_context) {
+        res = populateSnapshotLocked(true);
+    }
     bool enabled = m_runtime->toggleSimplifiedChinese();
     res.handled = true;
     res.stateChanged = true;
@@ -1348,10 +1610,16 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
 
     // Ctrl+Alt+, : open symbol/punctuation popup.
     if (vk == VK_OEM_COMMA && ctrlDown && altDown && !winDown) {
-        res.handled = true;
-        if (!testOnly) {
-            res.openSymbolWindow = true;
+        if (testOnly) {
+            res.handled = true;
+            return res;
         }
+        if (m_runtime->m_loaderService) {
+            m_runtime->m_loaderService->resetState();
+        }
+        res = populateSnapshotLocked(true);
+        res.handled = true;
+        res.openSymbolWindow = true;
         return res;
     }
 

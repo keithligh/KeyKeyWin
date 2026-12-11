@@ -25,11 +25,10 @@ KeyKeyCandidateUIElement::~KeyKeyCandidateUIElement() {
     DllRelease();
 }
 
-void KeyKeyCandidateUIElement::updateState(const std::vector<std::wstring>& allCandidates,
-                                           UINT currentPage,
-                                           UINT pageSize,
-                                           UINT pageLocalHighlight,
-                                           bool shown) {
+void KeyKeyCandidateUIElement::updateCandidates(const std::vector<std::wstring>& allCandidates,
+                                                UINT currentPage,
+                                                UINT pageSize,
+                                                UINT pageLocalHighlight) {
     m_candidates = allCandidates;
     m_pageSize = (pageSize > 0) ? pageSize : 8;
     m_currentPage = currentPage;
@@ -37,7 +36,14 @@ void KeyKeyCandidateUIElement::updateState(const std::vector<std::wstring>& allC
     if (m_selection >= m_candidates.size() && !m_candidates.empty()) {
         m_selection = static_cast<UINT>(m_candidates.size() - 1);
     }
+}
+
+void KeyKeyCandidateUIElement::setShownState(bool shown) {
     m_shown = shown ? TRUE : FALSE;
+}
+
+void KeyKeyCandidateUIElement::setShowCallback(ShowCallback cb) {
+    m_onShowChanged = std::move(cb);
 }
 
 void KeyKeyCandidateUIElement::setDocumentMgr(ITfDocumentMgr* docMgr) {
@@ -97,7 +103,11 @@ STDMETHODIMP KeyKeyCandidateUIElement::GetGUID(GUID* pguid) {
 }
 
 STDMETHODIMP KeyKeyCandidateUIElement::Show(BOOL bShow) {
-    m_shown = bShow;
+    const bool wantShow = (bShow != FALSE);
+    m_shown = wantShow ? TRUE : FALSE;
+    if (m_onShowChanged) {
+        m_onShowChanged(wantShow);
+    }
     return S_OK;
 }
 

@@ -30,16 +30,34 @@ bool IsUiElementOnlyMode(DWORD flags) {
 }
 
 std::wstring GetSiblingExePath(HINSTANCE hInst, const wchar_t* exeName) {
-    wchar_t modPath[MAX_PATH] = {};
-    if (GetModuleFileNameW(hInst, modPath, MAX_PATH) == 0) {
+    std::wstring path;
+    if (FAILED(GetModuleFullPath(hInst, path)) || path.empty()) {
         return exeName;
     }
-    std::wstring path(modPath);
     size_t pos = path.find_last_of(L"\\/");
     if (pos == std::wstring::npos) {
         return exeName;
     }
     return path.substr(0, pos + 1) + exeName;
+}
+
+HRESULT ShellExecuteStatusToHresult(INT_PTR code, DWORD lastError) {
+    if (code > 32) {
+        return S_OK;
+    }
+    if (lastError != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(lastError);
+    }
+    switch (code) {
+        case 0:
+        case SE_ERR_OOM:          return E_OUTOFMEMORY;
+        case ERROR_FILE_NOT_FOUND:return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        case ERROR_PATH_NOT_FOUND:return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+        case ERROR_BAD_FORMAT:    return HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);
+        case SE_ERR_ACCESSDENIED: return E_ACCESSDENIED;
+        case SE_ERR_SHARE:        return HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
+        default:                  return E_FAIL;
+    }
 }
 
 } // namespace
@@ -59,6 +77,8 @@ KeyKeyTextService::~KeyKeyTextService() {
         m_activeContext = nullptr;
     }
     if (m_uiElement) {
+        m_uiElement->setShowCallback(nullptr);
+        m_uiElement->setDocumentMgr(nullptr);
         m_uiElement->Release();
         m_uiElement = nullptr;
     }
@@ -118,31 +138,48 @@ STDMETHODIMP KeyKeyTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
     if (!ptim) {
         return E_INVALIDARG;
     }
+    if (m_threadMgr) {
+        Deactivate();
+    }
+
+    auto runtime = KeyKeyEngineRuntime::SharedInstance(g_hInstance);
+    if (!runtime || !runtime->isInitialized()) {
+        m_session.reset();
+        m_runtime.reset();
+        return E_FAIL;
+    }
+    auto session = runtime->createSession();
+    if (!session) {
+        m_session.reset();
+        m_runtime.reset();
+        return E_FAIL;
+    }
+
     m_threadMgr = ptim;
     m_threadMgr->AddRef();
     m_clientId = tid;
     m_activateFlags = dwFlags;
+    m_hasExplicitFocusLoss = false;
+    m_pendingCommitText.clear();
+    m_pendingCommitContext = nullptr;
+    m_lastEditHr = S_OK;
 
-    m_runtime = KeyKeyEngineRuntime::SharedInstance(g_hInstance);
-    if (m_runtime && m_runtime->isInitialized()) {
-        m_session = m_runtime->createSession();
-        if (m_session) {
-            m_session->activate();
-        }
-    }
+    m_runtime = std::move(runtime);
+    m_session = std::move(session);
+    m_session->activate();
 
     initDisplayAttributeAtoms();
 
     if (!initThreadMgrEventSink()) {
         Deactivate();
+        m_runtime.reset();
         return E_FAIL;
     }
     if (!initKeyEventSink()) {
         Deactivate();
+        m_runtime.reset();
         return E_FAIL;
     }
-    registerPreservedKeys();
-    initLangBarItem();
 
     if (!IsSecureMode(m_activateFlags) && !IsUiElementOnlyMode(m_activateFlags)) {
         m_candidateWindow.ensureCreated(g_hInstance);
@@ -176,12 +213,26 @@ STDMETHODIMP KeyKeyTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
         });
     }
 
+    registerPreservedKeys();
+    initLangBarItem();
+
     syncOpenCloseCompartment();
     return S_OK;
 }
 
 STDMETHODIMP KeyKeyTextService::Deactivate() {
+    ++m_editGeneration;
+    m_pendingCommitText.clear();
+    m_pendingCommitContext = nullptr;
+    m_hasExplicitFocusLoss = false;
+
     endUIElementIfNeeded();
+    if (m_uiElement) {
+        m_uiElement->setShowCallback(nullptr);
+        m_uiElement->setDocumentMgr(nullptr);
+        m_uiElement->Release();
+        m_uiElement = nullptr;
+    }
     m_candidateWindow.destroy();
     m_notifyWindow.destroy();
     m_symbolWindow.destroy();
@@ -211,6 +262,7 @@ STDMETHODIMP KeyKeyTextService::Deactivate() {
         m_threadMgr = nullptr;
     }
     m_clientId = TF_CLIENTID_NULL;
+    m_activateFlags = 0;
     return S_OK;
 }
 
@@ -280,8 +332,13 @@ void KeyKeyTextService::registerPreservedKeys() {
     TF_PRESERVEDKEY pkCycle = {VK_OEM_5, TF_MOD_CONTROL};
     keyMgr->PreserveKey(m_clientId, GUID_KeyKeyPreservedKey_CycleIM, &pkCycle, L"Cycle Input Method", 18);
 
-    TF_PRESERVEDKEY pkSymbol = {VK_OEM_COMMA, TF_MOD_CONTROL | TF_MOD_ALT};
-    keyMgr->PreserveKey(m_clientId, GUID_KeyKeyPreservedKey_Symbol, &pkSymbol, L"Symbol Picker", 13);
+    m_symbolPreservedKeyRegistered = false;
+    if (isSymbolPickerAvailable()) {
+        TF_PRESERVEDKEY pkSymbol = {VK_OEM_COMMA, TF_MOD_CONTROL | TF_MOD_ALT};
+        if (SUCCEEDED(keyMgr->PreserveKey(m_clientId, GUID_KeyKeyPreservedKey_Symbol, &pkSymbol, L"Symbol Picker", 13))) {
+            m_symbolPreservedKeyRegistered = true;
+        }
+    }
 
     m_simpToggleVk = 'S';
     if (m_runtime) {
@@ -314,8 +371,11 @@ void KeyKeyTextService::unregisterPreservedKeys() {
     keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth);
     TF_PRESERVEDKEY pkCycle = {VK_OEM_5, TF_MOD_CONTROL};
     keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_CycleIM, &pkCycle);
-    TF_PRESERVEDKEY pkSymbol = {VK_OEM_COMMA, TF_MOD_CONTROL | TF_MOD_ALT};
-    keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_Symbol, &pkSymbol);
+    if (m_symbolPreservedKeyRegistered) {
+        TF_PRESERVEDKEY pkSymbol = {VK_OEM_COMMA, TF_MOD_CONTROL | TF_MOD_ALT};
+        keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_Symbol, &pkSymbol);
+        m_symbolPreservedKeyRegistered = false;
+    }
     TF_PRESERVEDKEY pkSimp = {m_simpToggleVk, TF_MOD_CONTROL | TF_MOD_ALT};
     keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_SimpToggle, &pkSimp);
     keyMgr->Release();
@@ -421,7 +481,14 @@ RECT KeyKeyTextService::fallbackCaretRect() const {
 STDMETHODIMP KeyKeyTextService::OnInitDocumentMgr(ITfDocumentMgr* /*pdim*/) { return S_OK; }
 STDMETHODIMP KeyKeyTextService::OnUninitDocumentMgr(ITfDocumentMgr* /*pdim*/) { return S_OK; }
 STDMETHODIMP KeyKeyTextService::OnPushContext(ITfContext* /*pic*/) { return S_OK; }
-STDMETHODIMP KeyKeyTextService::OnPopContext(ITfContext* /*pic*/) { return S_OK; }
+STDMETHODIMP KeyKeyTextService::OnPopContext(ITfContext* pic) {
+    if (pic && pic == m_pendingCommitContext) {
+        ++m_editGeneration;
+        m_pendingCommitText.clear();
+        m_pendingCommitContext = nullptr;
+    }
+    return S_OK;
+}
 
 STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr* /*pdimPrevFocus*/) {
     if (m_activeContext) {
@@ -429,8 +496,18 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
         m_activeContext = nullptr;
     }
     if (pdimFocus) {
+        m_hasExplicitFocusLoss = false;
         pdimFocus->GetTop(&m_activeContext);
+        if (m_pendingCommitContext && m_pendingCommitContext != m_activeContext) {
+            ++m_editGeneration;
+            m_pendingCommitText.clear();
+            m_pendingCommitContext = nullptr;
+        }
     } else {
+        m_hasExplicitFocusLoss = true;
+        ++m_editGeneration;
+        m_pendingCommitText.clear();
+        m_pendingCommitContext = nullptr;
         m_candidateWindow.hide();
         m_symbolWindow.hide();
         endUIElementIfNeeded();
@@ -469,6 +546,14 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyDown(ITfContext* /*pic*/, WPARAM wParam
     }
     BYTE keyState[256] = {};
     GetKeyboardState(keyState);
+    const bool ctrlDown = (keyState[VK_CONTROL] & 0x80) != 0;
+    const bool altDown = (keyState[VK_MENU] & 0x80) != 0;
+    const bool winDown = ((keyState[VK_LWIN] & 0x80) != 0) || ((keyState[VK_RWIN] & 0x80) != 0);
+    if (wParam == VK_OEM_COMMA && ctrlDown && altDown && !winDown && !isSymbolPickerAvailable()) {
+        m_session->cancelPendingShiftTap();
+        *pfEaten = FALSE;
+        return S_OK;
+    }
     UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
     KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, true);
     *pfEaten = res.handled ? TRUE : FALSE;
@@ -506,6 +591,14 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
     }
     BYTE keyState[256] = {};
     GetKeyboardState(keyState);
+    const bool ctrlDown = (keyState[VK_CONTROL] & 0x80) != 0;
+    const bool altDown = (keyState[VK_MENU] & 0x80) != 0;
+    const bool winDown = ((keyState[VK_LWIN] & 0x80) != 0) || ((keyState[VK_RWIN] & 0x80) != 0);
+    if (wParam == VK_OEM_COMMA && ctrlDown && altDown && !winDown && !isSymbolPickerAvailable()) {
+        m_session->cancelPendingShiftTap();
+        *pfEaten = FALSE;
+        return S_OK;
+    }
     UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
     KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, false);
     *pfEaten = res.handled ? TRUE : FALSE;
@@ -554,6 +647,10 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
         applyStepResult(pic, res);
         *pfEaten = TRUE;
     } else if (IsEqualGUID(rguid, GUID_KeyKeyPreservedKey_Symbol)) {
+        if (!isSymbolPickerAvailable()) {
+            *pfEaten = FALSE;
+            return S_OK;
+        }
         KeyKeyStepResult res;
         res.handled = true;
         res.openSymbolWindow = true;
@@ -572,6 +669,7 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
 // ---------------------------------------------------------------------------
 
 STDMETHODIMP KeyKeyTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) {
+    ++m_editGeneration;
     if (pComposition) {
         ITfRange* range = nullptr;
         if (SUCCEEDED(pComposition->GetRange(&range)) && range) {
@@ -601,105 +699,321 @@ STDMETHODIMP KeyKeyTextService::OnCompositionTerminated(TfEditCookie ecWrite, IT
 // Composition & UI Update Pipeline
 // ---------------------------------------------------------------------------
 
-void KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStepResult& result, bool allowAsyncFallback) {
+HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStepResult& result, bool allowAsyncFallback) {
     if (result.beep) {
         MessageBeep(MB_OK);
     }
 
+    auto showAuxiliaryPopups = [this](const KeyKeyStepResult& step, const RECT& anchorRect) {
+        if (!IsSecureMode(m_activateFlags) && !IsUiElementOnlyMode(m_activateFlags)) {
+            std::string theme = m_runtime ? m_runtime->appearanceSettings().themeMode : "Auto";
+            if (step.openSymbolWindow && isSymbolPickerAvailable()) {
+                m_symbolWindow.show(m_runtime->symbolCategories(), anchorRect, theme);
+            }
+            if (!step.statusToastBody.empty()) {
+                m_notifyWindow.showToast(step.statusToastTitle, step.statusToastBody, anchorRect, false, theme);
+            } else if (!step.toolTipText.empty()) {
+                m_notifyWindow.showToast(L"", step.toolTipText, anchorRect, true, theme);
+            }
+        }
+        syncOpenCloseCompartment();
+    };
+
+    const bool engineStillComposing = m_session && (m_session->isComposing() || m_session->isCandidateVisible());
+    const bool preserveActiveComposition =
+        result.committedText.empty() &&
+        m_pendingCommitText.empty() &&
+        result.composingText.empty() &&
+        !result.candidateVisible &&
+        engineStillComposing;
+
+    if (preserveActiveComposition && m_composition != nullptr) {
+        showAuxiliaryPopups(result, m_lastCaretRect);
+        m_lastEditHr = S_OK;
+        return S_OK;
+    }
+
+    KeyKeyStepResult effectiveResult = result;
+    if (preserveActiveComposition && m_session) {
+        KeyKeyStepResult snap = m_session->snapshotState();
+        snap.handled = result.handled;
+        snap.stateChanged = result.stateChanged;
+        snap.beep = result.beep;
+        snap.openSymbolWindow = result.openSymbolWindow;
+        snap.openPreferences = result.openPreferences;
+        if (!result.statusToastBody.empty() || !result.statusToastTitle.empty()) {
+            snap.statusToastTitle = result.statusToastTitle;
+            snap.statusToastBody = result.statusToastBody;
+        }
+        if (!result.toolTipText.empty()) {
+            snap.toolTipText = result.toolTipText;
+        }
+        effectiveResult = std::move(snap);
+    }
+
+    if (context) {
+        if (m_pendingCommitContext && m_pendingCommitContext != context) {
+            m_pendingCommitText.clear();
+            m_pendingCommitContext = nullptr;
+        }
+        if (!effectiveResult.committedText.empty()) {
+            m_pendingCommitText += effectiveResult.committedText;
+            m_pendingCommitContext = context;
+        }
+    }
+
     RECT caretRect = fallbackCaretRect();
-    if (context && (!result.committedText.empty() || !result.composingText.empty() || m_composition != nullptr)) {
-        auto* session = new (std::nothrow) KeyKeyEditSession([this, context, &result, &caretRect](TfEditCookie ec) -> HRESULT {
-            return applyCompositionEdit(ec, context, result, caretRect);
-        });
-        if (session) {
-            HRESULT hrSession = S_OK;
-            HRESULT hrReq = context->RequestEditSession(m_clientId, session, TF_ES_SYNC | TF_ES_READWRITE, &hrSession);
-            session->Release();
-            if (allowAsyncFallback && (hrReq == TF_E_SYNCHRONOUS || hrSession == TF_E_SYNCHRONOUS)) {
-                context->AddRef();
-                AddRef();
-                std::shared_ptr<ITfContext> ctxHolder(context, [](ITfContext* p) {
-                    if (p) p->Release();
-                });
-                std::shared_ptr<KeyKeyTextService> selfHolder(this, [](KeyKeyTextService* p) {
-                    if (p) p->Release();
-                });
-                KeyKeyStepResult resultCopy = result;
-                auto* asyncSession = new (std::nothrow) KeyKeyEditSession([selfHolder, ctxHolder, resultCopy](TfEditCookie ec) -> HRESULT {
-                    if (!selfHolder->m_threadMgr) {
-                        return S_OK;
-                    }
-                    RECT asyncCaret = selfHolder->fallbackCaretRect();
-                    HRESULT hr = selfHolder->applyCompositionEdit(ec, ctxHolder.get(), resultCopy, asyncCaret);
-                    selfHolder->m_lastCaretRect = asyncCaret;
-                    selfHolder->updateCandidatePresentation(resultCopy, asyncCaret);
-                    return hr;
-                });
-                if (asyncSession) {
-                    HRESULT hrAsync = S_OK;
-                    context->RequestEditSession(m_clientId, asyncSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrAsync);
-                    asyncSession->Release();
+    const bool needsEdit = context &&
+        (!m_pendingCommitText.empty() ||
+         !effectiveResult.committedText.empty() ||
+         !effectiveResult.composingText.empty() ||
+         m_composition != nullptr);
+
+    if (!needsEdit) {
+        if (context) {
+            ++m_editGeneration;
+        }
+        m_lastCaretRect = caretRect;
+        updateCandidatePresentation(effectiveResult, caretRect);
+        showAuxiliaryPopups(effectiveResult, caretRect);
+        m_lastEditHr = S_OK;
+        return S_OK;
+    }
+
+    struct EditAttemptState {
+        bool executed = false;
+        bool asyncPhase = false;
+        bool compositionRejected = false;
+        RECT caretRect = {};
+    };
+
+    const uint64_t stepGen = ++m_editGeneration;
+    auto state = std::make_shared<EditAttemptState>();
+    state->caretRect = caretRect;
+
+    context->AddRef();
+    AddRef();
+    std::shared_ptr<ITfContext> ctxHolder(context, [](ITfContext* p) {
+        if (p) p->Release();
+    });
+    std::shared_ptr<KeyKeyTextService> selfHolder(this, [](KeyKeyTextService* p) {
+        if (p) p->Release();
+    });
+    KeyKeyStepResult resultCopy = effectiveResult;
+
+    auto runCallback = [selfHolder, ctxHolder, resultCopy, state, stepGen](TfEditCookie ec) -> HRESULT {
+        if (!selfHolder->m_threadMgr || selfHolder->m_hasExplicitFocusLoss) {
+            return TF_E_DISCONNECTED;
+        }
+        if (selfHolder->m_activeContext && selfHolder->m_activeContext != ctxHolder.get()) {
+            if (selfHolder->m_pendingCommitContext == ctxHolder.get()) {
+                selfHolder->m_pendingCommitText.clear();
+                selfHolder->m_pendingCommitContext = nullptr;
+            }
+            return S_OK;
+        }
+        if (stepGen != selfHolder->m_editGeneration) {
+            return S_OK;
+        }
+        state->executed = true;
+        HRESULT hr = selfHolder->applyCompositionEdit(
+            ec, ctxHolder.get(), resultCopy, state->caretRect, state->compositionRejected);
+        if (state->asyncPhase) {
+            if (state->compositionRejected || FAILED(hr)) {
+                if (state->compositionRejected || !selfHolder->m_composition) {
+                    selfHolder->m_candidateWindow.hide();
+                    selfHolder->endUIElementIfNeeded();
                 }
+                selfHolder->m_lastEditHr = FAILED(hr) ? hr : E_FAIL;
+                return selfHolder->m_lastEditHr;
+            }
+            selfHolder->m_lastCaretRect = state->caretRect;
+            selfHolder->updateCandidatePresentation(resultCopy, state->caretRect);
+            selfHolder->m_lastEditHr = S_OK;
+        }
+        return hr;
+    };
+
+    HRESULT hrEditOutcome = E_FAIL;
+    auto* session = new (std::nothrow) KeyKeyEditSession(runCallback);
+    if (!session) {
+        hrEditOutcome = E_OUTOFMEMORY;
+    } else {
+        HRESULT hrSession = S_OK;
+        HRESULT hrReq = context->RequestEditSession(m_clientId, session, TF_ES_SYNC | TF_ES_READWRITE, &hrSession);
+        session->Release();
+
+        if (state->executed) {
+            HRESULT hrEffective = FAILED(hrReq) ? hrReq : hrSession;
+            if (state->compositionRejected) {
+                m_candidateWindow.hide();
+                endUIElementIfNeeded();
+                hrEditOutcome = FAILED(hrEffective) ? hrEffective : E_FAIL;
+            } else if (FAILED(hrEffective)) {
+                if (!m_composition) {
+                    m_candidateWindow.hide();
+                    endUIElementIfNeeded();
+                }
+                hrEditOutcome = hrEffective;
+            } else {
+                caretRect = state->caretRect;
+                m_lastCaretRect = caretRect;
+                updateCandidatePresentation(effectiveResult, caretRect);
+                hrEditOutcome = S_OK;
+            }
+        } else if (hrReq == TF_S_ASYNC || (SUCCEEDED(hrReq) && hrSession == TF_S_ASYNC)) {
+            state->asyncPhase = true;
+            hrEditOutcome = TF_S_ASYNC;
+        } else {
+            const HRESULT hrSyncFail = FAILED(hrReq) ? hrReq : (FAILED(hrSession) ? hrSession : E_FAIL);
+            const bool permanentlyUnwritable =
+                !allowAsyncFallback ||
+                !m_threadMgr ||
+                hrSyncFail == TF_E_DISCONNECTED ||
+                hrSyncFail == TF_E_READONLY;
+            bool asyncExecuted = false;
+
+            if (!permanentlyUnwritable) {
+                auto asyncState = std::make_shared<EditAttemptState>();
+                asyncState->caretRect = caretRect;
+                asyncState->asyncPhase = true;
+                auto* asyncSession = new (std::nothrow) KeyKeyEditSession(
+                    [selfHolder, ctxHolder, resultCopy, asyncState, stepGen](TfEditCookie ec) -> HRESULT {
+                        if (!selfHolder->m_threadMgr || selfHolder->m_hasExplicitFocusLoss) {
+                            return TF_E_DISCONNECTED;
+                        }
+                        if (selfHolder->m_activeContext && selfHolder->m_activeContext != ctxHolder.get()) {
+                            if (selfHolder->m_pendingCommitContext == ctxHolder.get()) {
+                                selfHolder->m_pendingCommitText.clear();
+                                selfHolder->m_pendingCommitContext = nullptr;
+                            }
+                            return S_OK;
+                        }
+                        if (stepGen != selfHolder->m_editGeneration) {
+                            return S_OK;
+                        }
+                        asyncState->executed = true;
+                        HRESULT hr = selfHolder->applyCompositionEdit(
+                            ec, ctxHolder.get(), resultCopy, asyncState->caretRect, asyncState->compositionRejected);
+                        if (asyncState->compositionRejected || FAILED(hr)) {
+                            if (asyncState->compositionRejected || !selfHolder->m_composition) {
+                                selfHolder->m_candidateWindow.hide();
+                                selfHolder->endUIElementIfNeeded();
+                            }
+                            selfHolder->m_lastEditHr = FAILED(hr) ? hr : E_FAIL;
+                            return selfHolder->m_lastEditHr;
+                        }
+                        selfHolder->m_lastCaretRect = asyncState->caretRect;
+                        selfHolder->updateCandidatePresentation(resultCopy, asyncState->caretRect);
+                        selfHolder->m_lastEditHr = S_OK;
+                        return S_OK;
+                    });
+                if (!asyncSession) {
+                    hrEditOutcome = E_OUTOFMEMORY;
+                } else {
+                    HRESULT hrAsync = S_OK;
+                    HRESULT hrReqAsync = context->RequestEditSession(
+                        m_clientId, asyncSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrAsync);
+                    asyncSession->Release();
+                    asyncExecuted = asyncState->executed;
+
+                    if (asyncExecuted) {
+                        caretRect = m_lastCaretRect;
+                        hrEditOutcome = FAILED(hrReqAsync) ? hrReqAsync : m_lastEditHr;
+                    } else if (SUCCEEDED(hrReqAsync) && (hrAsync == TF_S_ASYNC || SUCCEEDED(hrAsync))) {
+                        hrEditOutcome = TF_S_ASYNC;
+                    } else {
+                        hrEditOutcome = FAILED(hrReqAsync) ? hrReqAsync : hrAsync;
+                    }
+                }
+            } else {
+                hrEditOutcome = hrSyncFail;
+            }
+
+            if (FAILED(hrEditOutcome) && !state->executed && !asyncExecuted) {
+                // Permanently rejected without executing an edit session: reconcile pending commit, engine, and UI.
+                m_pendingCommitText.clear();
+                m_pendingCommitContext = nullptr;
+                if (m_session && !m_composition) {
+                    m_session->clearComposition();
+                }
+                m_candidateWindow.hide();
+                endUIElementIfNeeded();
             }
         }
     }
 
-    m_lastCaretRect = caretRect;
-    updateCandidatePresentation(result, caretRect);
-
-    if (!IsSecureMode(m_activateFlags) && !IsUiElementOnlyMode(m_activateFlags)) {
-        std::string theme = m_runtime ? m_runtime->appearanceSettings().themeMode : "Auto";
-        if (result.openSymbolWindow && m_runtime) {
-            m_symbolWindow.show(m_runtime->symbolCategories(), caretRect, theme);
-        }
-        if (!result.statusToastBody.empty()) {
-            m_notifyWindow.showToast(result.statusToastTitle, result.statusToastBody, caretRect, false, theme);
-        } else if (!result.toolTipText.empty()) {
-            m_notifyWindow.showToast(L"", result.toolTipText, caretRect, true, theme);
-        }
-    }
-
-    syncOpenCloseCompartment();
+    showAuxiliaryPopups(effectiveResult, caretRect);
+    m_lastEditHr = hrEditOutcome;
+    return hrEditOutcome;
 }
 
 HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
                                                 ITfContext* context,
                                                 const KeyKeyStepResult& result,
-                                                RECT& outCaretRect) {
+                                                RECT& outCaretRect,
+                                                bool& outCompositionRejected) {
+    outCompositionRejected = false;
+
     // 1. Insert committed text (either replacing existing composition or inserting at selection).
-    if (!result.committedText.empty()) {
+    if (!m_pendingCommitText.empty()) {
         if (m_composition) {
             ITfRange* range = nullptr;
-            if (SUCCEEDED(m_composition->GetRange(&range)) && range) {
-                clearDisplayAttributes(ec, context, range);
-                range->SetText(ec, 0, result.committedText.c_str(), static_cast<LONG>(result.committedText.size()));
-                range->Collapse(ec, TF_ANCHOR_END);
-                TF_SELECTION sel = {};
-                sel.range = range;
-                sel.style.ase = TF_AE_NONE;
-                sel.style.fInterimChar = FALSE;
-                context->SetSelection(ec, 1, &sel);
-                range->Release();
+            HRESULT hrRange = m_composition->GetRange(&range);
+            if (FAILED(hrRange) || !range) {
+                if (range) range->Release();
+                return FAILED(hrRange) ? hrRange : E_FAIL;
             }
+            HRESULT hrSet = range->SetText(
+                ec, 0, m_pendingCommitText.c_str(), static_cast<LONG>(m_pendingCommitText.size()));
+            if (FAILED(hrSet)) {
+                range->Release();
+                return hrSet;
+            }
+            // Text write succeeded: clear pending commit immediately so it is never replayed.
+            m_pendingCommitText.clear();
+            m_pendingCommitContext = nullptr;
+
+            clearDisplayAttributes(ec, context, range);
+            range->Collapse(ec, TF_ANCHOR_END);
+            TF_SELECTION sel = {};
+            sel.range = range;
+            sel.style.ase = TF_AE_NONE;
+            sel.style.fInterimChar = FALSE;
+            context->SetSelection(ec, 1, &sel);
+            range->Release();
+
             m_composition->EndComposition(ec);
             m_composition->Release();
             m_composition = nullptr;
         } else {
             ITfInsertAtSelection* insertAtSel = nullptr;
-            if (SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insertAtSel))) && insertAtSel) {
-                ITfRange* inserted = nullptr;
-                if (SUCCEEDED(insertAtSel->InsertTextAtSelection(
-                        ec, 0, result.committedText.c_str(),
-                        static_cast<LONG>(result.committedText.size()), &inserted)) && inserted) {
-                    inserted->Collapse(ec, TF_ANCHOR_END);
-                    TF_SELECTION sel = {};
-                    sel.range = inserted;
-                    sel.style.ase = TF_AE_NONE;
-                    sel.style.fInterimChar = FALSE;
-                    context->SetSelection(ec, 1, &sel);
-                    inserted->Release();
-                }
-                insertAtSel->Release();
+            HRESULT hrQi = context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insertAtSel));
+            if (FAILED(hrQi) || !insertAtSel) {
+                if (insertAtSel) insertAtSel->Release();
+                return FAILED(hrQi) ? hrQi : E_NOINTERFACE;
+            }
+            ITfRange* inserted = nullptr;
+            HRESULT hrIns = insertAtSel->InsertTextAtSelection(
+                ec, 0, m_pendingCommitText.c_str(),
+                static_cast<LONG>(m_pendingCommitText.size()), &inserted);
+            insertAtSel->Release();
+            if (FAILED(hrIns)) {
+                if (inserted) inserted->Release();
+                return hrIns;
+            }
+            // Text write succeeded: clear pending commit immediately so it is never replayed.
+            m_pendingCommitText.clear();
+            m_pendingCommitContext = nullptr;
+
+            if (inserted) {
+                inserted->Collapse(ec, TF_ANCHOR_END);
+                TF_SELECTION sel = {};
+                sel.range = inserted;
+                sel.style.ase = TF_AE_NONE;
+                sel.style.fInterimChar = FALSE;
+                context->SetSelection(ec, 1, &sel);
+                inserted->Release();
             }
         }
     }
@@ -708,11 +1022,18 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
     if (result.composingText.empty()) {
         if (m_composition) {
             ITfRange* range = nullptr;
-            if (SUCCEEDED(m_composition->GetRange(&range)) && range) {
-                clearDisplayAttributes(ec, context, range);
-                range->SetText(ec, 0, L"", 0);
-                range->Release();
+            HRESULT hrRange = m_composition->GetRange(&range);
+            if (FAILED(hrRange) || !range) {
+                if (range) range->Release();
+                return FAILED(hrRange) ? hrRange : E_FAIL;
             }
+            HRESULT hrSet = range->SetText(ec, 0, L"", 0);
+            if (FAILED(hrSet)) {
+                range->Release();
+                return hrSet;
+            }
+            clearDisplayAttributes(ec, context, range);
+            range->Release();
             m_composition->EndComposition(ec);
             m_composition->Release();
             m_composition = nullptr;
@@ -721,58 +1042,80 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
         if (!m_composition) {
             ITfContextComposition* ctxComp = nullptr;
             ITfInsertAtSelection* insertAtSel = nullptr;
-            if (SUCCEEDED(context->QueryInterface(IID_ITfContextComposition, reinterpret_cast<void**>(&ctxComp))) &&
-                SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insertAtSel)))) {
+            HRESULT hrStart = E_FAIL;
+            if (SUCCEEDED(context->QueryInterface(IID_ITfContextComposition, reinterpret_cast<void**>(&ctxComp))) && ctxComp &&
+                SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insertAtSel))) && insertAtSel) {
                 ITfRange* insertRange = nullptr;
-                if (SUCCEEDED(insertAtSel->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &insertRange)) && insertRange) {
-                    ctxComp->StartComposition(ec, insertRange, static_cast<ITfCompositionSink*>(this), &m_composition);
+                hrStart = insertAtSel->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &insertRange);
+                if (SUCCEEDED(hrStart) && insertRange) {
+                    hrStart = ctxComp->StartComposition(ec, insertRange, static_cast<ITfCompositionSink*>(this), &m_composition);
                     insertRange->Release();
+                } else if (SUCCEEDED(hrStart)) {
+                    hrStart = E_FAIL;
                 }
             }
             if (insertAtSel) insertAtSel->Release();
             if (ctxComp) ctxComp->Release();
-        }
 
-        if (m_composition) {
-            ITfRange* compRange = nullptr;
-            if (SUCCEEDED(m_composition->GetRange(&compRange)) && compRange) {
-                compRange->SetText(ec, 0, result.composingText.c_str(), static_cast<LONG>(result.composingText.size()));
-                applyDisplayAttributes(ec, context, compRange, result);
-
-                // Position caret at exact UTF-16 cursor index within composition.
-                ITfRange* caretRange = nullptr;
-                if (SUCCEEDED(compRange->Clone(&caretRange)) && caretRange) {
-                    TF_HALTCOND haltEnd = {};
-                    haltEnd.pHaltRange = compRange;
-                    haltEnd.aHaltPos = TF_ANCHOR_END;
-                    haltEnd.dwFlags = 0;
-                    caretRange->Collapse(ec, TF_ANCHOR_START);
-                    LONG shifted = 0;
-                    caretRange->ShiftStart(ec, static_cast<LONG>(result.cursorIndex), &shifted, &haltEnd);
-                    caretRange->Collapse(ec, TF_ANCHOR_START);
-
-                    TF_SELECTION sel = {};
-                    sel.range = caretRange;
-                    sel.style.ase = TF_AE_NONE;
-                    sel.style.fInterimChar = FALSE;
-                    context->SetSelection(ec, 1, &sel);
-
-                    // Query active caret screen coordinates via ITfContextView::GetTextExt.
-                    ITfContextView* view = nullptr;
-                    if (SUCCEEDED(context->GetActiveView(&view)) && view) {
-                        RECT rcExt = {};
-                        BOOL clipped = FALSE;
-                        if (SUCCEEDED(view->GetTextExt(ec, compRange, &rcExt, &clipped)) &&
-                            (rcExt.right > rcExt.left || rcExt.bottom > rcExt.top)) {
-                            outCaretRect = rcExt;
-                        }
-                        view->Release();
-                    }
-                    caretRange->Release();
+            if (FAILED(hrStart) || !m_composition) {
+                if (m_composition) {
+                    m_composition->Release();
+                    m_composition = nullptr;
                 }
-                compRange->Release();
+                if (m_session) {
+                    m_session->clearComposition();
+                }
+                outCompositionRejected = true;
+                return FAILED(hrStart) ? hrStart : TF_E_COMPOSITION_REJECTED;
             }
         }
+
+        ITfRange* compRange = nullptr;
+        HRESULT hrRange = m_composition->GetRange(&compRange);
+        if (FAILED(hrRange) || !compRange) {
+            if (compRange) compRange->Release();
+            return FAILED(hrRange) ? hrRange : E_FAIL;
+        }
+        HRESULT hrSet = compRange->SetText(
+            ec, 0, result.composingText.c_str(), static_cast<LONG>(result.composingText.size()));
+        if (FAILED(hrSet)) {
+            compRange->Release();
+            return hrSet;
+        }
+        applyDisplayAttributes(ec, context, compRange, result);
+
+        // Position caret at exact UTF-16 cursor index within composition.
+        ITfRange* caretRange = nullptr;
+        if (SUCCEEDED(compRange->Clone(&caretRange)) && caretRange) {
+            TF_HALTCOND haltEnd = {};
+            haltEnd.pHaltRange = compRange;
+            haltEnd.aHaltPos = TF_ANCHOR_END;
+            haltEnd.dwFlags = 0;
+            caretRange->Collapse(ec, TF_ANCHOR_START);
+            LONG shifted = 0;
+            caretRange->ShiftStart(ec, static_cast<LONG>(result.cursorIndex), &shifted, &haltEnd);
+            caretRange->Collapse(ec, TF_ANCHOR_START);
+
+            TF_SELECTION sel = {};
+            sel.range = caretRange;
+            sel.style.ase = TF_AE_NONE;
+            sel.style.fInterimChar = FALSE;
+            context->SetSelection(ec, 1, &sel);
+
+            // Query active caret screen coordinates via ITfContextView::GetTextExt.
+            ITfContextView* view = nullptr;
+            if (SUCCEEDED(context->GetActiveView(&view)) && view) {
+                RECT rcExt = {};
+                BOOL clipped = FALSE;
+                if (SUCCEEDED(view->GetTextExt(ec, compRange, &rcExt, &clipped)) &&
+                    (rcExt.right > rcExt.left || rcExt.bottom > rcExt.top)) {
+                    outCaretRect = rcExt;
+                }
+                view->Release();
+            }
+            caretRange->Release();
+        }
+        compRange->Release();
     }
     return S_OK;
 }
@@ -850,6 +1193,29 @@ void KeyKeyTextService::clearDisplayAttributes(TfEditCookie ec, ITfContext* cont
     }
 }
 
+void KeyKeyTextService::ensureUIElementCreated() {
+    if (!m_uiElement) {
+        m_uiElement = new (std::nothrow) KeyKeyCandidateUIElement();
+        if (m_uiElement) {
+            m_uiElement->setShowCallback([this](bool wantShow) {
+                onUiElementShowChanged(wantShow);
+            });
+        }
+    }
+}
+
+void KeyKeyTextService::onUiElementShowChanged(bool wantShow) {
+    m_hostWantsUiElementWindow = wantShow;
+    if (!wantShow) {
+        m_candidateWindow.hide();
+    } else if (m_candidateSessionActive &&
+               !m_lastCandidateWindowData.candidates.empty() &&
+               !IsSecureMode(m_activateFlags) &&
+               !IsUiElementOnlyMode(m_activateFlags)) {
+        m_candidateWindow.updateAndShow(m_lastCandidateWindowData, m_lastCaretRect);
+    }
+}
+
 void KeyKeyTextService::updateCandidatePresentation(const KeyKeyStepResult& result, const RECT& caretRect) {
     if (!result.candidateVisible || result.candidates.empty()) {
         m_candidateWindow.hide();
@@ -857,10 +1223,22 @@ void KeyKeyTextService::updateCandidatePresentation(const KeyKeyStepResult& resu
         return;
     }
 
-    // Negotiate UIElement visibility with TSF host (supports fullscreen UILess games).
-    if (!m_uiElement) {
-        m_uiElement = new (std::nothrow) KeyKeyCandidateUIElement();
+    CandidateWindowData data;
+    data.candidates = result.candidates;
+    data.selectionKeys = result.selectionKeys;
+    data.highlightedIndex = result.highlightedCandidateIndex;
+    data.currentPage = result.currentPage;
+    data.pageCount = result.pageCount;
+    data.horizontal = result.candidateHorizontal;
+    if (m_runtime) {
+        auto appearance = m_runtime->appearanceSettings();
+        data.fontSizePt = appearance.candidateFontSize;
+        data.themeMode = appearance.themeMode;
     }
+    m_lastCandidateWindowData = data;
+
+    // Negotiate UIElement visibility with TSF host (supports fullscreen UILess games).
+    ensureUIElementCreated();
     if (m_uiElement) {
         ITfDocumentMgr* docMgr = nullptr;
         if (m_threadMgr) {
@@ -870,54 +1248,48 @@ void KeyKeyTextService::updateCandidatePresentation(const KeyKeyStepResult& resu
         if (docMgr) {
             docMgr->Release();
         }
-        m_uiElement->updateState(
+        m_uiElement->updateCandidates(
             result.allCandidates,
             static_cast<UINT>(result.currentPage),
             static_cast<UINT>(result.candidatesPerPage),
-            static_cast<UINT>(result.highlightedCandidateIndex),
-            true);
+            static_cast<UINT>(result.highlightedCandidateIndex));
 
-        if (m_threadMgr) {
-            ITfUIElementMgr* uiMgr = nullptr;
-            if (SUCCEEDED(m_threadMgr->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&uiMgr))) && uiMgr) {
-                if (!m_uiElementActive) {
+        if (!m_candidateSessionActive) {
+            m_candidateSessionActive = true;
+            m_hostWantsUiElementWindow = true;
+            m_uiElement->setShownState(true);
+            if (m_threadMgr) {
+                ITfUIElementMgr* uiMgr = nullptr;
+                if (SUCCEEDED(m_threadMgr->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&uiMgr))) && uiMgr) {
                     BOOL showWindow = TRUE;
                     if (SUCCEEDED(uiMgr->BeginUIElement(static_cast<ITfUIElement*>(m_uiElement), &showWindow, &m_uiElementId))) {
                         m_uiElementActive = true;
-                        m_hostWantsUiElementWindow = (showWindow != FALSE);
+                        BOOL elemShown = TRUE;
+                        m_uiElement->IsShown(&elemShown);
+                        m_hostWantsUiElementWindow = (showWindow != FALSE) && (elemShown != FALSE);
+                        m_uiElement->setShownState(m_hostWantsUiElementWindow);
                     }
-                } else {
-                    uiMgr->UpdateUIElement(m_uiElementId);
+                    uiMgr->Release();
                 }
+            }
+        } else if (m_uiElementActive && m_threadMgr) {
+            ITfUIElementMgr* uiMgr = nullptr;
+            if (SUCCEEDED(m_threadMgr->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&uiMgr))) && uiMgr) {
+                uiMgr->UpdateUIElement(m_uiElementId);
                 uiMgr->Release();
             }
         }
     }
 
     if (m_hostWantsUiElementWindow && !IsSecureMode(m_activateFlags) && !IsUiElementOnlyMode(m_activateFlags)) {
-        CandidateWindowData data;
-        data.candidates = result.candidates;
-        data.selectionKeys = result.selectionKeys;
-        data.highlightedIndex = result.highlightedCandidateIndex;
-        data.currentPage = result.currentPage;
-        data.pageCount = result.pageCount;
-        data.horizontal = result.candidateHorizontal;
-        if (m_runtime) {
-            auto appearance = m_runtime->appearanceSettings();
-            data.fontSizePt = appearance.candidateFontSize;
-            data.themeMode = appearance.themeMode;
-        }
-        m_candidateWindow.updateAndShow(data, caretRect);
+        m_candidateWindow.updateAndShow(m_lastCandidateWindowData, caretRect);
     } else {
         m_candidateWindow.hide();
     }
 }
 
 void KeyKeyTextService::endUIElementIfNeeded() {
-    if (!m_uiElementActive) {
-        return;
-    }
-    if (m_threadMgr && m_uiElementId != TF_INVALID_UIELEMENTID) {
+    if (m_uiElementActive && m_threadMgr && m_uiElementId != TF_INVALID_UIELEMENTID) {
         ITfUIElementMgr* uiMgr = nullptr;
         if (SUCCEEDED(m_threadMgr->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&uiMgr))) && uiMgr) {
             uiMgr->EndUIElement(m_uiElementId);
@@ -925,8 +1297,13 @@ void KeyKeyTextService::endUIElementIfNeeded() {
         }
     }
     m_uiElementActive = false;
+    m_candidateSessionActive = false;
     m_uiElementId = TF_INVALID_UIELEMENTID;
     m_hostWantsUiElementWindow = true;
+    m_lastCandidateWindowData = {};
+    if (m_uiElement) {
+        m_uiElement->setShownState(false);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -976,8 +1353,7 @@ STDMETHODIMP KeyKeyTextService::GetDisplayName(BSTR* pbstrName) {
 }
 
 STDMETHODIMP KeyKeyTextService::Show(HWND /*hwndParent*/, LANGID /*langid*/, REFGUID /*rguidProfile*/) {
-    launchPreferencesApp(L"");
-    return S_OK;
+    return launchPreferencesApp(L"");
 }
 
 // ---------------------------------------------------------------------------
@@ -1032,6 +1408,14 @@ bool KeyKeyTextService::isSimplifiedChineseEnabled() const {
     return m_runtime && m_runtime->isSimplifiedChineseEnabled();
 }
 
+bool KeyKeyTextService::isSymbolPickerAvailable() const {
+    return !IsSecureMode(m_activateFlags) &&
+           !IsUiElementOnlyMode(m_activateFlags) &&
+           m_runtime != nullptr &&
+           m_symbolWindow.hwnd() != nullptr &&
+           IsWindow(m_symbolWindow.hwnd()) != FALSE;
+}
+
 void KeyKeyTextService::toggleAlphanumericFromLangBar() {
     if (!m_session) return;
     ITfContext* ctx = getFocusedContext();
@@ -1065,19 +1449,21 @@ void KeyKeyTextService::selectInputMethodFromLangBar(const std::string& identifi
 }
 
 void KeyKeyTextService::openSymbolPopupFromLangBar() {
-    if (!m_runtime) return;
+    if (!isSymbolPickerAvailable()) return;
     std::string theme = m_runtime->appearanceSettings().themeMode;
     m_symbolWindow.show(m_runtime->symbolCategories(), fallbackCaretRect(), theme);
 }
 
-void KeyKeyTextService::launchPreferencesApp(const std::wstring& arguments) {
+HRESULT KeyKeyTextService::launchPreferencesApp(const std::wstring& arguments) {
     if (IsSecureMode(m_activateFlags)) {
-        return;
+        return E_ACCESSDENIED;
     }
     std::wstring exePath = GetSiblingExePath(g_hInstance, L"KeyKeyPreferences.exe");
-    ShellExecuteW(nullptr, L"open", exePath.c_str(),
-                  arguments.empty() ? nullptr : arguments.c_str(),
-                  nullptr, SW_SHOWNORMAL);
+    SetLastError(ERROR_SUCCESS);
+    HINSTANCE hInst = ShellExecuteW(nullptr, L"open", exePath.c_str(),
+                                    arguments.empty() ? nullptr : arguments.c_str(),
+                                    nullptr, SW_SHOWNORMAL);
+    return ShellExecuteStatusToHresult(reinterpret_cast<INT_PTR>(hInst), GetLastError());
 }
 
 } // namespace KeyKeyWin

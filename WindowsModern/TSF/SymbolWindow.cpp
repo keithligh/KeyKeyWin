@@ -17,6 +17,7 @@ constexpr const wchar_t* kSymbolWindowClass = L"KeyKeyWin.TSF.SymbolWindow";
 
 bool RegisterSymbolClass(HINSTANCE hInst) {
     WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
     if (GetClassInfoExW(hInst, kSymbolWindowClass, &wc)) {
         return true;
     }
@@ -41,7 +42,8 @@ bool SymbolWindow::ensureCreated(HINSTANCE hInst) {
     if (m_hwnd && IsWindow(m_hwnd)) {
         return true;
     }
-    if (!RegisterSymbolClass(hInst)) {
+    HINSTANCE effectiveInst = hInst ? hInst : GetModuleHandleW(nullptr);
+    if (!RegisterSymbolClass(effectiveInst)) {
         return false;
     }
     m_hwnd = CreateWindowExW(
@@ -50,7 +52,7 @@ bool SymbolWindow::ensureCreated(HINSTANCE hInst) {
         L"KeyKey \u7B26\u865F\u8868",
         WS_POPUP,
         0, 0, 440, 260,
-        nullptr, nullptr, hInst, nullptr);
+        nullptr, nullptr, effectiveInst, nullptr);
     if (!m_hwnd) {
         return false;
     }
@@ -120,9 +122,12 @@ void SymbolWindow::discardD2DResources() {
     }
 }
 
-void SymbolWindow::computeLayout(UINT dpi) {
+void SymbolWindow::computeLayout(UINT dpi, bool ensureSelectedTabVisible) {
     m_tabRects.clear();
+    m_visibleTabCategories.clear();
     m_itemRects.clear();
+    m_prevTabPageRect = {};
+    m_nextTabPageRect = {};
 
     RECT rc = {};
     GetClientRect(m_hwnd, &rc);
@@ -130,27 +135,65 @@ void SymbolWindow::computeLayout(UINT dpi) {
     int h = rc.bottom - rc.top;
     int pad = ScaleByDpi(8, dpi);
     int headerH = ScaleByDpi(30, dpi);
+    int gap = ScaleByDpi(4, dpi);
 
     m_closeRect = {w - pad - ScaleByDpi(24, dpi), pad, w - pad, pad + ScaleByDpi(24, dpi)};
-
-    int tabX = pad;
-    int tabY = pad;
-    int tabH = ScaleByDpi(26, dpi);
-    size_t maxTabs = (std::min)(m_categories.size(), static_cast<size_t>(6));
-    for (size_t i = 0; i < maxTabs; ++i) {
-        int tabW = ScaleByDpi(68, dpi);
-        if (tabX + tabW > m_closeRect.left - ScaleByDpi(4, dpi)) {
-            break;
-        }
-        m_tabRects.push_back(RECT{tabX, tabY, tabX + tabW, tabY + tabH});
-        tabX += tabW + ScaleByDpi(4, dpi);
-    }
 
     if (m_selectedCategory >= m_categories.size()) {
         m_selectedCategory = 0;
     }
     if (m_categories.empty()) {
+        m_tabPageOffset = 0;
+        m_tabsPerPage = 1;
         return;
+    }
+
+    int tabY = pad;
+    int tabH = ScaleByDpi(26, dpi);
+    int baseTabW = ScaleByDpi(66, dpi);
+    int fullAvailW = (std::max)(baseTabW, static_cast<int>(m_closeRect.left) - gap - pad);
+    size_t unpagedFit = (std::max<size_t>)(1, static_cast<size_t>((fullAvailW + gap) / (baseTabW + gap)));
+
+    int tabStripRight = m_closeRect.left - gap;
+    if (m_categories.size() > unpagedFit) {
+        int navW = ScaleByDpi(22, dpi);
+        m_nextTabPageRect = {tabStripRight - navW, tabY, tabStripRight, tabY + tabH};
+        m_prevTabPageRect = {m_nextTabPageRect.left - gap - navW, tabY, m_nextTabPageRect.left - gap, tabY + tabH};
+        tabStripRight = m_prevTabPageRect.left - gap;
+    }
+
+    int pagedAvailW = (std::max)(baseTabW, tabStripRight - pad);
+    m_tabsPerPage = (std::max<size_t>)(1, (std::min)(m_categories.size(), static_cast<size_t>((pagedAvailW + gap) / (baseTabW + gap))));
+    const size_t maxOffset = (m_categories.size() > m_tabsPerPage) ? (m_categories.size() - m_tabsPerPage) : 0;
+
+    if (m_tabPageOffset > maxOffset) {
+        m_tabPageOffset = maxOffset;
+    }
+    if (ensureSelectedTabVisible) {
+        if (m_selectedCategory < m_tabPageOffset) {
+            m_tabPageOffset = m_selectedCategory;
+        } else if (m_selectedCategory >= m_tabPageOffset + m_tabsPerPage) {
+            m_tabPageOffset = (std::min)(maxOffset, (m_selectedCategory / m_tabsPerPage) * m_tabsPerPage);
+            if (m_selectedCategory >= m_tabPageOffset + m_tabsPerPage) {
+                m_tabPageOffset = (std::min)(maxOffset, m_selectedCategory - m_tabsPerPage + 1);
+            }
+        }
+    }
+
+    int tabW = baseTabW;
+    if (m_tabsPerPage > 0) {
+        int dynamicW = (pagedAvailW - gap * static_cast<int>(m_tabsPerPage - 1)) / static_cast<int>(m_tabsPerPage);
+        tabW = (std::clamp)(dynamicW, ScaleByDpi(58, dpi), ScaleByDpi(76, dpi));
+    }
+
+    int tabX = pad;
+    for (size_t i = 0; i < m_tabsPerPage && (m_tabPageOffset + i) < m_categories.size(); ++i) {
+        if (tabX + tabW > tabStripRight && !m_tabRects.empty()) {
+            break;
+        }
+        m_tabRects.push_back(RECT{tabX, tabY, tabX + tabW, tabY + tabH});
+        m_visibleTabCategories.push_back(m_tabPageOffset + i);
+        tabX += tabW + gap;
     }
 
     const auto& cat = m_categories[m_selectedCategory];
@@ -198,7 +241,7 @@ void SymbolWindow::show(const std::vector<KeyKeySymbolCategory>& categories,
     if (m_renderTarget) {
         m_renderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)));
     }
-    computeLayout(dpi);
+    computeLayout(dpi, true);
     InvalidateRect(m_hwnd, nullptr, FALSE);
     UpdateWindow(m_hwnd);
 }
@@ -256,11 +299,28 @@ LRESULT SymbolWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 hide();
                 return 0;
             }
-            for (size_t i = 0; i < m_tabRects.size(); ++i) {
+            if ((m_prevTabPageRect.right > m_prevTabPageRect.left) && PtInRect(&m_prevTabPageRect, pt)) {
+                if (m_tabPageOffset > 0) {
+                    m_tabPageOffset = (m_tabPageOffset > m_tabsPerPage) ? (m_tabPageOffset - m_tabsPerPage) : 0;
+                    computeLayout(GetWindowDpiSafe(m_hwnd), false);
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if ((m_nextTabPageRect.right > m_nextTabPageRect.left) && PtInRect(&m_nextTabPageRect, pt)) {
+                const size_t maxOffset = (m_categories.size() > m_tabsPerPage) ? (m_categories.size() - m_tabsPerPage) : 0;
+                if (m_tabPageOffset < maxOffset) {
+                    m_tabPageOffset = (std::min)(maxOffset, m_tabPageOffset + m_tabsPerPage);
+                    computeLayout(GetWindowDpiSafe(m_hwnd), false);
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            for (size_t i = 0; i < m_tabRects.size() && i < m_visibleTabCategories.size(); ++i) {
                 if (PtInRect(&m_tabRects[i], pt)) {
-                    m_selectedCategory = i;
+                    m_selectedCategory = m_visibleTabCategories[i];
                     m_hoverItem = -1;
-                    computeLayout(GetWindowDpiSafe(m_hwnd));
+                    computeLayout(GetWindowDpiSafe(m_hwnd), true);
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     return 0;
                 }
@@ -325,16 +385,29 @@ void SymbolWindow::render() {
     if (tabFmt) {
         tabFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         tabFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        tabFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        IDWriteInlineObject* ellipsis = nullptr;
+        DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(tabFmt, &ellipsis)) && ellipsis) {
+            tabFmt->SetTrimming(&trimming, ellipsis);
+            ellipsis->Release();
+        } else {
+            tabFmt->SetTrimming(&trimming, nullptr);
+        }
     }
     if (itemFmt) {
         itemFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         itemFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
-    for (size_t i = 0; i < m_tabRects.size() && i < m_categories.size(); ++i) {
+    for (size_t i = 0; i < m_tabRects.size() && i < m_visibleTabCategories.size(); ++i) {
+        size_t catIdx = m_visibleTabCategories[i];
+        if (catIdx >= m_categories.size()) {
+            continue;
+        }
         D2D1_RECT_F tr = D2D1::RectF(static_cast<float>(m_tabRects[i].left), static_cast<float>(m_tabRects[i].top),
                                      static_cast<float>(m_tabRects[i].right), static_cast<float>(m_tabRects[i].bottom));
-        bool active = (i == m_selectedCategory);
+        bool active = (catIdx == m_selectedCategory);
         if (active && highlightBrush) {
             m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tr, 4.0f * scale, 4.0f * scale), highlightBrush);
             if (accentBrush) {
@@ -343,10 +416,26 @@ void SymbolWindow::render() {
             }
         }
         if (tabFmt && textBrush && secondaryBrush) {
-            m_renderTarget->DrawTextW(m_categories[i].name.c_str(),
-                                      static_cast<UINT32>(m_categories[i].name.size()),
+            m_renderTarget->DrawTextW(m_categories[catIdx].name.c_str(),
+                                      static_cast<UINT32>(m_categories[catIdx].name.size()),
                                       tabFmt, tr, active ? textBrush : secondaryBrush);
         }
+    }
+
+    if (tabFmt && textBrush && secondaryBrush && (m_prevTabPageRect.right > m_prevTabPageRect.left)) {
+        const size_t maxOffset = (m_categories.size() > m_tabsPerPage) ? (m_categories.size() - m_tabsPerPage) : 0;
+        const bool canPrev = (m_tabPageOffset > 0);
+        const bool canNext = (m_tabPageOffset < maxOffset);
+        D2D1_RECT_F pr = D2D1::RectF(static_cast<float>(m_prevTabPageRect.left), static_cast<float>(m_prevTabPageRect.top),
+                                     static_cast<float>(m_prevTabPageRect.right), static_cast<float>(m_prevTabPageRect.bottom));
+        D2D1_RECT_F nr = D2D1::RectF(static_cast<float>(m_nextTabPageRect.left), static_cast<float>(m_nextTabPageRect.top),
+                                     static_cast<float>(m_nextTabPageRect.right), static_cast<float>(m_nextTabPageRect.bottom));
+        if (borderBrush) {
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(pr, 4.0f * scale, 4.0f * scale), borderBrush, 0.7f);
+            m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(nr, 4.0f * scale, 4.0f * scale), borderBrush, 0.7f);
+        }
+        m_renderTarget->DrawTextW(L"\u2039", 1, tabFmt, pr, canPrev ? textBrush : secondaryBrush);
+        m_renderTarget->DrawTextW(L"\u203A", 1, tabFmt, nr, canNext ? textBrush : secondaryBrush);
     }
 
     if (tabFmt && secondaryBrush) {

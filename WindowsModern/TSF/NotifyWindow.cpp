@@ -18,6 +18,7 @@ constexpr UINT_PTR kTimerFade = 2;
 
 bool RegisterNotifyClass(HINSTANCE hInst) {
     WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
     if (GetClassInfoExW(hInst, kNotifyWindowClass, &wc)) {
         return true;
     }
@@ -42,7 +43,8 @@ bool NotifyWindow::ensureCreated(HINSTANCE hInst) {
     if (m_hwnd && IsWindow(m_hwnd)) {
         return true;
     }
-    if (!RegisterNotifyClass(hInst)) {
+    HINSTANCE effectiveInst = hInst ? hInst : GetModuleHandleW(nullptr);
+    if (!RegisterNotifyClass(effectiveInst)) {
         return false;
     }
     m_hwnd = CreateWindowExW(
@@ -51,7 +53,7 @@ bool NotifyWindow::ensureCreated(HINSTANCE hInst) {
         L"",
         WS_POPUP,
         0, 0, 180, 56,
-        nullptr, nullptr, hInst, nullptr);
+        nullptr, nullptr, effectiveInst, nullptr);
     if (!m_hwnd) {
         return false;
     }

@@ -248,13 +248,32 @@ namespace KeyKeyPreferences
                     writer.WriteEndDocument();
                 }
 
-                if (File.Exists(path))
+                for (int attempt = 0; attempt <= 10; ++attempt)
                 {
-                    File.Replace(tmp, path, null);
-                }
-                else
-                {
-                    File.Move(tmp, path);
+                    try
+                    {
+                        if (File.Exists(path))
+                        {
+                            File.Replace(tmp, path, null);
+                        }
+                        else
+                        {
+                            File.Move(tmp, path);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
                 }
             }
             catch

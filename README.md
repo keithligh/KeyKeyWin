@@ -21,7 +21,7 @@ Modernized Windows 11 (`x64` & `x86`) port of open-source [YahooArchive/KeyKey](
 - **Reproducible Open-Source Database Pipeline (`Tools/BuildDatabase.py` + `KeyKeyDbCooker`):**
   - Builds `KeyKey.db` using the SHA-256 verified BSD-3-Clause KeyKey bootstrap lexicon layered with all upstream `DataTables/*.cin`, Bopomofo punctuations, associated phrases, and `CannedMessages.plist` (plus `--from-source-only` offline mode).
 - **Per-Monitor DPI V2 Preferences & User Phrase Editor (`KeyKeyPreferences.exe`):**
-  - `.NET Framework 4.8` (inbox on every Windows 11 PC) reading/writing `%APPDATA%\Yahoo! KeyKey\com.yahoo.KeyKey*.plist` atomically with live reload signaling, integrated User Phrase Editor (`KeyKeyPhraseHelper.dll`) with polyphone lookup/import/export, and `.cin` table installer.
+  - `.NET Framework 4.8` (inbox on every Windows 11 PC) reading/writing `%APPDATA%\KeyKey\com.keykeywin.KeyKey*.plist` atomically with live reload signaling, integrated User Phrase Editor (`KeyKeyPhraseHelper.dll`) with polyphone lookup/import/export, and `.cin` table installer.
 
 ## Building & Testing from Source (MSVC 2019+ BuildTools, CMake, Ninja, Python 3)
 
@@ -53,9 +53,9 @@ Run from an elevated PowerShell prompt (or let the script prompt for UAC):
 powershell -ExecutionPolicy Bypass -File dist\KeyKeyWin\Install-KeyKeyWin.ps1
 ```
 
-Press `Win + Space` to switch to **Yahoo! KeyKey (奇摩輸入法)**.
+Press `Win + Space` to switch to **KeyKey**.
 
-To uninstall cleanly (preserving your `%APPDATA%\Yahoo! KeyKey` preferences and user phrases):
+To uninstall cleanly (preserving your `%APPDATA%\KeyKey` preferences and user phrases):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\KeyKeyWin\Uninstall-KeyKeyWin.ps1"

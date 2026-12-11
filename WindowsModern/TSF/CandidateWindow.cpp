@@ -17,6 +17,7 @@ constexpr const wchar_t* kCandidateWindowClass = L"KeyKeyWin.TSF.CandidateWindow
 
 bool RegisterCandidateClass(HINSTANCE hInst) {
     WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
     if (GetClassInfoExW(hInst, kCandidateWindowClass, &wc)) {
         return true;
     }
@@ -27,6 +28,30 @@ bool RegisterCandidateClass(HINSTANCE hInst) {
     wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
     wc.lpszClassName = kCandidateWindowClass;
     return RegisterClassExW(&wc) != 0;
+}
+
+size_t CountVisualGlyphs(const std::wstring& s) {
+    size_t count = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        wchar_t ch = s[i];
+        if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < s.size() &&
+            s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
+            ++i;
+        }
+        ++count;
+    }
+    return (std::max<size_t>)(1, count);
+}
+
+int QueryMonitorWorkWidth(POINT anchor) {
+    HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi) && mi.rcWork.right > mi.rcWork.left) {
+        return static_cast<int>(mi.rcWork.right - mi.rcWork.left);
+    }
+    int cx = GetSystemMetrics(SM_CXSCREEN);
+    return (cx > 0) ? cx : 1024;
 }
 
 } // namespace
@@ -41,7 +66,8 @@ bool CandidateWindow::ensureCreated(HINSTANCE hInst) {
     if (m_hwnd && IsWindow(m_hwnd)) {
         return true;
     }
-    if (!RegisterCandidateClass(hInst)) {
+    HINSTANCE effectiveInst = hInst ? hInst : GetModuleHandleW(nullptr);
+    if (!RegisterCandidateClass(effectiveInst)) {
         return false;
     }
     m_hwnd = CreateWindowExW(
@@ -50,7 +76,7 @@ bool CandidateWindow::ensureCreated(HINSTANCE hInst) {
         L"",
         WS_POPUP,
         0, 0, 160, 200,
-        nullptr, nullptr, hInst, nullptr);
+        nullptr, nullptr, effectiveInst, nullptr);
     if (!m_hwnd) {
         return false;
     }
@@ -121,7 +147,7 @@ void CandidateWindow::discardD2DResources() {
     }
 }
 
-void CandidateWindow::computeLayout(UINT dpi, int& outWidth, int& outHeight) {
+void CandidateWindow::computeLayout(UINT dpi, int maxWorkWidth, int& outWidth, int& outHeight) {
     m_itemRects.clear();
     const int pad = ScaleByDpi(8, dpi);
     const int fontPx = ScaleByDpi((std::clamp)(m_data.fontSizePt, 11, 28) + 4, dpi);
@@ -129,30 +155,49 @@ void CandidateWindow::computeLayout(UINT dpi, int& outWidth, int& outHeight) {
     const int footerH = (m_data.pageCount > 1) ? ScaleByDpi(26, dpi) : 0;
 
     if (m_data.horizontal) {
-        int curX = pad;
+        const int minPopupW = ScaleByDpi(120, dpi);
+        const int maxPopupW = (std::max)(minPopupW, maxWorkWidth);
+        const int maxContentRight = maxPopupW - pad;
+        const int maxSingleItemW = (std::max)(ScaleByDpi(44, dpi), maxPopupW - pad * 2);
+        const int gapX = ScaleByDpi(4, dpi);
+        const int gapY = ScaleByDpi(4, dpi);
         const int itemPadX = ScaleByDpi(10, dpi);
         const int keyWidth = ScaleByDpi(18, dpi);
+
+        int curX = pad;
+        int curY = pad;
+        int maxRightSeen = pad;
         for (size_t i = 0; i < m_data.candidates.size(); ++i) {
-            int textW = static_cast<int>(m_data.candidates[i].size()) * fontPx + ScaleByDpi(8, dpi);
-            int itemW = (std::max)(ScaleByDpi(44, dpi), keyWidth + textW + itemPadX);
-            RECT r = {curX, pad, curX + itemW, pad + rowH};
+            int textW = static_cast<int>(CountVisualGlyphs(m_data.candidates[i])) * fontPx + ScaleByDpi(8, dpi);
+            int itemW = (std::min)(maxSingleItemW, (std::max)(ScaleByDpi(44, dpi), keyWidth + textW + itemPadX));
+            if (curX > pad && curX + itemW > maxContentRight) {
+                curX = pad;
+                curY += rowH + gapY;
+            }
+            RECT r = {curX, curY, curX + itemW, curY + rowH};
             m_itemRects.push_back(r);
-            curX += itemW + ScaleByDpi(4, dpi);
+            maxRightSeen = (std::max)(maxRightSeen, static_cast<int>(r.right));
+            curX += itemW + gapX;
         }
         if (m_data.pageCount > 1) {
-            int navW = ScaleByDpi(24, dpi);
-            m_prevPageRect = {curX, pad, curX + navW, pad + rowH};
-            curX += navW + ScaleByDpi(4, dpi);
-            curX += ScaleByDpi(42, dpi); // page indicator
-            m_nextPageRect = {curX, pad, curX + navW, pad + rowH};
-            curX += navW + pad;
+            const int navW = ScaleByDpi(24, dpi);
+            const int pageIndW = ScaleByDpi(42, dpi);
+            const int navBlockW = navW + gapX + pageIndW + navW;
+            if (curX > pad && curX + navBlockW > maxContentRight) {
+                curY += rowH + gapY;
+                int alignedLeft = (std::min)(maxContentRight - navBlockW, (std::max)(pad, maxRightSeen - navBlockW));
+                curX = (std::max)(pad, alignedLeft);
+            }
+            m_prevPageRect = {curX, curY, curX + navW, curY + rowH};
+            int nextLeft = curX + navW + gapX + pageIndW;
+            m_nextPageRect = {nextLeft, curY, nextLeft + navW, curY + rowH};
+            maxRightSeen = (std::max)(maxRightSeen, static_cast<int>(m_nextPageRect.right));
         } else {
             m_prevPageRect = {};
             m_nextPageRect = {};
-            curX += pad;
         }
-        outWidth = (std::max)(curX, ScaleByDpi(120, dpi));
-        outHeight = rowH + pad * 2;
+        outWidth = (std::min)(maxPopupW, (std::max)(maxRightSeen + pad, minPopupW));
+        outHeight = curY + rowH + pad;
     } else {
         size_t maxLen = 1;
         for (const auto& c : m_data.candidates) {
@@ -193,9 +238,11 @@ void CandidateWindow::updateAndShow(const CandidateWindowData& data, const RECT&
     m_data = data;
     m_hoverIndex = -1;
 
-    UINT dpi = GetWindowDpiSafe(m_hwnd, POINT{caretRect.left, caretRect.bottom});
+    POINT anchor = {caretRect.left, caretRect.bottom};
+    UINT dpi = GetWindowDpiSafe(m_hwnd, anchor);
+    int maxWorkWidth = (m_data.maxWorkWidthPx > 0) ? m_data.maxWorkWidthPx : QueryMonitorWorkWidth(anchor);
     int w = 0, h = 0;
-    computeLayout(dpi, w, h);
+    computeLayout(dpi, maxWorkWidth, w, h);
 
     POINT pos = ClampPopupToMonitorWorkArea(caretRect, w, h, ScaleByDpi(6, dpi));
     UiPalette pal = ResolveUiPalette(m_data.themeMode);
@@ -333,7 +380,18 @@ void CandidateWindow::render() {
     m_dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.0f * scale, L"en-US", &footerFmt);
 
-    if (candFmt) candFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (candFmt) {
+        candFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        candFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        IDWriteInlineObject* ellipsis = nullptr;
+        DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(candFmt, &ellipsis)) && ellipsis) {
+            candFmt->SetTrimming(&trimming, ellipsis);
+            ellipsis->Release();
+        } else {
+            candFmt->SetTrimming(&trimming, nullptr);
+        }
+    }
     if (keyFmt) {
         keyFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         keyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);

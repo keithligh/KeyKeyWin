@@ -15,6 +15,7 @@ Pass `--from-source-only` (or operate offline) to cook purely from upstream
 import argparse
 import hashlib
 import os
+import pathlib
 import shutil
 import sqlite3
 import subprocess
@@ -88,7 +89,8 @@ def verify_cooked_db(db_path: str) -> None:
         "prepopulated_service_data",
         "cooked_information",
     ]
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    # as_uri() percent-encodes '#', '?' and '%' so legal directory names cannot truncate the SQLite URI.
+    conn = sqlite3.connect(pathlib.Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         cur = conn.cursor()
         integrity = cur.execute("PRAGMA quick_check").fetchone()[0]

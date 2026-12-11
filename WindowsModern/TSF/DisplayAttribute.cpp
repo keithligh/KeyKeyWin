@@ -8,9 +8,62 @@
 #include "Guids.h"
 
 #include <oleauto.h>
+#include <algorithm>
+#include <mutex>
 #include <new>
+#include <vector>
 
 namespace KeyKeyWin {
+
+namespace {
+
+struct SharedAttributeEntry {
+    GUID guid;
+    TF_DISPLAYATTRIBUTE attr;
+};
+
+std::mutex& AttributeOverrideMutex() {
+    static std::mutex s_mutex;
+    return s_mutex;
+}
+
+std::vector<SharedAttributeEntry>& AttributeOverrides() {
+    static std::vector<SharedAttributeEntry> s_overrides;
+    return s_overrides;
+}
+
+TF_DISPLAYATTRIBUTE LoadCurrentAttribute(const GUID& guid, const TF_DISPLAYATTRIBUTE& defaultAttr) {
+    std::lock_guard<std::mutex> lock(AttributeOverrideMutex());
+    for (const auto& entry : AttributeOverrides()) {
+        if (IsEqualGUID(entry.guid, guid)) {
+            return entry.attr;
+        }
+    }
+    return defaultAttr;
+}
+
+void SaveAttributeOverride(const GUID& guid, const TF_DISPLAYATTRIBUTE& attr) {
+    std::lock_guard<std::mutex> lock(AttributeOverrideMutex());
+    for (auto& entry : AttributeOverrides()) {
+        if (IsEqualGUID(entry.guid, guid)) {
+            entry.attr = attr;
+            return;
+        }
+    }
+    AttributeOverrides().push_back(SharedAttributeEntry{guid, attr});
+}
+
+void ClearAttributeOverride(const GUID& guid) {
+    std::lock_guard<std::mutex> lock(AttributeOverrideMutex());
+    auto& vec = AttributeOverrides();
+    vec.erase(
+        std::remove_if(vec.begin(), vec.end(), [&](const SharedAttributeEntry& entry) {
+            return IsEqualGUID(entry.guid, guid) != FALSE;
+        }),
+        vec.end());
+}
+
+} // namespace
 
 TF_DISPLAYATTRIBUTE KeyKeyDisplayAttributeInfo::InputDefaultAttribute() {
     TF_DISPLAYATTRIBUTE da = {};
@@ -40,8 +93,7 @@ KeyKeyDisplayAttributeInfo::KeyKeyDisplayAttributeInfo(const GUID& guid,
     : m_refCount(1)
     , m_guid(guid)
     , m_description(description)
-    , m_defaultAttr(defaultAttr)
-    , m_currentAttr(defaultAttr) {
+    , m_defaultAttr(defaultAttr) {
     DllAddRef();
 }
 
@@ -94,7 +146,7 @@ STDMETHODIMP KeyKeyDisplayAttributeInfo::GetAttributeInfo(TF_DISPLAYATTRIBUTE* p
     if (!pda) {
         return E_INVALIDARG;
     }
-    *pda = m_currentAttr;
+    *pda = LoadCurrentAttribute(m_guid, m_defaultAttr);
     return S_OK;
 }
 
@@ -102,12 +154,12 @@ STDMETHODIMP KeyKeyDisplayAttributeInfo::SetAttributeInfo(const TF_DISPLAYATTRIB
     if (!pda) {
         return E_INVALIDARG;
     }
-    m_currentAttr = *pda;
+    SaveAttributeOverride(m_guid, *pda);
     return S_OK;
 }
 
 STDMETHODIMP KeyKeyDisplayAttributeInfo::Reset() {
-    m_currentAttr = m_defaultAttr;
+    ClearAttributeOverride(m_guid);
     return S_OK;
 }
 
@@ -209,7 +261,8 @@ STDMETHODIMP KeyKeyEnumDisplayAttributeInfo::Reset() {
 }
 
 STDMETHODIMP KeyKeyEnumDisplayAttributeInfo::Skip(ULONG ulCount) {
-    if (m_index + ulCount >= 2) {
+    const ULONG remaining = (m_index < 2) ? (2 - m_index) : 0;
+    if (ulCount > remaining) {
         m_index = 2;
         return S_FALSE;
     }

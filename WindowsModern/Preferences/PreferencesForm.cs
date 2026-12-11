@@ -64,6 +64,18 @@ namespace KeyKeyPreferences
 
         private string _lang;
 
+        private sealed class PhraseRowKey
+        {
+            public readonly string Phrase;
+            public readonly string Reading;
+
+            public PhraseRowKey(string phrase, string reading)
+            {
+                Phrase = phrase;
+                Reading = reading;
+            }
+        }
+
         public PreferencesForm(string userDir, string systemDbPath, bool openPhrasesTab = false, string forceLanguage = null)
         {
             _userDir = userDir;
@@ -535,7 +547,9 @@ namespace KeyKeyPreferences
             string userGenericDir = Path.Combine(_userDir, "DataTables", "Generic");
             if (Directory.Exists(userGenericDir))
             {
-                foreach (string file in Directory.GetFiles(userGenericDir, "*.cin"))
+                string[] cinFiles = Directory.GetFiles(userGenericDir, "*.cin");
+                Array.Sort(cinFiles, StringComparer.OrdinalIgnoreCase);
+                foreach (string file in cinFiles)
                 {
                     string name = Path.GetFileName(file);
                     string id = "Generic-" + name.Replace('.', '-');
@@ -677,7 +691,10 @@ namespace KeyKeyPreferences
                     rBuf.Clear();
                     if (PhraseNative.KeyKeyPhrase_GetRow(_userPhraseDbPath, i, pBuf, pBuf.Capacity, rBuf, rBuf.Capacity) != 0)
                     {
-                        _phraseGrid.Rows.Add(pBuf.ToString(), rBuf.ToString());
+                        string phraseVal = pBuf.ToString();
+                        string readingVal = rBuf.ToString();
+                        int rowIdx = _phraseGrid.Rows.Add(phraseVal, readingVal);
+                        _phraseGrid.Rows[rowIdx].Tag = new PhraseRowKey(phraseVal, readingVal);
                     }
                 }
             }
@@ -777,11 +794,26 @@ namespace KeyKeyPreferences
         private void DeleteSelectedPhrase()
         {
             if (_phraseGrid.SelectedRows.Count == 0) return;
-            int idx = _phraseGrid.SelectedRows[0].Index;
-            if (PhraseNative.KeyKeyPhrase_DeleteRow(_userPhraseDbPath, idx) != 0)
+            DataGridViewRow selectedRow = _phraseGrid.SelectedRows[0];
+            var key = selectedRow.Tag as PhraseRowKey;
+            string phrase = key != null ? key.Phrase : Convert.ToString(selectedRow.Cells[0].Value);
+            string reading = key != null ? key.Reading : Convert.ToString(selectedRow.Cells[1].Value);
+            if (string.IsNullOrEmpty(phrase) || string.IsNullOrEmpty(reading)) return;
+
+            if (PhraseNative.KeyKeyPhrase_DeletePhrase(_userPhraseDbPath, phrase, reading) != 0)
             {
                 RefreshPhraseGrid();
                 PlistStore.SignalConfigReload();
+            }
+            else
+            {
+                string errMsg = T("無法刪除選取的詞彙（可能已被移除）。", "无法删除选中的词汇（可能已被移除）。", "Unable to delete selected phrase (it may have already been removed).");
+                RefreshPhraseGrid();
+                if (_lblPhraseStatus != null)
+                {
+                    _lblPhraseStatus.Text = errMsg;
+                    _lblPhraseStatus.Visible = true;
+                }
             }
         }
 
@@ -796,6 +828,19 @@ namespace KeyKeyPreferences
                         RefreshPhraseGrid();
                         PlistStore.SignalConfigReload();
                     }
+                    else
+                    {
+                        string errMsg = T(
+                            "匯入使用者詞彙失敗，請確認檔案為有效的詞庫備份格式。",
+                            "导入用户词汇失败，请确认文件为有效的词库备份格式。",
+                            "Failed to import user phrases. Verify that the file is a valid phrase backup.");
+                        if (_lblPhraseStatus != null)
+                        {
+                            _lblPhraseStatus.Text = errMsg;
+                            _lblPhraseStatus.Visible = true;
+                        }
+                        MessageBox.Show(this, errMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 }
             }
         }
@@ -806,7 +851,24 @@ namespace KeyKeyPreferences
             {
                 if (sfd.ShowDialog(this) == DialogResult.OK)
                 {
-                    PhraseNative.KeyKeyPhrase_ExportFile(_userPhraseDbPath, sfd.FileName);
+                    if (PhraseNative.KeyKeyPhrase_ExportFile(_userPhraseDbPath, sfd.FileName) == 0)
+                    {
+                        string errMsg = T(
+                            "匯出使用者詞彙失敗，請確認目標路徑是否可寫入。",
+                            "导出用户词汇失败，请确认目标路径是否可写入。",
+                            "Failed to export user phrases. Verify that the destination path is writable.");
+                        if (_lblPhraseStatus != null)
+                        {
+                            _lblPhraseStatus.Text = errMsg;
+                            _lblPhraseStatus.Visible = true;
+                        }
+                        MessageBox.Show(this, errMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    else if (_lblPhraseStatus != null)
+                    {
+                        _lblPhraseStatus.Visible = false;
+                        _lblPhraseStatus.Text = string.Empty;
+                    }
                 }
             }
         }
@@ -817,7 +879,9 @@ namespace KeyKeyPreferences
             string dir = Path.Combine(_userDir, "DataTables", "Generic");
             if (Directory.Exists(dir))
             {
-                foreach (string file in Directory.GetFiles(dir, "*.cin"))
+                string[] files = Directory.GetFiles(dir, "*.cin");
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (string file in files)
                 {
                     _lstCinTables.Items.Add(Path.GetFileName(file));
                 }
@@ -830,24 +894,46 @@ namespace KeyKeyPreferences
             {
                 if (ofd.ShowDialog(this) == DialogResult.OK)
                 {
-                    InstallCinFile(_userDir, ofd.FileName);
-                    RefreshCinTableList();
-                    PopulatePrimaryImItems();
-                    PlistStore.SignalConfigReload();
+                    if (InstallCinFile(_userDir, ofd.FileName))
+                    {
+                        RefreshCinTableList();
+                        PopulatePrimaryImItems();
+                        PlistStore.SignalConfigReload();
+                    }
+                    else
+                    {
+                        MessageBox.Show(
+                            this,
+                            T("安裝 .cin 字表失敗，請確認檔案是否可讀取。", "安装 .cin 码表失败，请确认文件是否可读取。", "Failed to install .cin table. Verify that the source file is readable."),
+                            Text,
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                    }
                 }
             }
         }
 
         public static bool InstallCinFile(string userDir, string sourcePath)
         {
-            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            if (string.IsNullOrWhiteSpace(userDir) || string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
                 return false;
-            // OVIMGenericPackage discovers tables matching "Generic-*", derived from DataTables\Generic\*.cin.
-            string destDir = Path.Combine(userDir, "DataTables", "Generic");
-            Directory.CreateDirectory(destDir);
-            string dest = Path.Combine(destDir, Path.GetFileName(sourcePath));
-            File.Copy(sourcePath, dest, true);
-            return true;
+            try
+            {
+                // OVIMGenericPackage discovers tables matching "Generic-*", derived from DataTables\Generic\*.cin.
+                string destDir = Path.Combine(userDir, "DataTables", "Generic");
+                Directory.CreateDirectory(destDir);
+                string dest = Path.Combine(destDir, Path.GetFileName(sourcePath));
+                if (!string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(sourcePath, dest, true);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[KeyKeyPreferences] Failed to install .cin table: " + ex.Message);
+                return false;
+            }
         }
     }
 }

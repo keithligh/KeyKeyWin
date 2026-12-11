@@ -121,13 +121,18 @@ namespace KeyKeyPreferences
                 if (afterCustomSave.GetString("PrimaryInputMethod") != "Generic-sample_custom-cin")
                     throw new Exception("Preferences overwrote custom .cin PrimaryInputMethod: " + afterCustomSave.GetString("PrimaryInputMethod"));
 
-                // 2. Verify native KeyKeyPhraseHelper.dll CRUD & export/import.
+                // 2. Verify native KeyKeyPhraseHelper.dll CRUD, syllable validation, key-based deletion & export/import.
+                if (PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u4F60\u597D", "\u310B\u3127\u02C7") != 0)
+                    throw new Exception("KeyKeyPhrase_AddOrUpdate accepted mismatched syllable count.");
+
                 if (PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u6E2C\u8A66\u8A5E\u5F59", "\u3118\u311C\u02CB,\u3115\u02CB,\u3118\u02CA,\u310F\u3128\u311F\u02CB") == 0)
                     throw new Exception("KeyKeyPhrase_AddOrUpdate failed.");
+                if (PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u4F60\u597D", "\u310B\u3127\u02C7,\u310F\u3120\u02C7") == 0)
+                    throw new Exception("KeyKeyPhrase_AddOrUpdate failed for second phrase.");
 
                 int count = PhraseNative.KeyKeyPhrase_GetCount(userDb);
-                if (count != 1)
-                    throw new Exception("Expected 1 user phrase, got " + count);
+                if (count != 2)
+                    throw new Exception("Expected 2 user phrases, got " + count);
 
                 var pBuf = new StringBuilder(128);
                 var rBuf = new StringBuilder(256);
@@ -136,12 +141,23 @@ namespace KeyKeyPreferences
                 if (pBuf.ToString() != "\u6E2C\u8A66\u8A5E\u5F59")
                     throw new Exception("Phrase mismatch: " + pBuf);
 
+                // Delete first phrase by index, then delete second phrase by exact (phrase, reading) key after offset shifted.
+                if (PhraseNative.KeyKeyPhrase_DeleteRow(userDb, 0) == 0)
+                    throw new Exception("KeyKeyPhrase_DeleteRow failed.");
+                if (PhraseNative.KeyKeyPhrase_DeletePhrase(userDb, "\u4F60\u597D", "\u310B\u3127\u02C7,\u310F\u3120\u02C7") == 0)
+                    throw new Exception("KeyKeyPhrase_DeletePhrase failed.");
+                if (PhraseNative.KeyKeyPhrase_GetCount(userDb) != 0)
+                    throw new Exception("Expected 0 user phrases after key-based delete.");
+
+                if (PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u6E2C\u8A66\u8A5E\u5F59", "\u3118\u311C\u02CB,\u3115\u02CB,\u3118\u02CA,\u310F\u3128\u311F\u02CB") == 0)
+                    throw new Exception("KeyKeyPhrase_AddOrUpdate re-insert failed.");
+
                 string exportFile = Path.Combine(isolatedDir, "exported.txt");
                 if (PhraseNative.KeyKeyPhrase_ExportFile(userDb, exportFile) == 0 || !File.Exists(exportFile))
                     throw new Exception("KeyKeyPhrase_ExportFile failed.");
 
-                if (PhraseNative.KeyKeyPhrase_DeleteRow(userDb, 0) == 0)
-                    throw new Exception("KeyKeyPhrase_DeleteRow failed.");
+                if (PhraseNative.KeyKeyPhrase_DeletePhrase(userDb, "\u6E2C\u8A66\u8A5E\u5F59", "\u3118\u311C\u02CB,\u3115\u02CB,\u3118\u02CA,\u310F\u3128\u311F\u02CB") == 0)
+                    throw new Exception("KeyKeyPhrase_DeletePhrase failed on 4-char phrase.");
                 if (PhraseNative.KeyKeyPhrase_GetCount(userDb) != 0)
                     throw new Exception("Expected 0 user phrases after delete.");
 

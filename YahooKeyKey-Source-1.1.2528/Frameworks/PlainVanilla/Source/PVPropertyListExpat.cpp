@@ -212,13 +212,13 @@ PVPlistValue* PVPropertyList::ParsePlist(const string& filename)
     return dictValue;
 }
 
-void PVPropertyList::WritePlist(const string& filename, PVPlistValue* rootDictionary)
+bool PVPropertyList::WritePlist(const string& filename, PVPlistValue* rootDictionary)
 {
     if (!rootDictionary)
-        return;
+        return false;
 
     if (rootDictionary->type() != PVPlistValue::Dictionary)
-        return;
+        return false;
 
 	stringstream sst;
     sst << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" << endl;
@@ -243,25 +243,45 @@ void PVPropertyList::WritePlist(const string& filename, PVPlistValue* rootDictio
 
     FILE *f = OVFileHelper::OpenStream(tmpFilename, "wb");
     if (!f) {
-        return;
+        return false;
     }
 
     size_t written = fwrite(payload.data(), 1, payload.size(), f);
-    fflush(f);
-    fclose(f);
+    int flushRc = fflush(f);
+    int closeRc = fclose(f);
 
     wstring wTmp = OVUTF16::FromUTF8(tmpFilename);
     wstring wDst = OVUTF16::FromUTF8(filename);
-    if (written != payload.size() || !MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (written != payload.size() || flushRc != 0 || closeRc != 0) {
         DeleteFileW(wTmp.c_str());
+        return false;
     }
+
+    bool moved = false;
+    for (int attempt = 0; attempt <= 10; ++attempt) {
+        if (MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            moved = true;
+            break;
+        }
+        DWORD err = GetLastError();
+        if ((err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) || attempt == 10) {
+            break;
+        }
+        Sleep(10);
+    }
+    if (!moved) {
+        DeleteFileW(wTmp.c_str());
+        return false;
+    }
+    return true;
 #else
 	FILE *f = OVFileHelper::OpenStream(filename, "w");
 	if (!f) {
-		return;
+		return false;
 	}
-	fputs(payload.c_str(), f);
-	fclose(f);
+	int putRc = fputs(payload.c_str(), f);
+	int closeRc = fclose(f);
+	return (putRc != EOF && closeRc == 0);
 #endif
 }
 

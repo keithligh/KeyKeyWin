@@ -37,7 +37,6 @@ private:
     GUID m_guid;
     std::wstring m_description;
     TF_DISPLAYATTRIBUTE m_defaultAttr;
-    TF_DISPLAYATTRIBUTE m_currentAttr;
 };
 
 class KeyKeyEnumDisplayAttributeInfo final : public IEnumTfDisplayAttributeInfo {
