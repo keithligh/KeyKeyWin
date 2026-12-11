@@ -12,6 +12,7 @@
 #include "../WindowsModern/TSF/NotifyWindow.h"
 #include "../WindowsModern/TSF/SymbolWindow.h"
 #include "../WindowsModern/TSF/LangBarButton.h"
+#include "../WindowsModern/TSF/UIElement.h"
 #include "../WindowsModern/TSF/ThemeHelper.h"
 
 #include <msctf.h>
@@ -308,6 +309,16 @@ int main(int argc, char* argv[]) {
                         dap->Release();
                     }
 
+                    ITfFnConfigure* fnCfg = nullptr;
+                    if (SUCCEEDED(tipEx->QueryInterface(IID_ITfFnConfigure, reinterpret_cast<void**>(&fnCfg))) && fnCfg) {
+                        BSTR cfgName = nullptr;
+                        Expect(SUCCEEDED(fnCfg->GetDisplayName(&cfgName)) && cfgName != nullptr &&
+                               std::wstring(cfgName) == L"KeyKey \u504F\u597D\u8A2D\u5B9A",
+                               "ITfFnConfigure::GetDisplayName returns KeyKey Preferences");
+                        if (cfgName) SysFreeString(cfgName);
+                        fnCfg->Release();
+                    }
+
                     tipEx->Release();
                 }
                 factory->Release();
@@ -422,7 +433,7 @@ int main(int argc, char* argv[]) {
 
         NotifyWindow nw;
         Expect(nw.ensureCreated(hInst), "NotifyWindow created cleanly");
-        nw.showToast(L"Yahoo! KeyKey", L"\u4E2D\u6587 / \u534A\u5F62", caret, false, "Classic");
+        nw.showToast(L"KeyKey", L"\u4E2D\u6587 / \u534A\u5F62", caret, false, "Classic");
         Expect(nw.isVisible(), "NotifyWindow renders toast without error");
         float nwDpiX = 0.0f, nwDpiY = 0.0f;
         Expect(nw.getRenderTargetDpi(nwDpiX, nwDpiY) && nwDpiX == 96.0f && nwDpiY == 96.0f,
@@ -450,6 +461,24 @@ int main(int argc, char* argv[]) {
         Expect(darkIcon != nullptr && lightIcon != nullptr, "LangBarButton generates dark & light mode HICON badges");
         if (darkIcon) DestroyIcon(darkIcon);
         if (lightIcon) DestroyIcon(lightIcon);
+
+        auto* langBtn = new KeyKeyLangBarButton(nullptr);
+        TF_LANGBARITEMINFO lbInfo = {};
+        Expect(SUCCEEDED(langBtn->GetInfo(&lbInfo)) && std::wstring(lbInfo.szDescription) == L"KeyKey Mode",
+               "LangBarButton::GetInfo returns KeyKey Mode");
+        BSTR lbTip = nullptr;
+        Expect(SUCCEEDED(langBtn->GetTooltipString(&lbTip)) && lbTip != nullptr && std::wstring(lbTip) == L"KeyKey",
+               "LangBarButton::GetTooltipString fallback returns KeyKey");
+        if (lbTip) SysFreeString(lbTip);
+        langBtn->Release();
+
+        auto* uiElem = new KeyKeyCandidateUIElement();
+        BSTR uiDesc = nullptr;
+        Expect(SUCCEEDED(uiElem->GetDescription(&uiDesc)) && uiDesc != nullptr &&
+               std::wstring(uiDesc) == L"KeyKey Candidate List",
+               "CandidateUIElement::GetDescription returns KeyKey Candidate List");
+        if (uiDesc) SysFreeString(uiDesc);
+        uiElem->Release();
 
         // Work-area clamping check
         RECT bottomEdge = {50, 99999, 52, 100020};

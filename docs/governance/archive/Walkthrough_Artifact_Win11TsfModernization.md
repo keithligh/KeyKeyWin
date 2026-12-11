@@ -1,8 +1,8 @@
 # Walkthrough Artifact — Yahoo! KeyKey Windows 11 TSF Modernization
 
 - **Plan & RCAs:** [Implementation_Plan_Win11TsfModernization.md](Implementation_Plan_Win11TsfModernization.md), [Reasoning_Artifact_Win11TsfModernization.md](Reasoning_Artifact_Win11TsfModernization.md), [System_Impact_Win11TsfModernization.md](System_Impact_Win11TsfModernization.md)
-- **System Knowledge:** [SYSTEM_KNOWLEDGE.md](../SYSTEM_KNOWLEDGE.md)
-- **Deferral Ledger:** [DEFERRED.md](DEFERRED.md) (`DEF-001` — elevated UAC `regsvr32` desktop installation & live Windows 11 app verification)
+- **System Knowledge:** [SYSTEM_KNOWLEDGE.md](../../SYSTEM_KNOWLEDGE.md)
+- **Deferral Ledger:** [DEFERRED.md](../DEFERRED.md) (`DEF-001` — elevated UAC `regsvr32` desktop installation & live Windows 11 app verification)
 - **Poet Audit Conversation:** `cd0c2b24-8bb0-40a8-9ff1-e6f0b7fa59df`
 
 ## 1. Objective & Architecture Delivered
@@ -49,7 +49,7 @@ Ported and modernized open-source `YahooArchive/KeyKey` (`1.1.2528`, BSD-3-Claus
 
 ## 3. Verification Boundary & Independent Audit
 
-- Automated Direct2D/DirectWrite rendering, COM interfaces, and WinForms UI construction were exercised inside CTest on Windows 11, while machine-global elevated UAC `regsvr32` installation and interactive typing/visual checks across live desktop apps (New Notepad, Edge, Windows Terminal, Start Menu) are gated on Human Architect approval and tracked as `DEF-001` in [DEFERRED.md](DEFERRED.md).
+- Automated Direct2D/DirectWrite rendering, COM interfaces, and WinForms UI construction were exercised inside CTest on Windows 11, while machine-global elevated UAC `regsvr32` installation and interactive typing/visual checks across live desktop apps (New Notepad, Edge, Windows Terminal, Start Menu) are gated on Human Architect approval and tracked as `DEF-001` in [DEFERRED.md](../DEFERRED.md).
 - Independent read-only `asga-poet` audit (`cd0c2b24-8bb0-40a8-9ff1-e6f0b7fa59df`) audited all derived outcomes, fixes, tests, binaries, and ledgers and returned `VERDICT: APPROVE`.
 
 VERDICT: APPROVE

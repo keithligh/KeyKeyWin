@@ -59,7 +59,7 @@ if (Test-Path (Join-Path $sourceDir "LICENSE.txt")) {
 & icacls.exe $InstallDir /grant "*S-1-15-2-1:(OI)(CI)RX" /T /C /Q | Out-Null
 
 # Configure %APPDATA%\Yahoo! KeyKey ACLs for AppContainer write access (shared preferences & learned phrases).
-$userDataDir = Join-Path $env:APPDATA "Yahoo! KeyKey"
+$userDataDir = Join-Path $env:APPDATA "KeyKey"
 New-Item -ItemType Directory -Path (Join-Path $userDataDir "OVIMMandarinPackage") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $userDataDir "DataTables\Generic") -Force | Out-Null
 & icacls.exe $userDataDir /grant "*S-1-15-2-1:(OI)(CI)M" /T /C /Q | Out-Null
@@ -86,23 +86,23 @@ if (Test-Path $regsvr32) {
 }
 
 # Create Start Menu shortcut for Preferences & Phrase Editor.
-$startMenuDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Yahoo! KeyKey"
+$startMenuDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\KeyKey"
 New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
 $wsh = New-Object -ComObject WScript.Shell
-$shortcut = $wsh.CreateShortcut((Join-Path $startMenuDir "Yahoo! KeyKey Preferences.lnk"))
+$shortcut = $wsh.CreateShortcut((Join-Path $startMenuDir "KeyKey Preferences.lnk"))
 $shortcut.TargetPath = Join-Path $runtimeDir "KeyKeyPreferences.exe"
 $shortcut.WorkingDirectory = $runtimeDir
-$shortcut.Description = "Yahoo! KeyKey Preferences and User Phrase Editor (Windows 11)"
+$shortcut.Description = "KeyKey Preferences and User Phrase Editor (Windows 11)"
 $shortcut.Save()
 
 # Record Uninstall metadata in HKLM.
 $uninstKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin"
 New-Item -Path $uninstKey -Force | Out-Null
-Set-ItemProperty -Path $uninstKey -Name "DisplayName" -Value "Yahoo! KeyKey for Windows 11 (TSF)"
+Set-ItemProperty -Path $uninstKey -Name "DisplayName" -Value "KeyKey for Windows 11 (TSF)"
 Set-ItemProperty -Path $uninstKey -Name "DisplayVersion" -Value "2.0.0-win11"
-Set-ItemProperty -Path $uninstKey -Name "Publisher" -Value "KeyKeyWin (Open-Source Port of YahooArchive/KeyKey)"
+Set-ItemProperty -Path $uninstKey -Name "Publisher" -Value "KeyKeyWin"
 Set-ItemProperty -Path $uninstKey -Name "InstallLocation" -Value $InstallDir
 Set-ItemProperty -Path $uninstKey -Name "ActiveRuntimeDir" -Value $runtimeDir
 Set-ItemProperty -Path $uninstKey -Name "UninstallString" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $InstallDir 'Uninstall-KeyKeyWin.ps1')`""
 
-Write-Host "[Install-KeyKeyWin] Installed successfully. Press Win+Space to select 'Yahoo! KeyKey'."
+Write-Host "[Install-KeyKeyWin] Installed successfully. Press Win+Space to select 'KeyKey'."

@@ -104,7 +104,7 @@ namespace KeyKeyPreferences
 
         private void InitializeUi()
         {
-            Text = T("Yahoo! KeyKey 偏好設定 (Windows 11)", "Yahoo! KeyKey 偏好设置 (Windows 11)", "Yahoo! KeyKey Preferences (Windows 11)");
+            Text = T("KeyKey 偏好設定 (Windows 11)", "KeyKey 偏好设置 (Windows 11)", "KeyKey Preferences (Windows 11)");
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
             MinimumSize = new Size(640, 520);
@@ -317,7 +317,7 @@ namespace KeyKeyPreferences
             _cmbCandOrientation = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
             _cmbCandOrientation.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("vertical", T("直式候選窗 (經典奇摩)", "竖式候选窗 (经典奇摩)", "Vertical (Classic KeyKey)")),
+                new KeyValuePair<string, string>("vertical", T("直式候選窗 (經典 KeyKey)", "竖式候选窗 (经典 KeyKey)", "Vertical (Classic KeyKey)")),
                 new KeyValuePair<string, string>("horizontal", T("橫式候選窗 (Windows 11)", "横式候选窗 (Windows 11)", "Horizontal (Modern Win11)"))
             });
             _cmbCandOrientation.DisplayMember = "Value";
@@ -329,7 +329,7 @@ namespace KeyKeyPreferences
                 new KeyValuePair<string, string>("Auto", T("跟隨 Windows 11 系統主題", "跟随 Windows 11 系统主题", "Follow Windows 11 System Theme")),
                 new KeyValuePair<string, string>("Dark", T("深色 Fluent 主題", "深色 Fluent 主题", "Dark Fluent")),
                 new KeyValuePair<string, string>("Light", T("淺色 Fluent 主題", "浅色 Fluent 主题", "Light Fluent")),
-                new KeyValuePair<string, string>("Classic", T("經典奇摩紫黑主題", "经典奇摩紫黑主题", "Classic Yahoo! Purple Dark"))
+                new KeyValuePair<string, string>("Classic", T("經典紫黑主題", "经典紫黑主题", "Classic Purple Dark"))
             });
             _cmbTheme.DisplayMember = "Value";
             AddRow(grid, T("候選窗配色主題：", "候选窗配色主题：", "Candidate Theme:"), _cmbTheme);
@@ -436,7 +436,7 @@ namespace KeyKeyPreferences
 
             panel.Controls.Add(new Label
             {
-                Text = "Yahoo! KeyKey for Windows 11 (KeyKeyWin 2.0.0-win11)",
+                Text = "KeyKey for Windows 11 (KeyKeyWin 2.0.0-win11)",
                 Font = new Font("Microsoft JhengHei UI", 12f, FontStyle.Bold),
                 AutoSize = true,
                 Margin = new Padding(0, 0, 0, 8)
@@ -445,13 +445,13 @@ namespace KeyKeyPreferences
             panel.Controls.Add(new Label
             {
                 Text = T(
-                    "基於開源 YahooArchive/KeyKey (BSD-3-Clause) 與 OpenVanilla / Manjusri 引擎現代化移植。\n" +
+                    "基於開源 KeyKey (BSD-3-Clause) 與 OpenVanilla / Manjusri 引擎現代化移植。\n" +
                     "原生 Windows 11 Text Services Framework (TSF) 64 位元 / 32 位元架構，\n" +
                     "支援 WinUI 3、UWP、Edge、新版記事本、Windows Terminal、Per-Monitor DPI 與深淺色主題。",
-                    "基于开源 YahooArchive/KeyKey (BSD-3-Clause) 与 OpenVanilla / Manjusri 引擎现代化移植。\n" +
+                    "基于开源 KeyKey (BSD-3-Clause) 与 OpenVanilla / Manjusri 引擎现代化移植。\n" +
                     "原生 Windows 11 Text Services Framework (TSF) 64 位 / 32 位架构，\n" +
                     "支持 WinUI 3、UWP、Edge、新版记事本、Windows Terminal、Per-Monitor DPI 与深浅色主题。",
-                    "Modernized Windows 11 port of YahooArchive/KeyKey (BSD-3-Clause) with OpenVanilla & Manjusri.\n" +
+                    "Modernized Windows 11 port of KeyKey (BSD-3-Clause) with OpenVanilla & Manjusri.\n" +
                     "Native x64 & x86 Text Services Framework (TSF) architecture supporting WinUI 3, UWP,\n" +
                     "Edge, Notepad, Windows Terminal, Per-Monitor DPI, and Windows 11 Dark/Light themes."),
                 AutoSize = true,

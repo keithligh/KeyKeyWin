@@ -266,7 +266,7 @@ int main(int argc, char* argv[]) {
         // Write BOTH com.yahoo.KeyKey.plist and com.yahoo.KeyKey.Generic-cj-cin.plist ~30ms later
         // (same Unix second!) without signaling the shared reload event.
         Sleep(30);
-        std::filesystem::path loaderPlist = reloadUserDir / "com.yahoo.KeyKey.plist";
+        std::filesystem::path loaderPlist = reloadUserDir / "com.keykeywin.KeyKey.plist";
         {
             std::ofstream ofs(loaderPlist, std::ios::binary);
             ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -275,7 +275,7 @@ int main(int argc, char* argv[]) {
                 << "  <key>OneDimensionalCandidatePanelStyle</key><string>horizontal</string>\n"
                 << "</dict>\n</plist>\n";
         }
-        std::filesystem::path cjPlist = reloadUserDir / "com.yahoo.KeyKey.Generic-cj-cin.plist";
+        std::filesystem::path cjPlist = reloadUserDir / "com.keykeywin.KeyKey.Generic-cj-cin.plist";
         {
             std::ofstream ofs(cjPlist, std::ios::binary);
             ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -325,6 +325,19 @@ int main(int argc, char* argv[]) {
 
         // Clear read-only attribute so temp directory cleanup succeeds cleanly.
         SetFileAttributesW(dstDb.c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+
+    {
+        Expect(std::string(PVLOADERPOLICY_LOADER_IDENTIFIER) == "com.keykeywin.KeyKey",
+               "Loader identifier macro uses com.keykeywin.KeyKey");
+        Expect(std::string(PVLOADERPOLICY_LOADER_NAME) == "KeyKey",
+               "Loader name macro uses KeyKey");
+        auto s = runtime.createSession();
+        s->activate();
+        KeyKeyStepResult toggleRes = s->toggleAlphanumericModeWithToast();
+        Expect(toggleRes.statusToastTitle == L"KeyKey",
+               "Mode-toggle toast title uses KeyKey");
+        s->deactivate();
     }
 
     std::filesystem::remove_all(tempUser, ec);

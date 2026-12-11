@@ -17,8 +17,8 @@ namespace KeyKeyWin {
 
 namespace {
 
-constexpr const wchar_t* kTipDescription = L"Yahoo! KeyKey (\u5947\u6469\u8F38\u5165\u6CD5)";
-constexpr const wchar_t* kClsidName = L"Yahoo! KeyKey (Windows 11 TSF)";
+constexpr const wchar_t* kTipDescription = L"KeyKey";
+constexpr const wchar_t* kClsidName = L"KeyKey (Windows 11 TSF)";
 
 std::wstring GuidToStringW(REFGUID guid) {
     wchar_t buf[64] = {};

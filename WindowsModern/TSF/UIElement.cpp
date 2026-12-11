@@ -84,7 +84,7 @@ STDMETHODIMP KeyKeyCandidateUIElement::GetDescription(BSTR* pbstrDescription) {
     if (!pbstrDescription) {
         return E_INVALIDARG;
     }
-    *pbstrDescription = SysAllocString(L"Yahoo! KeyKey Candidate List");
+    *pbstrDescription = SysAllocString(L"KeyKey Candidate List");
     return *pbstrDescription ? S_OK : E_OUTOFMEMORY;
 }
 

@@ -54,7 +54,7 @@ foreach ($d in ($dll32List | Select-Object -Unique)) {
     }
 }
 
-$startMenuDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Yahoo! KeyKey"
+$startMenuDir = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\KeyKey"
 if (Test-Path $startMenuDir) {
     Remove-Item -Path $startMenuDir -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -65,4 +65,4 @@ if (Test-Path $InstallDir) {
     Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "[Uninstall-KeyKeyWin] Unregistered Yahoo! KeyKey for Windows 11. User data in %APPDATA%\Yahoo! KeyKey was preserved."
+Write-Host "[Uninstall-KeyKeyWin] Unregistered KeyKey for Windows 11. User data in %APPDATA%\KeyKey was preserved."

@@ -79,7 +79,7 @@ namespace KeyKeyPreferences
 
     public static class PlistStore
     {
-        public const string VendorId = "com.yahoo.KeyKey";
+        public const string VendorId = "com.keykeywin.KeyKey";
         public const string ReloadEventName = @"Local\KeyKeyWinConfigReloadEvent";
 
         public static string ResolveUserConfigDir(string overrideDir = null)
@@ -96,7 +96,7 @@ namespace KeyKeyPreferences
                 return envDir;
             }
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string dir = Path.Combine(appData, "Yahoo! KeyKey");
+            string dir = Path.Combine(appData, "KeyKey");
             Directory.CreateDirectory(dir);
             return dir;
         }

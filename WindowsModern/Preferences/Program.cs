@@ -83,7 +83,9 @@ namespace KeyKeyPreferences
 
                 string generalPlist = PlistStore.PathForModule(isolatedDir);
                 if (!File.Exists(generalPlist))
-                    throw new Exception("com.yahoo.KeyKey.plist was not created.");
+                    throw new Exception("com.keykeywin.KeyKey.plist was not created.");
+                if (!string.Equals(Path.GetFileName(generalPlist), "com.keykeywin.KeyKey.plist", StringComparison.Ordinal))
+                    throw new Exception("Unexpected general plist filename: " + Path.GetFileName(generalPlist));
 
                 var reloaded = PlistStore.Load(generalPlist);
                 if (reloaded.GetString("PrimaryInputMethod") != "SmartMandarin")

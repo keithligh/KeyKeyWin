@@ -47,7 +47,7 @@ bool SymbolWindow::ensureCreated(HINSTANCE hInst) {
     m_hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
         kSymbolWindowClass,
-        L"Yahoo! KeyKey \u7B26\u865F\u8868",
+        L"KeyKey \u7B26\u865F\u8868",
         WS_POPUP,
         0, 0, 440, 260,
         nullptr, nullptr, hInst, nullptr);

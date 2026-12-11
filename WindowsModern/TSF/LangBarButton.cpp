@@ -94,7 +94,7 @@ STDMETHODIMP KeyKeyLangBarButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
     pInfo->guidItem = kGUID_LBI_INPUTMODE;
     pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
     pInfo->ulSort = 0;
-    StringCchCopyW(pInfo->szDescription, ARRAYSIZE(pInfo->szDescription), L"Yahoo! KeyKey Mode");
+    StringCchCopyW(pInfo->szDescription, ARRAYSIZE(pInfo->szDescription), L"KeyKey Mode");
     return S_OK;
 }
 
@@ -114,7 +114,7 @@ STDMETHODIMP KeyKeyLangBarButton::GetTooltipString(BSTR* pbstrToolTip) {
     if (!pbstrToolTip) {
         return E_INVALIDARG;
     }
-    std::wstring tip = m_owner ? m_owner->currentModeTooltip() : L"Yahoo! KeyKey";
+    std::wstring tip = m_owner ? m_owner->currentModeTooltip() : L"KeyKey";
     *pbstrToolTip = SysAllocString(tip.c_str());
     return *pbstrToolTip ? S_OK : E_OUTOFMEMORY;
 }

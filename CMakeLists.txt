@@ -193,7 +193,7 @@ if(KEYKEY_IS_X64)
                 /optimize+
                 /utf8output
                 "/win32manifest:${PREF_SRC_DIR}/app.manifest"
-                "/win32icon:${UPSTREAM_ROOT}/Loaders/Windows-IMM/BaseIME/Yahoo.ico"
+                "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "/out:${PREF_OUT_EXE}"
                 /r:System.dll
                 /r:System.Drawing.dll
@@ -205,6 +205,7 @@ if(KEYKEY_IS_X64)
                 "${PREF_SRC_DIR}/PreferencesForm.cs"
             DEPENDS
                 KeyKeyPhraseHelper
+                "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "${PREF_SRC_DIR}/app.manifest"
                 "${PREF_SRC_DIR}/Program.cs"
                 "${PREF_SRC_DIR}/PlistStore.cs"

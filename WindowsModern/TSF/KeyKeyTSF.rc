@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "Resource.h"
 
-IDI_KEYKEY_MAIN ICON "../../YahooKeyKey-Source-1.1.2528/Loaders/Windows-IMM/BaseIME/Yahoo.ico"
+IDI_KEYKEY_MAIN ICON "../Resources/KeyKey.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 2,0,0,0
@@ -16,12 +16,12 @@ BEGIN
     BEGIN
         BLOCK "040404b0"
         BEGIN
-            VALUE "CompanyName", "KeyKeyWin (Yahoo! KeyKey Modernization)"
-            VALUE "FileDescription", "Yahoo! KeyKey Windows 11 TSF Text Input Processor"
+            VALUE "CompanyName", "KeyKeyWin"
+            VALUE "FileDescription", "KeyKey Windows 11 TSF Text Input Processor"
             VALUE "FileVersion", "2.0.0.0"
             VALUE "InternalName", "KeyKeyTSF"
-            VALUE "LegalCopyright", "Copyright (c) Yahoo! Inc., OpenVanilla, KeyKeyWin Contributors (BSD-3-Clause)"
-            VALUE "ProductName", "Yahoo! KeyKey for Windows 11"
+            VALUE "LegalCopyright", "Copyright (c) OpenVanilla, KeyKeyWin Contributors (BSD-3-Clause)"
+            VALUE "ProductName", "KeyKey for Windows 11"
             VALUE "ProductVersion", "2.0.0.0"
         END
     END

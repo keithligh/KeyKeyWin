@@ -28,8 +28,8 @@ namespace KeyKeyWin {
 namespace {
 
 constexpr const wchar_t* kConfigReloadEventName = L"Local\\KeyKeyWinConfigReloadEvent";
-constexpr const char* kLoaderIdentifier = "com.yahoo.KeyKey";
-constexpr const char* kLoaderName = "Yahoo! KeyKey";
+constexpr const char* kLoaderIdentifier = "com.keykeywin.KeyKey";
+constexpr const char* kLoaderName = "KeyKey";
 constexpr const char* kDefaultDatabaseName = "KeyKey.db";
 constexpr const char* kSimplifiedFilterId = "ChineseCharacterConvertor-TC2SC";
 constexpr const char* kFullWidthFilterId = "FullWidthCharacter";
@@ -344,7 +344,7 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
     PWSTR roaming = nullptr;
     std::wstring candidate;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming)) && roaming) {
-        candidate = JoinPathW(roaming, L"Yahoo! KeyKey");
+        candidate = JoinPathW(roaming, L"KeyKey");
         CoTaskMemFree(roaming);
     }
 
@@ -365,8 +365,8 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
     // Fallback for uninitialized AppContainer sandboxes before desktop installer ACLs are applied.
     wchar_t tempPath[MAX_PATH] = {};
     DWORD len = GetTempPathW(MAX_PATH, tempPath);
-    std::wstring fallback = (len > 0) ? JoinPathW(std::wstring(tempPath, len), L"YahooKeyKeyAppContainer")
-                                      : L"C:\\Windows\\Temp\\YahooKeyKeyAppContainer";
+    std::wstring fallback = (len > 0) ? JoinPathW(std::wstring(tempPath, len), L"KeyKeyAppContainer")
+                                      : L"C:\\Windows\\Temp\\KeyKeyAppContainer";
     EnsureDirectoryTreeW(fallback);
     return fallback;
 }
@@ -856,7 +856,7 @@ std::string KeyKeyEngineRuntime::primaryInputMethod() const {
 std::wstring KeyKeyEngineRuntime::primaryInputMethodLocalizedName() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_loader) {
-        return L"Yahoo! KeyKey";
+        return L"KeyKey";
     }
     std::string primary = m_loader->primaryInputMethod();
     auto ims = m_loader->allInputMethodIdentifiersAndNames();
@@ -1168,7 +1168,7 @@ KeyKeyStepResult KeyKeyEngineSession::toggleAlphanumericModeWithToast() {
     res.handled = true;
     res.stateChanged = true;
     if (m_runtime->m_appearance.showNotifyWindow) {
-        res.statusToastTitle = L"Yahoo! KeyKey";
+        res.statusToastTitle = L"KeyKey";
         res.statusToastBody = m_alphanumericMode
             ? (m_fullWidthMode ? L"英文 / 全形" : L"英文 / 半形")
             : (m_fullWidthMode ? L"中文 / 全形" : L"中文 / 半形");
@@ -1187,7 +1187,7 @@ KeyKeyStepResult KeyKeyEngineSession::toggleFullWidthModeWithToast() {
     res.handled = true;
     res.stateChanged = true;
     if (m_runtime->m_appearance.showNotifyWindow) {
-        res.statusToastTitle = L"Yahoo! KeyKey";
+        res.statusToastTitle = L"KeyKey";
         res.statusToastBody = m_fullWidthMode ? L"全形模式" : L"半形模式";
     }
     return res;
@@ -1204,7 +1204,7 @@ KeyKeyStepResult KeyKeyEngineSession::toggleSimplifiedChineseWithToast() {
     res.handled = true;
     res.stateChanged = true;
     if (m_runtime->m_appearance.showNotifyWindow) {
-        res.statusToastTitle = L"Yahoo! KeyKey";
+        res.statusToastTitle = L"KeyKey";
         res.statusToastBody = enabled ? L"簡體中文輸出：開啟" : L"簡體中文輸出：關閉";
     }
     return res;

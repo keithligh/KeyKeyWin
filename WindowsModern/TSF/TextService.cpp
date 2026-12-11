@@ -971,7 +971,7 @@ STDMETHODIMP KeyKeyTextService::GetDisplayName(BSTR* pbstrName) {
     if (!pbstrName) {
         return E_INVALIDARG;
     }
-    *pbstrName = SysAllocString(L"Yahoo! KeyKey \u504F\u597D\u8A2D\u5B9A");
+    *pbstrName = SysAllocString(L"KeyKey \u504F\u597D\u8A2D\u5B9A");
     return *pbstrName ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -1005,11 +1005,11 @@ std::wstring KeyKeyTextService::currentModeBadgeGlyph() const {
 }
 
 std::wstring KeyKeyTextService::currentModeTooltip() const {
-    std::wstring name = m_runtime ? m_runtime->primaryInputMethodLocalizedName() : L"Yahoo! KeyKey";
+    std::wstring name = m_runtime ? m_runtime->primaryInputMethodLocalizedName() : L"KeyKey";
     if (m_session && m_session->isAlphanumericMode()) {
-        return L"Yahoo! KeyKey - \u82F1\u6587\u6A21\u5F0F";
+        return L"KeyKey - \u82F1\u6587\u6A21\u5F0F";
     }
-    return L"Yahoo! KeyKey - " + name;
+    return L"KeyKey - " + name;
 }
 
 std::vector<KeyKeyInputMethodInfo> KeyKeyTextService::availableInputMethods() const {
