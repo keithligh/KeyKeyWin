@@ -540,6 +540,22 @@ impl CinTable {
         match_zero_or_more: Option<char>,
         limit: usize,
     ) -> Vec<String> {
+        self.lookup_wildcard_filtered(pattern, match_one, match_zero_or_more, limit, |_| true)
+    }
+
+    /// Like [`Self::lookup_wildcard`], but only candidates accepted by `accept`
+    /// count toward `limit`. Callers with an eligibility filter (e.g. BIG-5
+    /// encodability) must use this so ineligible hits ahead of an eligible one
+    /// cannot exhaust the limit and hide it. A pattern without wildcards still
+    /// returns the exact bucket unfiltered; the caller filters that itself.
+    pub fn lookup_wildcard_filtered<F: FnMut(&str) -> bool>(
+        &self,
+        pattern: &str,
+        match_one: Option<char>,
+        match_zero_or_more: Option<char>,
+        limit: usize,
+        mut accept: F,
+    ) -> Vec<String> {
         let pat = self.normalize_key(pattern);
         let has_wc = pat
             .chars()
@@ -562,7 +578,7 @@ impl CinTable {
         let mut seen: HashSet<&str> = HashSet::new();
         for (_, _, vals) in matched {
             for v in vals {
-                if seen.insert(v.as_str()) {
+                if seen.insert(v.as_str()) && accept(v) {
                     out.push(v.clone());
                     if out.len() >= limit {
                         return out;
@@ -858,6 +874,18 @@ mod tests {
         assert!(wc.contains(&"明".to_string()));
         let wc1 = tbl.lookup_wildcard("a?a", Some('?'), Some('*'), 16);
         assert_eq!(wc1, vec!["明"]);
+    }
+
+    #[test]
+    fn test_cin_wildcard_filtered_limit_counts_only_accepted() {
+        // Four ineligible hits ahead of the eligible one must not exhaust
+        // the limit (BIG-5 digit-fallback regression).
+        let src = "%gen_inp\n%ename Filtered\n%keyname begin\na a\n%keyname end\n%chardef begin\naa 😀\nab 😁\nac 😂\nad 🤣\nae 日\n%chardef end\n";
+        let tbl = CinTable::parse_str("Generic-filtered-cin", src).expect("parse ok");
+        let hits = tbl.lookup_wildcard_filtered("a?", Some('?'), Some('*'), 4, |c| c == "日");
+        assert_eq!(hits, vec!["日"]);
+        let none = tbl.lookup_wildcard_filtered("a?", Some('?'), Some('*'), 4, |_| false);
+        assert!(none.is_empty());
     }
 
     #[test]

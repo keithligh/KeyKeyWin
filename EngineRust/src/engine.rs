@@ -1038,8 +1038,25 @@ impl EngineRuntime {
         } else {
             limit
         };
+        // The BIG-5 filter below must not run only after `wc_limit` truncation:
+        // in a non-Cangjie table a small limit (e.g. the digit fallback's 4)
+        // could be filled entirely by non-encodable hits, hiding an eligible
+        // candidate behind them. Apply eligibility during the wildcard scan so
+        // only eligible candidates count toward the limit. Cangjie keeps its
+        // unbounded scan for ranking; the filter then just prunes ineligible
+        // hits earlier, with the same final result.
+        let big5_filter = cfg.use_encoding.eq_ignore_ascii_case("BIG-5")
+            && !module_id.to_ascii_lowercase().contains("ehq");
         let mut cands = if let Some(exact) = exact_wc_punct {
             exact
+        } else if big5_filter && has_wc {
+            cin.lookup_wildcard_filtered(
+                &eff_pat,
+                cfg.match_one_char,
+                cfg.match_zero_or_more_char,
+                wc_limit,
+                win_ffi::is_cp950_encodable,
+            )
         } else {
             cin.lookup_wildcard(
                 &eff_pat,
@@ -1141,9 +1158,7 @@ impl EngineRuntime {
                 }
             }
         }
-        if cfg.use_encoding.eq_ignore_ascii_case("BIG-5")
-            && !module_id.to_ascii_lowercase().contains("ehq")
-        {
+        if big5_filter {
             cands.retain(|c| win_ffi::is_cp950_encodable(c));
         }
         // Promote MRU / dynamic-frequency candidates BEFORE truncating to `limit` so auto-commit
@@ -7991,6 +8006,77 @@ go 哥
         } else {
             assert_eq!(panel.committed_text, "你");
         }
+
+        drop(sess);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_generic_digit_fallback_big5_filter_applies_before_wildcard_limit() {
+        // Non-Cangjie table with BIG-5 filtering: `a?` matches four emoji
+        // (not CP950-encodable) ahead of `日`. The digit fallback looks up
+        // with limit 4, so filtering only after truncation would drop `日`,
+        // beep, and clear the reading instead of committing `日3`.
+        let root = std::env::temp_dir().join(format!(
+            "kk_engine_big5_wc_digit_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(user_dir.join("DataTables").join("Generic")).unwrap();
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "2.1.0-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: Vec::new(),
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+        fs::write(
+            user_dir.join("DataTables").join("Generic").join("Big5Wc.cin"),
+            "%gen_inp\n%ename Big5Wc\n%keyname begin\na a\nb b\nc c\nd d\ne e\n%keyname end\n%chardef begin\naa 😀\nab 😁\nac 😂\nad 🤣\nae 日\nba 😀\nbb 😁\nbc 😂\nbd 🤣\n%chardef end\n",
+        )
+        .unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>Generic-Big5Wc-cin</string></dict></plist>",
+        )
+        .unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-Big5Wc-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>ComposeWhileTyping</key><string>false</string><key>ClearReadingBufferAtCompositionError</key><string>true</string><key>UseDynamicFrequency</key><string>false</string><key>MatchOneChar</key><string>?</string><key>MatchZeroOrMoreChar</key><string>*</string><key>UseCharactersSupportedByEncoding</key><string>BIG-5</string></dict></plist>",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir, "zh_HK".to_string()).unwrap();
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'?' as u32, MOD_SHIFT, "");
+        let committed = sess.handle_ov_key(&mut rt, b'3' as u32, 0, "");
+        assert!(!committed.beep, "eligible wildcard candidate must not beep");
+        assert_eq!(committed.committed_text, "日3");
+        assert!(committed.composing_text.is_empty());
+
+        // No eligible candidate (`b?` matches only emoji): the existing
+        // beep + reading-clear behavior is preserved.
+        sess.handle_ov_key(&mut rt, b'b' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'?' as u32, MOD_SHIFT, "");
+        let cleared = sess.handle_ov_key(&mut rt, b'3' as u32, 0, "");
+        assert!(cleared.beep, "no eligible candidate must still beep");
+        assert!(cleared.committed_text.is_empty());
+        assert!(cleared.composing_text.is_empty(), "reading must be cleared");
 
         drop(sess);
         drop(rt);
