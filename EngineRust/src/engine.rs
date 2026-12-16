@@ -5465,6 +5465,41 @@ impl EngineSession {
             return true;
         }
 
+        // Digits that are not radicals in this table (e.g. Cangjie, where
+        // `0..9` are only candidate selection keys) commit literally, so
+        // numbers can be typed without switching to alphanumeric mode.
+        // Candidate panels are handled before this point, so a digit still
+        // selects a candidate while a panel is open; tables that define
+        // digits as radicals took the valid-key path above. Buffered
+        // radicals auto-commit their first candidate first, matching the
+        // punctuation fallback above.
+        if ch.is_ascii_digit() {
+            if self.generic_keys.is_empty() {
+                self.finalize_commit(rt, &ch.to_string());
+                return true;
+            }
+            let pat: String = self.generic_keys.iter().collect();
+            let (cands, _) = rt.lookup_generic_candidates(module_id, &cin, &cfg, &pat, 4);
+            if let Some(first_cand) = cands.first() {
+                let start_len = self.committed.len();
+                self.generic_keys.clear();
+                self.close_candidates();
+                self.finalize_commit(rt, first_cand);
+                self.close_candidates();
+                self.finalize_commit(rt, &ch.to_string());
+                if self.committed.len() > start_len {
+                    self.last_committed = self.committed[start_len..].to_string();
+                }
+                return true;
+            }
+            self.beep = true;
+            if cfg.clear_reading_on_error && !cfg.compose_while_typing {
+                self.generic_keys.clear();
+            }
+            self.state_changed = true;
+            return true;
+        }
+
         if self.generic_keys.is_empty() {
             return false;
         }
@@ -7881,6 +7916,81 @@ go 哥
         assert!(st_a2.candidate_visible);
         let cm_jia = sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
         assert_eq!(cm_jia.committed_text, "甲");
+
+        drop(sess);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_cangjie_digit_commits_literally_when_not_a_radical() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_engine_cj_digit_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(user_dir.join("DataTables").join("Generic")).unwrap();
+
+        let cj_cin = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie\n%keyname begin\na 日\no 人\nn 弓\nf 火\n%keyname end\n%chardef begin\na 日\nonf 你\n%chardef end\n",
+        )
+        .unwrap();
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "2.1.0-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![cj_cin],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>Generic-cj-cin</string></dict></plist>",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir, "zh_HK".to_string()).unwrap();
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // Idle: digits commit literally instead of being swallowed, so a
+        // number can be typed without switching to alphanumeric mode.
+        for b in b"2026" {
+            let step = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+            assert!(step.handled && !step.beep, "idle digit must be handled");
+            assert_eq!(step.committed_text, (*b as char).to_string());
+        }
+        // Numpad digit (MOD_NUMLOCK) commits literally too.
+        let np = sess.handle_ov_key(&mut rt, b'7' as u32, MOD_NUMLOCK, "");
+        assert_eq!(np.committed_text, "7");
+
+        // Buffered radicals auto-commit their first candidate, then the digit.
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        let after_radical = sess.handle_ov_key(&mut rt, b'3' as u32, 0, "");
+        assert_eq!(after_radical.committed_text, "日3");
+        assert!(after_radical.composing_text.is_empty());
+
+        // A digit still selects while a candidate panel is open.
+        for b in b"onf" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let panel = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        if panel.candidate_visible {
+            let pick = sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+            assert_eq!(pick.committed_text, "你");
+        } else {
+            assert_eq!(panel.committed_text, "你");
+        }
 
         drop(sess);
         drop(rt);
