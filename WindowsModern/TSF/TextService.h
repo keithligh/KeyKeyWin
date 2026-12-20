@@ -209,6 +209,9 @@ private:
     void resetInlineCompositionCache();
     void ensureActiveContext(ITfContext* context);
     void cleanupCompositionForContextSwitch(ITfContext* oldContext);
+    void detachCompositionWithoutClearingSession(ITfContext* oldContext);
+    void disarmFirstKeyPromotion(bool clearAdoptPreedit = true);
+    bool canPromoteFirstKeyComposition(const ITfContext* nextContext, bool allowNullTarget = false) const;
     bool queryCompositionCaretRect(TfEditCookie ec,
                                    ITfContext* context,
                                    ITfRange* compRange,
@@ -301,6 +304,11 @@ private:
     std::wstring m_lastInlineComposingText;
     std::vector<std::pair<size_t, size_t>> m_lastInlineHighlightRanges;
     std::wstring m_lastFloatingComposingText;
+    bool m_firstKeyPromotionArmed = false;
+    ULONGLONG m_firstKeyPromotionTick = 0;
+    const ITfContext* m_firstKeyPromotionOriginContext = nullptr;
+    std::wstring m_firstKeyPromotionText;
+    std::wstring m_adoptTrailingPreedit;
 
     TfGuidAtom m_inputAttrAtom = TF_INVALID_GUIDATOM;
     TfGuidAtom m_targetAttrAtom = TF_INVALID_GUIDATOM;

@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.17-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.18-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -2470,6 +2470,18 @@ fn cook_cantonese_and_hk_tables(
         ("唔係", "m4 hai6", -2.00),
         ("唔知", "m4 zi1", -2.05),
         ("唔使", "m4 sai2", -2.10),
+        ("唔駛", "m4 sai2", -2.10),
+        ("係咁", "hai6 gam3", -2.05),
+        ("係咁", "hai6 gam2", -2.10),
+        ("係囉", "hai6 lo1", -2.15),
+        ("係喎", "hai6 wo3", -2.18),
+        ("係㗎", "hai6 gaa3", -2.15),
+        ("冇辦法", "mou5 baan6 faat3", -2.15),
+        ("睇吓", "tai2 haa5", -2.10),
+        ("執嘢", "zap1 je5", -2.20),
+        ("靚湯", "leng3 tong1", -2.25),
+        ("咁大", "gam3 daai6", -2.15),
+        ("咁好", "gam3 hou2", -2.12),
         ("九龍", "gau2 lung4", -2.15),
         ("新界", "san1 gaai3", -2.15),
         ("中環", "zung1 waan4", -2.15),

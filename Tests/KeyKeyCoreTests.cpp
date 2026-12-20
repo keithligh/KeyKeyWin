@@ -376,6 +376,37 @@ void RunSection36CantoneseInitialAbbrevTests(const std::wstring& dataDir, const 
     Expect(typeSeq("gdw").composingText != L"\u5EE3\u6771\u8A71", "Section 36f: Disabled `gdw` does not decode 廣東話");
     Expect(typeSeq("jhy").composingText != L"\u5F35\u5B78\u53CB", "Section 36f: Disabled `jhy` does not decode 張學友");
 
+    // 36h. Issue #13: Everyday HK Cantonese colloquialisms (係咁, 睇吓, 冇辦法, 係囉, etc.)
+    //      work via trailing partial-syllable completion (`haig` -> `係咁`) with @CI: OFF,
+    //      and `hg` surfaces `係咁` when @CI: is ON.
+    for (const std::string& scheme : {"Jyutping", "NewYale"}) {
+        setSchemeAndAbbrev(scheme, false, false);
+        KeyKeyStepResult rHaig = typeSeq("haig");
+        Expect(rHaig.composingText == L"\u4FC2\u5481" && hasCand(rHaig.candidates, L"\u4FC2\u5481", rHaig.candidates.size()),
+               "Section 36h (" + scheme + "): `haig` surfaces 係咁 at #1 on Page 1 with @CI: OFF");
+        KeyKeyStepResult rHaigam = typeSeq("haigam");
+        Expect(rHaigam.composingText == L"\u4FC2\u5481",
+               "Section 36h (" + scheme + "): `haigam` decodes 係咁");
+        KeyKeyStepResult rTaih = typeSeq("taih");
+        Expect(hasCand(rTaih.candidates, L"\u7747\u5413", rTaih.candidates.size()),
+               "Section 36h (" + scheme + "): `taih` surfaces 睇吓 on Page 1");
+        KeyKeyStepResult rTaihaa = typeSeq("taihaa");
+        Expect(hasCand(rTaihaa.candidates, L"\u7747\u5413", rTaihaa.candidates.size()),
+               "Section 36h (" + scheme + "): `taihaa` surfaces 睇吓 on Page 1");
+        KeyKeyStepResult rMbf = typeSeq("moubaanfaat");
+        Expect(hasCand(rMbf.candidates, L"\u5187\u8FA6\u6CD5", rMbf.candidates.size()),
+               "Section 36h (" + scheme + "): `moubaanfaat` surfaces 冇辦法 on Page 1");
+        KeyKeyStepResult rHailo = typeSeq("hailo");
+        Expect(hasCand(rHailo.candidates, L"\u4FC2\u56C9", rHailo.candidates.size()),
+               "Section 36h (" + scheme + "): `hailo` surfaces 係囉 on Page 1");
+    }
+    setSchemeAndAbbrev("NewYale", true, false);
+    {
+        KeyKeyStepResult rHg = typeSeq("hg");
+        Expect(hasCand(rHg.allCandidates, L"\u4FC2\u5481", rHg.allCandidates.size()),
+               "Section 36h: `hg` includes 係咁 when @CI: is enabled");
+    }
+
     s36->clearComposition();
     s36->deactivate();
 }
@@ -2936,15 +2967,28 @@ int main(int argc, char* argv[]) {
                "Section 24f: 5-Stroke turning stroke 'z' displays 乛 (never Katakana フ)");
         ss->clearComposition();
 
-        // 24g. CB-7, CB-8, HNG-5, HNG-6, HNG-3: Idle Ctrl punctuation, Shift+MouseDown guard,
-        //      CapsLock mid-Generic clean discard, Multi-char Full-Width, Custom .cin without %keyname
+        // 24g. Issue #11 + CB-7, CB-8, HNG-5, HNG-6, HNG-3: Authentic OVIMGeneric idle Ctrl passthrough,
+        //      phonetic IM Ctrl punctuation, Shift+MouseDown guard, CapsLock mid-Generic clean discard
         BYTE ks[256] = {};
         ks[VK_CONTROL] = 0x80;
+        Expect(!ss->handleVirtualKey(VK_OEM_COMMA, 0, ks, false, true).handled &&
+               !ss->handleVirtualKey(VK_OEM_COMMA, 0, ks, false, false).handled,
+               "Section 24g: Idle Generic-stroke5-cin Ctrl+, passes through to host app (Issue #11)");
+        BYTE ksCtrlShift[256] = {};
+        ksCtrlShift[VK_CONTROL] = 0x80;
+        ksCtrlShift[VK_SHIFT] = 0x80;
+        Expect(!ss->handleVirtualKey(VK_OEM_2, 0, ksCtrlShift, false, true).handled &&
+               !ss->handleVirtualKey(VK_OEM_2, 0, ksCtrlShift, false, false).handled,
+               "Section 24g: Idle Generic-stroke5-cin Ctrl+Shift+/ passes through to host app (Issue #11)");
+
+        Expect(sRt.setPrimaryInputMethod("SmartMandarin"), "Section 24g: Switch to SmartMandarin for CB-7 check");
         Expect(ss->handleVirtualKey(VK_OEM_COMMA, 0, ks, false, true).handled,
-               "Section 24g: Idle Ctrl+, is NOT passed through in Chinese mode (CB-7)");
+               "Section 24g: Idle SmartMandarin Ctrl+, is NOT passed through in Chinese mode (CB-7)");
         KeyKeyStepResult ctrlComma = ss->handleVirtualKey(VK_OEM_COMMA, 0, ks, false, false);
-        Expect(ctrlComma.handled && ctrlComma.committedText == L"\uFF0C",
-               "Section 24g: Idle Ctrl+, commits full-width ， (CB-7)");
+        Expect(ctrlComma.handled &&
+               (ctrlComma.committedText == L"\uFF0C" || ctrlComma.composingText == L"\uFF0C"),
+               "Section 24g: Idle SmartMandarin Ctrl+, produces full-width ， (CB-7)");
+        ss->clearComposition();
 
         // CB-8: With opt-in Shift toggle enabled, bare Shift toggles English mode, while Shift + MouseDown must NOT toggle
         {
@@ -3687,6 +3731,12 @@ int main(int argc, char* argv[]) {
                 Expect(comma.handled && comma.committedText == L"\uFF0C",
                        "Section 29c: With CapsLock OFF and InitialInputMode=English, Ctrl+, emits full-width comma instead of passing through");
             }
+            // Issue #11: Generic .cin tables pass idle Ctrl+, through regardless of CapsLock LED state.
+            Expect(capsRt.setPrimaryInputMethod("Generic-NewYale-cin"),
+                   "Section 29c: Switch to Generic-NewYale-cin");
+            Expect(!capsSess->handleVirtualKey(VK_OEM_COMMA, 0, ctrlKeyState, false, true).handled &&
+                   !capsSess->handleVirtualKey(VK_OEM_COMMA, 0, ctrlKeyState, false, false).handled,
+                   "Section 29c: Generic-NewYale-cin passes idle Ctrl+, through regardless of CapsLock state");
             capsSess->deactivate();
         }
 
@@ -4121,14 +4171,16 @@ int main(int argc, char* argv[]) {
         Expect(bufNp7.handled && !bufNp7.beep && bufNp7.committedText == L"7" && bufNp7.composingText.empty(),
                "Section 30: CJ3 buffered 'a' + VK_NUMPAD7 discards 日 without beep and commits 7");
 
-        // Universal v1.0.9 parity: idle Ctrl+Shift+/ (Ctrl+?) emits ？ across all 4 IM families,
-        // while unshifted Ctrl+/ passes through (handled=false in testOnly and handle).
+        // Authentic Yahoo! KeyKey 1.1.2528 parity (Issue #11):
+        // Phonetic IMs (SmartMandarin, TraditionalMandarin, SmartCantonese) map idle Ctrl+? (Ctrl+Shift+/) -> ？
+        // and pass idle Ctrl+/ through, while Generic .cin tables pass ALL idle Ctrl+punctuation shortcuts through
+        // (matching OVIMGeneric.cpp:372) and beep without committing when buffered.
         BYTE ctrlShift[256] = {};
         ctrlShift[VK_CONTROL] = 0x80;
         ctrlShift[VK_SHIFT] = 0x80;
         BYTE shiftOnly[256] = {};
         shiftOnly[VK_SHIFT] = 0x80;
-        for (const std::string& im : {"SmartMandarin", "TraditionalMandarin", "SmartCantonese", "Generic-cj-cin"}) {
+        for (const std::string& im : {"SmartMandarin", "TraditionalMandarin", "SmartCantonese"}) {
             Expect(cj3Rt.setPrimaryInputMethod(im), "Section 30: Switch to " + im + " for Ctrl+? / Ctrl+/ check");
             cj3Sess->clearComposition();
             KeyKeyStepResult qTest = cj3Sess->handleVirtualKey(VK_OEM_2, 0, ctrlShift, false, true);
@@ -4145,6 +4197,28 @@ int main(int argc, char* argv[]) {
                    !cj3Sess->handleVirtualKey(VK_OEM_2, 0, ctrl, false, false).handled,
                    "Section 30: " + im + " idle Ctrl+/ passes through in testOnly and handle");
         }
+        for (const std::string& im : {"Generic-cj-cin", "Generic-cj5-hk-cin", "Generic-NewYale-cin", "Generic-Relaxhk-cin", "Generic-stroke5-cin"}) {
+            Expect(cj3Rt.setPrimaryInputMethod(im), "Section 30: Switch to " + im + " for Issue #11 idle Ctrl passthrough check");
+            cj3Sess->clearComposition();
+            Expect(!cj3Sess->handleVirtualKey(VK_OEM_2, 0, ctrlShift, false, true).handled &&
+                   !cj3Sess->handleVirtualKey(VK_OEM_2, 0, ctrlShift, false, false).handled,
+                   "Section 30: " + im + " idle Ctrl+Shift+/ passes through in testOnly and handle");
+            for (UINT vk : {static_cast<UINT>(VK_OEM_2), static_cast<UINT>(VK_OEM_COMMA),
+                            static_cast<UINT>(VK_OEM_PERIOD), static_cast<UINT>(VK_OEM_4),
+                            static_cast<UINT>(VK_OEM_6)}) {
+                Expect(!cj3Sess->handleVirtualKey(vk, 0, ctrl, false, true).handled &&
+                       !cj3Sess->handleVirtualKey(vk, 0, ctrl, false, false).handled,
+                       "Section 30: " + im + " idle Ctrl+vk(" + std::to_string(vk) + ") passes through");
+            }
+        }
+        Expect(cj3Rt.setPrimaryInputMethod("Generic-cj-cin"), "Section 30: Switch to Generic-cj-cin for buffered Ctrl check");
+        cj3Sess->clearComposition();
+        cj3Sess->handleVirtualKey('A', 0, plain, false, false);
+        KeyKeyStepResult bufCtrlComma = cj3Sess->handleVirtualKey(VK_OEM_COMMA, 0, ctrl, false, false);
+        Expect(bufCtrlComma.handled && bufCtrlComma.beep &&
+               bufCtrlComma.committedText.empty() && !bufCtrlComma.composingText.empty(),
+               "Section 30: Generic-cj-cin buffered Ctrl+, beeps and preserves composing buffer");
+        cj3Sess->clearComposition();
 
         // TraditionalMandarin: idle Ctrl+0 opens _punctuation_list (>= 200 items) and Shift+A commits L"a"
         Expect(cj3Rt.setPrimaryInputMethod("TraditionalMandarin"), "Section 30: Switch to TraditionalMandarin");

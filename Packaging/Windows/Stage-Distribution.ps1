@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Assembles the self-contained Windows 11 portable bundle (dist\KeyKeyWin), single-file GUI
-    installer (dist\KeyKeyWin-Setup-1.0.17.exe), portable zip, and SHA256SUMS.txt.
+    installer (dist\KeyKeyWin-Setup-1.0.18.exe), portable zip, and SHA256SUMS.txt.
 #>
 [CmdletBinding()]
 param(
@@ -10,7 +10,7 @@ param(
     [string]$BuildX86 = "",
     [string]$DataDir = "",
     [string]$OutDir = "",
-    [string]$ReleaseVersion = "1.0.17"
+    [string]$ReleaseVersion = "1.0.18"
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,7 +54,7 @@ foreach ($f in $requiredFiles) {
     }
 }
 
-# SSOT version consistency gate: fail staging if ANY of the 22 version owners or public mirrors drifts from $ReleaseVersion.
+# SSOT version consistency gate: fail staging if ANY of the 21 version owners or sync ledgers drifts from $ReleaseVersion.
 $verEsc = [regex]::Escape($ReleaseVersion)
 $verCommaEsc = [regex]::Escape((($ReleaseVersion -replace '\.', ',') + ",0"))
 $verChecks = @(
@@ -77,8 +77,7 @@ $verChecks = @(
     @{ Path = "WindowsModern\Preferences\Program.cs";         Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)" },
     @{ Path = "WindowsModern\Preferences\app.manifest";       Pattern = "assemblyIdentity\s+version=""$verEsc\.0""" },
     @{ Path = "WindowsModern\Preferences\PreferencesForm.cs"; Pattern = "Text\s*=\s*""KeyKey  $verEsc""" },
-    @{ Path = "README.md";                                    Pattern = "releases/download/v$verEsc/KeyKeyWin-Setup-$verEsc\.exe[\s\S]*KeyKeyWin-Portable-$verEsc-win11\.zip" },
-    @{ Path = "README.zh-HK.md";                              Pattern = "releases/download/v$verEsc/KeyKeyWin-Setup-$verEsc\.exe[\s\S]*KeyKeyWin-Portable-$verEsc-win11\.zip" },
+    @{ Path = "docs\CROSS_PLATFORM_SYNC.md";                  Pattern = "(?m)^## v$verEsc \(\d{4}-\d{2}-\d{2}\)\r?$" },
     @{ Path = "docs\assets\badge-release.svg";                Pattern = "aria-label=""Release: v$verEsc""[\s\S]*<title>Release: v$verEsc</title>[\s\S]*>v$verEsc</text>" }
 )
 foreach ($vc in $verChecks) {

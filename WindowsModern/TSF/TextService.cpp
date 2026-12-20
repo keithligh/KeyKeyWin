@@ -53,6 +53,46 @@ bool IsPasswordOrPinInputScope(InputScope scope) {
            scope == IS_ALPHANUMERIC_PIN_SET;
 }
 
+constexpr ULONGLONG kFirstKeyPromotionWindowMs = 250ULL;
+
+bool IsAnyMouseButtonPhysicallyDown() {
+    return ((GetAsyncKeyState(VK_LBUTTON) |
+             GetAsyncKeyState(VK_RBUTTON) |
+             GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
+}
+
+ITfRange* FindTrailingPreeditRange(TfEditCookie ec,
+                                   ITfRange* baseRange,
+                                   const std::wstring& expectedText) {
+    if (!baseRange || expectedText.empty()) {
+        return nullptr;
+    }
+    ITfRange* probeRange = nullptr;
+    if (FAILED(baseRange->Clone(&probeRange)) || !probeRange) {
+        return nullptr;
+    }
+    if (FAILED(probeRange->Collapse(ec, TF_ANCHOR_START))) {
+        probeRange->Release();
+        return nullptr;
+    }
+    const LONG expectedLen = static_cast<LONG>(expectedText.size());
+    LONG shifted = 0;
+    if (FAILED(probeRange->ShiftStart(ec, -expectedLen, &shifted, nullptr)) ||
+        shifted != -expectedLen) {
+        probeRange->Release();
+        return nullptr;
+    }
+    std::wstring existing(expectedText.size(), L'\0');
+    ULONG fetched = 0;
+    if (FAILED(probeRange->GetText(ec, 0, &existing[0], static_cast<ULONG>(existing.size()), &fetched)) ||
+        fetched != static_cast<ULONG>(expectedText.size()) ||
+        existing != expectedText) {
+        probeRange->Release();
+        return nullptr;
+    }
+    return probeRange;
+}
+
 bool IsKeyboardDisabledCompartment(IUnknown* owner) {
     if (!owner) {
         return false;
@@ -238,6 +278,7 @@ STDMETHODIMP KeyKeyTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
     m_remoteSymbolWindowVisible = false;
     m_remoteSymbolCategories.clear();
     resetInlineCompositionCache();
+    disarmFirstKeyPromotion(true);
     m_symbolWindowWanted = false;
     m_usingFloatingInputBuffer = false;
     m_lastInputBufferData = {};
@@ -296,6 +337,7 @@ STDMETHODIMP KeyKeyTextService::Deactivate() {
     m_hasThreadFocusLoss = false;
     m_hasValidCaretRect = false;
     resetInlineCompositionCache();
+    disarmFirstKeyPromotion(true);
     m_symbolWindowWanted = false;
     m_usingFloatingInputBuffer = false;
     m_lastInputBufferData = {};
@@ -910,6 +952,39 @@ void KeyKeyTextService::resetInlineCompositionCache() {
     m_lastCursorIndex = 0;
 }
 
+void KeyKeyTextService::disarmFirstKeyPromotion(bool clearAdoptPreedit) {
+    m_firstKeyPromotionArmed = false;
+    m_firstKeyPromotionTick = 0;
+    m_firstKeyPromotionOriginContext = nullptr;
+    m_firstKeyPromotionText.clear();
+    if (clearAdoptPreedit) {
+        m_adoptTrailingPreedit.clear();
+    }
+}
+
+bool KeyKeyTextService::canPromoteFirstKeyComposition(const ITfContext* nextContext, bool allowNullTarget) const {
+    if (!m_firstKeyPromotionArmed ||
+        m_firstKeyPromotionText.empty() ||
+        !m_session ||
+        !m_session->isComposing() ||
+        !m_isProfileActive ||
+        m_hasExplicitFocusLoss ||
+        m_hasThreadFocusLoss ||
+        IsAnyMouseButtonPhysicallyDown()) {
+        return false;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now < m_firstKeyPromotionTick || (now - m_firstKeyPromotionTick) > kFirstKeyPromotionWindowMs) {
+        return false;
+    }
+    if (!allowNullTarget) {
+        if (!nextContext || nextContext == m_firstKeyPromotionOriginContext) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void KeyKeyTextService::ensureActiveContext(ITfContext* context) {
     if (!context || context == m_activeContext) {
         return;
@@ -917,19 +992,31 @@ void KeyKeyTextService::ensureActiveContext(ITfContext* context) {
     const bool switchingAwayFromOtherContext =
         (m_compositionContext != nullptr && m_compositionContext != context) ||
         (m_activeContext != nullptr && m_activeContext != context);
+    bool promoteFirstKey = false;
+    std::wstring promotePreedit;
     if (switchingAwayFromOtherContext) {
         m_hasValidCaretRect = false;
         dismissToolTipWindow();
+        promoteFirstKey =
+            canPromoteFirstKeyComposition(context, false) &&
+            !isContextDisabledOrPassword(context);
     }
-    if (switchingAwayFromOtherContext &&
+    if (promoteFirstKey) {
+        promotePreedit = m_firstKeyPromotionText;
+        disarmFirstKeyPromotion(true);
+        detachCompositionWithoutClearingSession(m_compositionContext ? m_compositionContext : m_activeContext);
+    } else if (switchingAwayFromOtherContext &&
         (m_composition != nullptr ||
          m_usingFloatingInputBuffer ||
          (m_session && (m_session->isComposing() || m_session->isCandidateVisible())))) {
         cleanupCompositionForContextSwitch(m_compositionContext ? m_compositionContext : m_activeContext);
-    } else if (m_pendingCommitContext && m_pendingCommitContext != context) {
-        ++m_editGeneration;
-        m_pendingCommitText.clear();
-        m_pendingCommitContext = nullptr;
+    } else {
+        disarmFirstKeyPromotion(true);
+        if (m_pendingCommitContext && m_pendingCommitContext != context) {
+            ++m_editGeneration;
+            m_pendingCommitText.clear();
+            m_pendingCommitContext = nullptr;
+        }
     }
     unadviseTextLayoutSink();
     invalidateInputScopeCache();
@@ -943,9 +1030,22 @@ void KeyKeyTextService::ensureActiveContext(ITfContext* context) {
     m_hasThreadFocusLoss = false;
     adviseTextLayoutSink(m_activeContext);
     primeCaretRectFromContext(m_activeContext);
+    if (promoteFirstKey && m_activeContext && m_session && m_session->isComposing()) {
+        m_adoptTrailingPreedit = std::move(promotePreedit);
+        applyStepResult(m_activeContext, m_session->snapshotState(), true);
+    }
 }
 
 void KeyKeyTextService::cleanupCompositionForContextSwitch(ITfContext* oldContext) {
+    disarmFirstKeyPromotion(true);
+    if (m_session) {
+        m_session->clearComposition();
+        m_session->cancelPendingShiftTap();
+    }
+    detachCompositionWithoutClearingSession(oldContext);
+}
+
+void KeyKeyTextService::detachCompositionWithoutClearingSession(ITfContext* oldContext) {
     ++m_editGeneration;
     m_pendingCommitText.clear();
     m_pendingCommitContext = nullptr;
@@ -954,10 +1054,6 @@ void KeyKeyTextService::cleanupCompositionForContextSwitch(ITfContext* oldContex
     m_usingFloatingInputBuffer = false;
     m_lastInputBufferData = {};
 
-    if (m_session) {
-        m_session->clearComposition();
-        m_session->cancelPendingShiftTap();
-    }
     m_candidateWindow.hide();
     m_inputBufferWindow.hide();
     m_punctuationKeyboardWindow.hide();
@@ -1621,13 +1717,25 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
         (m_compositionContext != nullptr && m_compositionContext != nextContext)) {
         m_hasValidCaretRect = false;
         dismissToolTipWindow();
-        if (m_composition != nullptr ||
-            (m_session && (m_session->isComposing() || m_session->isCandidateVisible()))) {
-            cleanupCompositionForContextSwitch(m_compositionContext ? m_compositionContext : m_activeContext);
-        } else if (m_pendingCommitContext && m_pendingCommitContext != nextContext) {
-            ++m_editGeneration;
-            m_pendingCommitText.clear();
-            m_pendingCommitContext = nullptr;
+        const bool promoteFirstKey =
+            (nextContext != nullptr) &&
+            canPromoteFirstKeyComposition(nextContext, false) &&
+            !isContextDisabledOrPassword(nextContext);
+        std::wstring promotePreedit;
+        if (promoteFirstKey) {
+            promotePreedit = m_firstKeyPromotionText;
+            disarmFirstKeyPromotion(true);
+            detachCompositionWithoutClearingSession(m_compositionContext ? m_compositionContext : m_activeContext);
+        } else {
+            disarmFirstKeyPromotion(true);
+            if (m_composition != nullptr ||
+                (m_session && (m_session->isComposing() || m_session->isCandidateVisible()))) {
+                cleanupCompositionForContextSwitch(m_compositionContext ? m_compositionContext : m_activeContext);
+            } else if (m_pendingCommitContext && m_pendingCommitContext != nextContext) {
+                ++m_editGeneration;
+                m_pendingCommitText.clear();
+                m_pendingCommitContext = nullptr;
+            }
         }
 
         unadviseTextLayoutSink();
@@ -1642,6 +1750,10 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
             adviseTextLayoutSink(m_activeContext);
             primeCaretRectFromContext(m_activeContext);
         }
+        if (promoteFirstKey && m_activeContext && m_session && m_session->isComposing()) {
+            m_adoptTrailingPreedit = std::move(promotePreedit);
+            applyStepResult(m_activeContext, m_session->snapshotState(), true);
+        }
     } else if (nextContext) {
         nextContext->Release();
         m_hasExplicitFocusLoss = false;
@@ -1653,6 +1765,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
         ++m_editGeneration;
         invalidateInputScopeCache();
         resetInlineCompositionCache();
+        disarmFirstKeyPromotion(true);
         m_pendingCommitText.clear();
         m_pendingCommitContext = nullptr;
         m_usingFloatingInputBuffer = false;
@@ -1754,6 +1867,7 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
 
 STDMETHODIMP KeyKeyTextService::OnKillThreadFocus() {
     m_hasThreadFocusLoss = true;
+    disarmFirstKeyPromotion(true);
     if (m_floatingBarWindow.isInPopupMenu()) {
         m_candidateWindow.hide();
         m_inputBufferWindow.hide();
@@ -1862,6 +1976,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
         m_session->cancelPendingShiftTap();
     }
     if (!fForeground) {
+        disarmFirstKeyPromotion(true);
         hideAllLocalPopups();
         hideAllRemotePopups();
         m_symbolKeyboardNavActive = false;
@@ -1894,6 +2009,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
 }
 
 void KeyKeyTextService::cleanupForDisabledContext(ITfContext* context) {
+    disarmFirstKeyPromotion(true);
     if (m_session) {
         m_session->cancelPendingShiftTap();
     }
@@ -2286,8 +2402,26 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
         *pfEaten = FALSE;
         return S_OK;
     }
+    const bool wasComposingBeforeKey = m_session->isComposing() || m_session->isCandidateVisible();
     UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
     KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, false);
+    if (!wasComposingBeforeKey &&
+        res.handled &&
+        res.committedText.empty() &&
+        !res.composingText.empty() &&
+        m_session->isComposing()) {
+        m_firstKeyPromotionArmed = true;
+        m_firstKeyPromotionTick = GetTickCount64();
+        m_firstKeyPromotionOriginContext = effCtx;
+        m_firstKeyPromotionText = res.composingText;
+        m_adoptTrailingPreedit.clear();
+    } else if (res.handled || res.stateChanged || !res.committedText.empty()) {
+        // Disarm promotion window after keystroke 1 while preserving any pending same-context
+        // trailing-preedit adoption for applyStepResult below to consume.
+        disarmFirstKeyPromotion(effCtx == nullptr);
+    } else if (!m_session->isComposing()) {
+        disarmFirstKeyPromotion(true);
+    }
     syncDynamicPreservedKeys();
     *pfEaten = res.handled ? TRUE : FALSE;
     if (!IsPureModifierVirtualKey(static_cast<UINT>(wParam))) {
@@ -2461,6 +2595,7 @@ STDMETHODIMP KeyKeyTextService::OnCompositionTerminated(TfEditCookie ecWrite, IT
     if (!isCurrent) {
         return S_OK;
     }
+    const bool promoteFirstKey = canPromoteFirstKeyComposition(nullptr, true);
     ++m_editGeneration;
     m_pendingCommitText.clear();
     m_pendingCommitContext = nullptr;
@@ -2472,8 +2607,16 @@ STDMETHODIMP KeyKeyTextService::OnCompositionTerminated(TfEditCookie ecWrite, IT
     resetInlineCompositionCache();
     m_usingFloatingInputBuffer = false;
     m_lastInputBufferData = {};
-    if (m_session) {
-        m_session->clearComposition();
+    if (promoteFirstKey) {
+        // Excel grid -> in-cell edit promotion can terminate keystroke 1's composition before
+        // switching ITfContext (or within the same context): preserve engine preedit and remember
+        // the 1st-keystroke text so applyCompositionEdit adopts it in place without duplication.
+        m_adoptTrailingPreedit = m_firstKeyPromotionText;
+    } else {
+        disarmFirstKeyPromotion(true);
+        if (m_session) {
+            m_session->clearComposition();
+        }
     }
     m_inputBufferWindow.hide();
     m_candidateWindow.hide();
@@ -2843,6 +2986,7 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
         (!m_pendingCommitText.empty() ||
          !effectiveResult.committedText.empty() ||
          !effectiveResult.composingText.empty() ||
+         !m_adoptTrailingPreedit.empty() ||
          m_composition != nullptr ||
          m_usingFloatingInputBuffer);
 
@@ -2942,9 +3086,14 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
         HRESULT hrReq = context->RequestEditSession(m_clientId, session, TF_ES_SYNC | TF_ES_READWRITE, &hrSession);
         session->Release();
 
+        if (m_hasExplicitFocusLoss || (m_activeContext && m_activeContext != context)) {
+            return S_OK;
+        }
+
         if (state->executed) {
             HRESULT hrEffective = FAILED(hrReq) ? hrReq : hrSession;
             if (state->compositionRejected) {
+                disarmFirstKeyPromotion(true);
                 m_usingFloatingInputBuffer = false;
                 m_lastInputBufferData = {};
                 m_inputBufferWindow.hide();
@@ -3084,6 +3233,7 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
 
             if (FAILED(hrEditOutcome) && !state->executed && !asyncExecuted) {
                 // Permanently rejected without executing an edit session: reconcile pending commit, engine, and UI.
+                disarmFirstKeyPromotion(true);
                 m_pendingCommitText.clear();
                 m_pendingCommitContext = nullptr;
                 resetInlineCompositionCache();
@@ -3132,6 +3282,12 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
         resetInlineCompositionCache();
     }
 
+    std::wstring adoptText;
+    if (!m_composition && !m_adoptTrailingPreedit.empty()) {
+        adoptText = std::move(m_adoptTrailingPreedit);
+        m_adoptTrailingPreedit.clear();
+    }
+
     // 1. Insert committed text (either replacing existing composition or inserting at selection).
     if (!m_pendingCommitText.empty()) {
         if (m_composition) {
@@ -3175,27 +3331,61 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
                 if (insertAtSel) insertAtSel->Release();
                 return FAILED(hrQi) ? hrQi : E_NOINTERFACE;
             }
-            ITfRange* inserted = nullptr;
-            HRESULT hrIns = insertAtSel->InsertTextAtSelection(
-                ec, 0, m_pendingCommitText.c_str(),
-                static_cast<LONG>(m_pendingCommitText.size()), &inserted);
-            insertAtSel->Release();
-            if (FAILED(hrIns)) {
-                if (inserted) inserted->Release();
-                return hrIns;
+            bool replacedAdopted = false;
+            if (!adoptText.empty()) {
+                ITfRange* queryRange = nullptr;
+                if (SUCCEEDED(insertAtSel->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &queryRange)) && queryRange) {
+                    ITfRange* adopted = FindTrailingPreeditRange(ec, queryRange, adoptText);
+                    queryRange->Release();
+                    if (adopted) {
+                        HRESULT hrSet = adopted->SetText(
+                            ec, 0, m_pendingCommitText.c_str(), static_cast<LONG>(m_pendingCommitText.size()));
+                        if (FAILED(hrSet)) {
+                            adopted->Release();
+                            insertAtSel->Release();
+                            return hrSet;
+                        }
+                        m_pendingCommitText.clear();
+                        m_pendingCommitContext = nullptr;
+                        adoptText.clear();
+                        adopted->Collapse(ec, TF_ANCHOR_END);
+                        TF_SELECTION sel = {};
+                        sel.range = adopted;
+                        sel.style.ase = TF_AE_NONE;
+                        sel.style.fInterimChar = FALSE;
+                        context->SetSelection(ec, 1, &sel);
+                        adopted->Release();
+                        replacedAdopted = true;
+                    }
+                }
             }
-            // Text write succeeded: clear pending commit immediately so it is never replayed.
-            m_pendingCommitText.clear();
-            m_pendingCommitContext = nullptr;
+            if (replacedAdopted) {
+                insertAtSel->Release();
+            } else {
+                ITfRange* inserted = nullptr;
+                HRESULT hrIns = insertAtSel->InsertTextAtSelection(
+                    ec, 0, m_pendingCommitText.c_str(),
+                    static_cast<LONG>(m_pendingCommitText.size()), &inserted);
+                insertAtSel->Release();
+                if (FAILED(hrIns)) {
+                    if (inserted) inserted->Release();
+                    return hrIns;
+                }
+                // Text write succeeded: clear pending commit and adoption text immediately so
+                // neither is replayed or erased by Step 2.
+                m_pendingCommitText.clear();
+                m_pendingCommitContext = nullptr;
+                adoptText.clear();
 
-            if (inserted) {
-                inserted->Collapse(ec, TF_ANCHOR_END);
-                TF_SELECTION sel = {};
-                sel.range = inserted;
-                sel.style.ase = TF_AE_NONE;
-                sel.style.fInterimChar = FALSE;
-                context->SetSelection(ec, 1, &sel);
-                inserted->Release();
+                if (inserted) {
+                    inserted->Collapse(ec, TF_ANCHOR_END);
+                    TF_SELECTION sel = {};
+                    sel.range = inserted;
+                    sel.style.ase = TF_AE_NONE;
+                    sel.style.fInterimChar = FALSE;
+                    context->SetSelection(ec, 1, &sel);
+                    inserted->Release();
+                }
             }
         }
     }
@@ -3222,6 +3412,27 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
             if (comp) {
                 comp->EndComposition(ec);
                 comp->Release();
+            }
+        } else if (!adoptText.empty()) {
+            ITfInsertAtSelection* insertAtSel = nullptr;
+            if (SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insertAtSel))) && insertAtSel) {
+                ITfRange* queryRange = nullptr;
+                if (SUCCEEDED(insertAtSel->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &queryRange)) && queryRange) {
+                    ITfRange* adopted = FindTrailingPreeditRange(ec, queryRange, adoptText);
+                    queryRange->Release();
+                    if (adopted) {
+                        if (SUCCEEDED(adopted->SetText(ec, 0, L"", 0))) {
+                            adopted->Collapse(ec, TF_ANCHOR_START);
+                            TF_SELECTION sel = {};
+                            sel.range = adopted;
+                            sel.style.ase = TF_AE_NONE;
+                            sel.style.fInterimChar = FALSE;
+                            context->SetSelection(ec, 1, &sel);
+                        }
+                        adopted->Release();
+                    }
+                }
+                insertAtSel->Release();
             }
         }
         if (m_usingFloatingInputBuffer) {
@@ -3288,13 +3499,21 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
         if (!m_composition) {
             ITfContextComposition* ctxComp = nullptr;
             ITfInsertAtSelection* insertAtSel = nullptr;
+            ITfComposition* startedComp = nullptr;
             HRESULT hrStart = E_FAIL;
             if (SUCCEEDED(context->QueryInterface(IID_ITfContextComposition, reinterpret_cast<void**>(&ctxComp))) && ctxComp &&
                 SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insertAtSel))) && insertAtSel) {
                 ITfRange* insertRange = nullptr;
                 hrStart = insertAtSel->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &insertRange);
                 if (SUCCEEDED(hrStart) && insertRange) {
-                    hrStart = ctxComp->StartComposition(ec, insertRange, static_cast<ITfCompositionSink*>(this), &m_composition);
+                    if (!adoptText.empty()) {
+                        ITfRange* adopted = FindTrailingPreeditRange(ec, insertRange, adoptText);
+                        if (adopted) {
+                            insertRange->Release();
+                            insertRange = adopted;
+                        }
+                    }
+                    hrStart = ctxComp->StartComposition(ec, insertRange, static_cast<ITfCompositionSink*>(this), &startedComp);
                     insertRange->Release();
                 } else if (SUCCEEDED(hrStart)) {
                     hrStart = E_FAIL;
@@ -3303,10 +3522,21 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
             if (insertAtSel) insertAtSel->Release();
             if (ctxComp) ctxComp->Release();
 
-            if (FAILED(hrStart) || !m_composition) {
-                if (m_composition) {
-                    m_composition->Release();
-                    m_composition = nullptr;
+            // Guard against re-entrant OnStartComposition -> OnSetFocus / focus loss:
+            // never clobber a newly promoted m_composition or leak startedComp.
+            if (m_hasExplicitFocusLoss ||
+                (m_activeContext && m_activeContext != context) ||
+                m_composition != nullptr) {
+                if (startedComp) {
+                    startedComp->EndComposition(ec);
+                    startedComp->Release();
+                }
+                return S_OK;
+            }
+
+            if (FAILED(hrStart) || !startedComp) {
+                if (startedComp) {
+                    startedComp->Release();
                 }
                 if (canShowFloating && ensureInputBufferWindow()) {
                     // Host rejected inline StartComposition: preserve engine state and show floating InputBufferWindow!
@@ -3327,6 +3557,7 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
                 outCompositionRejected = true;
                 return FAILED(hrStart) ? hrStart : TF_E_COMPOSITION_REJECTED;
             }
+            m_composition = startedComp;
             setCompositionContext(context);
         }
 
@@ -3342,6 +3573,10 @@ HRESULT KeyKeyTextService::applyCompositionEdit(TfEditCookie ec,
             resetInlineCompositionCache();
             compRange->Release();
             return hrSet;
+        }
+        if (!m_composition || m_compositionContext != context) {
+            compRange->Release();
+            return S_OK;
         }
         applyDisplayAttributes(ec, context, compRange, result);
         m_lastInlineComposingText = result.composingText;

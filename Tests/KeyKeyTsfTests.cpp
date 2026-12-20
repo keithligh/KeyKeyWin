@@ -1181,6 +1181,78 @@ private:
     ITfContext* m_ctx = nullptr;
 };
 
+class RealMsctfThreadMgrAdapter final : public ITfThreadMgr, public ITfKeystrokeMgr {
+public:
+    explicit RealMsctfThreadMgrAdapter(ITfThreadMgr* inner) : m_inner(inner) {
+        if (m_inner) m_inner->AddRef();
+    }
+    ~RealMsctfThreadMgrAdapter() {
+        if (m_inner) m_inner->Release();
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_INVALIDARG;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfThreadMgr)) {
+            *ppv = static_cast<ITfThreadMgr*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, IID_ITfKeystrokeMgr)) {
+            *ppv = static_cast<ITfKeystrokeMgr*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return m_inner ? m_inner->QueryInterface(riid, ppv) : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG c = InterlockedDecrement(&m_ref);
+        if (c == 0) delete this;
+        return static_cast<ULONG>(c);
+    }
+
+    // ITfThreadMgr -> direct pass-through to live msctf.dll
+    STDMETHODIMP Activate(TfClientId* ptid) override { return m_inner->Activate(ptid); }
+    STDMETHODIMP Deactivate() override { return m_inner->Deactivate(); }
+    STDMETHODIMP CreateDocumentMgr(ITfDocumentMgr** ppdim) override { return m_inner->CreateDocumentMgr(ppdim); }
+    STDMETHODIMP EnumDocumentMgrs(IEnumTfDocumentMgrs** ppEnum) override { return m_inner->EnumDocumentMgrs(ppEnum); }
+    STDMETHODIMP GetFocus(ITfDocumentMgr** ppdimFocus) override { return m_inner->GetFocus(ppdimFocus); }
+    STDMETHODIMP SetFocus(ITfDocumentMgr* pdimFocus) override { return m_inner->SetFocus(pdimFocus); }
+    STDMETHODIMP AssociateFocus(HWND hwnd, ITfDocumentMgr* pdimNew, ITfDocumentMgr** ppdimPrev) override {
+        return m_inner->AssociateFocus(hwnd, pdimNew, ppdimPrev);
+    }
+    STDMETHODIMP IsThreadFocus(BOOL* pfThreadFocus) override { return m_inner->IsThreadFocus(pfThreadFocus); }
+    STDMETHODIMP GetFunctionProvider(REFCLSID clsid, ITfFunctionProvider** ppFuncProv) override {
+        return m_inner->GetFunctionProvider(clsid, ppFuncProv);
+    }
+    STDMETHODIMP EnumFunctionProviders(IEnumTfFunctionProviders** ppEnum) override {
+        return m_inner->EnumFunctionProviders(ppEnum);
+    }
+    STDMETHODIMP GetGlobalCompartment(ITfCompartmentMgr** ppCompMgr) override {
+        return m_inner->GetGlobalCompartment(ppCompMgr);
+    }
+
+    // ITfKeystrokeMgr -> in-process stand-in (live msctf.dll requires HKLM-activated TIP TfClientId)
+    STDMETHODIMP AdviseKeyEventSink(TfClientId, ITfKeyEventSink*, BOOL) override { return S_OK; }
+    STDMETHODIMP UnadviseKeyEventSink(TfClientId) override { return S_OK; }
+    STDMETHODIMP GetForeground(CLSID*) override { return E_NOTIMPL; }
+    STDMETHODIMP TestKeyDown(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    STDMETHODIMP TestKeyUp(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    STDMETHODIMP KeyDown(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    STDMETHODIMP KeyUp(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    STDMETHODIMP GetPreservedKey(ITfContext*, const TF_PRESERVEDKEY*, GUID*) override { return E_NOTIMPL; }
+    STDMETHODIMP IsPreservedKey(REFGUID, const TF_PRESERVEDKEY*, BOOL* pf) override { if (pf) *pf = FALSE; return S_OK; }
+    STDMETHODIMP PreserveKey(TfClientId, REFGUID, const TF_PRESERVEDKEY*, const WCHAR*, ULONG) override { return S_OK; }
+    STDMETHODIMP UnpreserveKey(REFGUID, const TF_PRESERVEDKEY*) override { return S_OK; }
+    STDMETHODIMP SetPreservedKeyDescription(REFGUID, const WCHAR*, ULONG) override { return S_OK; }
+    STDMETHODIMP GetPreservedKeyDescription(REFGUID, BSTR*) override { return E_NOTIMPL; }
+    STDMETHODIMP SimulatePreservedKey(ITfContext*, REFGUID, BOOL*) override { return E_NOTIMPL; }
+
+private:
+    volatile LONG m_ref = 1;
+    ITfThreadMgr* m_inner = nullptr;
+};
+
 bool SaveWicBitmapToPng(IWICImagingFactory* wic, IWICBitmap* bmp, const std::filesystem::path& outPath) {
     if (!wic || !bmp) return false;
     IWICStream* stream = nullptr;
@@ -3423,78 +3495,6 @@ int main(int argc, char* argv[]) {
     //     bidirectional OPENCLOSE + INPUTMODE_CONVERSION compartment events, and mid-composition focus switching
     //     across two real msctf.dll ITfDocumentMgr contexts.
     {
-        class RealMsctfThreadMgrAdapter final : public ITfThreadMgr, public ITfKeystrokeMgr {
-        public:
-            explicit RealMsctfThreadMgrAdapter(ITfThreadMgr* inner) : m_inner(inner) {
-                if (m_inner) m_inner->AddRef();
-            }
-            ~RealMsctfThreadMgrAdapter() {
-                if (m_inner) m_inner->Release();
-            }
-
-            STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-                if (!ppv) return E_INVALIDARG;
-                if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfThreadMgr)) {
-                    *ppv = static_cast<ITfThreadMgr*>(this);
-                    AddRef();
-                    return S_OK;
-                }
-                if (IsEqualIID(riid, IID_ITfKeystrokeMgr)) {
-                    *ppv = static_cast<ITfKeystrokeMgr*>(this);
-                    AddRef();
-                    return S_OK;
-                }
-                return m_inner ? m_inner->QueryInterface(riid, ppv) : E_NOINTERFACE;
-            }
-            STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
-            STDMETHODIMP_(ULONG) Release() override {
-                LONG c = InterlockedDecrement(&m_ref);
-                if (c == 0) delete this;
-                return static_cast<ULONG>(c);
-            }
-
-            // ITfThreadMgr -> direct pass-through to live msctf.dll
-            STDMETHODIMP Activate(TfClientId* ptid) override { return m_inner->Activate(ptid); }
-            STDMETHODIMP Deactivate() override { return m_inner->Deactivate(); }
-            STDMETHODIMP CreateDocumentMgr(ITfDocumentMgr** ppdim) override { return m_inner->CreateDocumentMgr(ppdim); }
-            STDMETHODIMP EnumDocumentMgrs(IEnumTfDocumentMgrs** ppEnum) override { return m_inner->EnumDocumentMgrs(ppEnum); }
-            STDMETHODIMP GetFocus(ITfDocumentMgr** ppdimFocus) override { return m_inner->GetFocus(ppdimFocus); }
-            STDMETHODIMP SetFocus(ITfDocumentMgr* pdimFocus) override { return m_inner->SetFocus(pdimFocus); }
-            STDMETHODIMP AssociateFocus(HWND hwnd, ITfDocumentMgr* pdimNew, ITfDocumentMgr** ppdimPrev) override {
-                return m_inner->AssociateFocus(hwnd, pdimNew, ppdimPrev);
-            }
-            STDMETHODIMP IsThreadFocus(BOOL* pfThreadFocus) override { return m_inner->IsThreadFocus(pfThreadFocus); }
-            STDMETHODIMP GetFunctionProvider(REFCLSID clsid, ITfFunctionProvider** ppFuncProv) override {
-                return m_inner->GetFunctionProvider(clsid, ppFuncProv);
-            }
-            STDMETHODIMP EnumFunctionProviders(IEnumTfFunctionProviders** ppEnum) override {
-                return m_inner->EnumFunctionProviders(ppEnum);
-            }
-            STDMETHODIMP GetGlobalCompartment(ITfCompartmentMgr** ppCompMgr) override {
-                return m_inner->GetGlobalCompartment(ppCompMgr);
-            }
-
-            // ITfKeystrokeMgr -> in-process stand-in (live msctf.dll requires HKLM-activated TIP TfClientId)
-            STDMETHODIMP AdviseKeyEventSink(TfClientId, ITfKeyEventSink*, BOOL) override { return S_OK; }
-            STDMETHODIMP UnadviseKeyEventSink(TfClientId) override { return S_OK; }
-            STDMETHODIMP GetForeground(CLSID*) override { return E_NOTIMPL; }
-            STDMETHODIMP TestKeyDown(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
-            STDMETHODIMP TestKeyUp(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
-            STDMETHODIMP KeyDown(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
-            STDMETHODIMP KeyUp(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
-            STDMETHODIMP GetPreservedKey(ITfContext*, const TF_PRESERVEDKEY*, GUID*) override { return E_NOTIMPL; }
-            STDMETHODIMP IsPreservedKey(REFGUID, const TF_PRESERVEDKEY*, BOOL* pf) override { if (pf) *pf = FALSE; return S_OK; }
-            STDMETHODIMP PreserveKey(TfClientId, REFGUID, const TF_PRESERVEDKEY*, const WCHAR*, ULONG) override { return S_OK; }
-            STDMETHODIMP UnpreserveKey(REFGUID, const TF_PRESERVEDKEY*) override { return S_OK; }
-            STDMETHODIMP SetPreservedKeyDescription(REFGUID, const WCHAR*, ULONG) override { return S_OK; }
-            STDMETHODIMP GetPreservedKeyDescription(REFGUID, BSTR*) override { return E_NOTIMPL; }
-            STDMETHODIMP SimulatePreservedKey(ITfContext*, REFGUID, BOOL*) override { return E_NOTIMPL; }
-
-        private:
-            volatile LONG m_ref = 1;
-            ITfThreadMgr* m_inner = nullptr;
-        };
-
         ITfThreadMgr* realTm = nullptr;
         HRESULT hrTm = CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
                                         IID_ITfThreadMgr, reinterpret_cast<void**>(&realTm));
@@ -8095,6 +8095,298 @@ int main(int argc, char* argv[]) {
         }
         if (d2d) d2d->Release();
         if (wic) wic->Release();
+    }
+
+    // 23. Issue #15 Bug #1: Excel direct-cell 1st-keystroke TSF composition promotion & trailing-preedit
+    //     adoption against real Windows 11 msctf.dll contexts (Variants A, B, C + multi-key & password negative controls).
+    {
+        std::filesystem::path excelUser = tempUser / "excel_firstkey_v1018";
+        std::filesystem::create_directories(excelUser, ec);
+        {
+            std::ofstream plist(excelUser / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            plist << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                  << "<plist version=\"1.0\"><dict>\n"
+                  << "  <key>PrimaryInputMethod</key><string>SmartMandarin</string>\n"
+                  << "  <key>ShouldShowFloatingBar</key><string>false</string>\n"
+                  << "</dict></plist>\n";
+        }
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", excelUser.wstring().c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        BYTE savedKeys23[256] = {};
+        GetKeyboardState(savedKeys23);
+        BYTE cleanKeys23[256] = {};
+        SetKeyboardState(cleanKeys23);
+
+        ITfThreadMgr* excelTm = nullptr;
+        HRESULT hrExcelTm = CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_ITfThreadMgr, reinterpret_cast<void**>(&excelTm));
+        Expect(SUCCEEDED(hrExcelTm) && excelTm != nullptr,
+               "Section 23: Real Windows 11 CLSID_TF_ThreadMgr instantiated for Excel promotion tests");
+        if (excelTm) {
+            TfClientId excelTid = TF_CLIENTID_NULL;
+            HRESULT hrAct = excelTm->Activate(&excelTid);
+            Expect(SUCCEEDED(hrAct) && excelTid != TF_CLIENTID_NULL,
+                   "Section 23: Real ITfThreadMgr::Activate succeeded");
+            if (SUCCEEDED(hrAct)) {
+                auto* adaptedTm = new RealMsctfThreadMgrAdapter(excelTm);
+                auto* svc23 = new KeyKeyTextService();
+                HRESULT hrTip = svc23->ActivateEx(adaptedTm, excelTid, 0);
+                Expect(SUCCEEDED(hrTip), "Section 23: KeyKeyTextService::ActivateEx succeeded");
+
+                auto createRealDoc = [&](ITfDocumentMgr*& outDoc, ITfContext*& outCtx, const std::wstring& seedText) -> bool {
+                    TfEditCookie dummyEc = TF_INVALID_EDIT_COOKIE;
+                    if (FAILED(excelTm->CreateDocumentMgr(&outDoc)) || !outDoc) return false;
+                    if (FAILED(outDoc->CreateContext(excelTid, 0, nullptr, &outCtx, &dummyEc)) || !outCtx) return false;
+                    if (FAILED(outDoc->Push(outCtx))) return false;
+                    auto* es = new (std::nothrow) KeyKeyEditSession([outCtx, seedText](TfEditCookie ec) -> HRESULT {
+                        ITfRange* startR = nullptr;
+                        HRESULT hr = outCtx->GetStart(ec, &startR);
+                        if (FAILED(hr) || !startR) return FAILED(hr) ? hr : E_FAIL;
+                        if (!seedText.empty()) {
+                            hr = startR->SetText(ec, 0, seedText.c_str(), static_cast<LONG>(seedText.size()));
+                            if (SUCCEEDED(hr)) {
+                                startR->Collapse(ec, TF_ANCHOR_END);
+                            }
+                        }
+                        if (SUCCEEDED(hr)) {
+                            TF_SELECTION sel = {};
+                            sel.range = startR;
+                            sel.style.ase = TF_AE_NONE;
+                            sel.style.fInterimChar = FALSE;
+                            hr = outCtx->SetSelection(ec, 1, &sel);
+                        }
+                        startR->Release();
+                        return hr;
+                    });
+                    if (!es) return false;
+                    HRESULT hrSess = S_OK;
+                    HRESULT hrReq = outCtx->RequestEditSession(excelTid, es, TF_ES_SYNC | TF_ES_READWRITE, &hrSess);
+                    es->Release();
+                    return SUCCEEDED(hrReq) && SUCCEEDED(hrSess);
+                };
+
+                auto readDocText = [&](ITfContext* ctx) -> std::wstring {
+                    std::wstring out;
+                    if (!ctx) return out;
+                    auto* es = new (std::nothrow) KeyKeyEditSession([ctx, &out](TfEditCookie ec) -> HRESULT {
+                        ITfRange* sR = nullptr;
+                        ITfRange* eR = nullptr;
+                        if (FAILED(ctx->GetStart(ec, &sR)) || !sR) return E_FAIL;
+                        if (FAILED(ctx->GetEnd(ec, &eR)) || !eR) { sR->Release(); return E_FAIL; }
+                        sR->ShiftEndToRange(ec, eR, TF_ANCHOR_END);
+                        WCHAR buf[256] = {};
+                        ULONG cch = 0;
+                        HRESULT hr = sR->GetText(ec, 0, buf, ARRAYSIZE(buf) - 1, &cch);
+                        if (SUCCEEDED(hr) && cch > 0) out.assign(buf, cch);
+                        eR->Release();
+                        sR->Release();
+                        return hr;
+                    });
+                    if (es) {
+                        HRESULT hrSess = S_OK;
+                        ctx->RequestEditSession(excelTid, es, TF_ES_SYNC | TF_ES_READ, &hrSess);
+                        es->Release();
+                    }
+                    return out;
+                };
+
+                auto hostTerminateCompositions = [&](ITfContext* ctx) {
+                    bool terminatedViaHost = false;
+                    ITfContextOwnerCompositionServices* compSvc = nullptr;
+                    if (ctx && SUCCEEDED(ctx->QueryInterface(IID_ITfContextOwnerCompositionServices,
+                                                             reinterpret_cast<void**>(&compSvc))) && compSvc) {
+                        terminatedViaHost = SUCCEEDED(compSvc->TerminateComposition(nullptr)) &&
+                                            !svc23->hasActiveCompositionForTest();
+                        compSvc->Release();
+                    }
+                    if (!terminatedViaHost) {
+                        svc23->OnCompositionTerminated(1, nullptr);
+                    }
+                };
+
+                auto sendKey = [&](ITfContext* ctx, UINT vk) {
+                    BOOL eaten = FALSE;
+                    svc23->OnTestKeyDown(ctx, vk, 0, &eaten);
+                    if (eaten) {
+                        svc23->OnKeyDown(ctx, vk, 0, &eaten);
+                    }
+                };
+
+                if (SUCCEEDED(hrTip)) {
+                    // 23a. Variant A: Grid ctx 1st key 'S' (ㄋ) -> In-cell ctx pre-seeded with L"ㄋ" + OnSetFocus
+                    ITfDocumentMgr* gridDocA = nullptr; ITfContext* gridCtxA = nullptr;
+                    ITfDocumentMgr* cellDocA = nullptr; ITfContext* cellCtxA = nullptr;
+                    if (createRealDoc(gridDocA, gridCtxA, L"") &&
+                        createRealDoc(cellDocA, cellCtxA, L"\u310B")) {
+                        svc23->OnSetFocus(gridDocA, nullptr);
+                        sendKey(gridCtxA, 'S');
+                        Expect(svc23->hasActiveCompositionForTest() && readDocText(gridCtxA) == L"\u310B",
+                               "Section 23a: Grid context starts 1st-keystroke composition ㄋ");
+                        svc23->OnSetFocus(cellDocA, gridDocA);
+                        Expect(svc23->hasActiveCompositionForTest() &&
+                               svc23->engineSessionForTest()->isComposing() &&
+                               readDocText(cellCtxA) == L"\u310B",
+                               "Section 23a: Promotion adopts existing ㄋ in in-cell editor without duplicating ㄋㄋ");
+                        sendKey(cellCtxA, 'U');
+                        sendKey(cellCtxA, '3');
+                        sendKey(cellCtxA, VK_RETURN);
+                        Expect(readDocText(cellCtxA) == L"\u4F60",
+                               "Section 23a: Completing su3+Enter in promoted in-cell editor produces exact 你 (no stranded ㄋ)");
+                    }
+                    if (gridDocA) gridDocA->Pop(TF_POPF_ALL);
+                    if (cellDocA) cellDocA->Pop(TF_POPF_ALL);
+                    if (gridCtxA) gridCtxA->Release(); if (gridDocA) gridDocA->Release();
+                    if (cellCtxA) cellCtxA->Release(); if (cellDocA) cellDocA->Release();
+
+                    // 23b. Variant B: Grid ctx 'S' -> host TerminateComposition -> OnSetFocus on empty in-cell ctx
+                    ITfDocumentMgr* gridDocB = nullptr; ITfContext* gridCtxB = nullptr;
+                    ITfDocumentMgr* cellDocB = nullptr; ITfContext* cellCtxB = nullptr;
+                    if (createRealDoc(gridDocB, gridCtxB, L"") &&
+                        createRealDoc(cellDocB, cellCtxB, L"")) {
+                        svc23->OnSetFocus(gridDocB, nullptr);
+                        sendKey(gridCtxB, 'S');
+                        hostTerminateCompositions(gridCtxB);
+                        Expect(!svc23->hasActiveCompositionForTest() &&
+                               svc23->engineSessionForTest()->isComposing(),
+                               "Section 23b: Host OnCompositionTerminated after 1st keystroke preserves engine preedit");
+                        svc23->OnSetFocus(cellDocB, gridDocB);
+                        Expect(svc23->hasActiveCompositionForTest() && readDocText(cellCtxB) == L"\u310B",
+                               "Section 23b: OnSetFocus onto empty in-cell editor replays ㄋ into live composition");
+                        sendKey(cellCtxB, 'U');
+                        sendKey(cellCtxB, '3');
+                        sendKey(cellCtxB, VK_RETURN);
+                        Expect(readDocText(cellCtxB) == L"\u4F60",
+                               "Section 23b: Completing su3+Enter after terminated grid promotion produces exact 你");
+                    }
+                    if (gridDocB) gridDocB->Pop(TF_POPF_ALL);
+                    if (cellDocB) cellDocB->Pop(TF_POPF_ALL);
+                    if (gridCtxB) gridCtxB->Release(); if (gridDocB) gridDocB->Release();
+                    if (cellCtxB) cellCtxB->Release(); if (cellDocB) cellDocB->Release();
+
+                    // 23c. Variant C: Same-context host TerminateComposition leaving ㄋ -> 2nd keystroke adopts ㄋ (and Esc erases it),
+                    //      plus commit-after-cleared-termination guard (adoptText cleared after fallback InsertTextAtSelection).
+                    ITfDocumentMgr* sameDocC = nullptr; ITfContext* sameCtxC = nullptr;
+                    if (createRealDoc(sameDocC, sameCtxC, L"")) {
+                        svc23->OnSetFocus(sameDocC, nullptr);
+                        sendKey(sameCtxC, 'S');
+                        hostTerminateCompositions(sameCtxC);
+                        Expect(!svc23->hasActiveCompositionForTest() &&
+                               svc23->engineSessionForTest()->isComposing() &&
+                               readDocText(sameCtxC) == L"\u310B",
+                               "Section 23c: Same-context TerminateComposition leaves plain ㄋ and preserves session");
+                        sendKey(sameCtxC, 'U');
+                        sendKey(sameCtxC, '3');
+                        sendKey(sameCtxC, VK_RETURN);
+                        Expect(readDocText(sameCtxC) == L"\u4F60",
+                               "Section 23c: 2nd keystroke adopts trailing ㄋ in place and commits exact 你");
+                    }
+                    if (sameDocC) sameDocC->Pop(TF_POPF_ALL);
+                    if (sameCtxC) sameCtxC->Release(); if (sameDocC) sameDocC->Release();
+
+                    ITfDocumentMgr* sameDocEsc = nullptr; ITfContext* sameCtxEsc = nullptr;
+                    if (createRealDoc(sameDocEsc, sameCtxEsc, L"")) {
+                        svc23->OnSetFocus(sameDocEsc, nullptr);
+                        sendKey(sameCtxEsc, 'S');
+                        hostTerminateCompositions(sameCtxEsc);
+                        sendKey(sameCtxEsc, VK_ESCAPE);
+                        Expect(readDocText(sameCtxEsc).empty() &&
+                               !svc23->engineSessionForTest()->isComposing(),
+                               "Section 23c: Esc after same-context TerminateComposition erases stranded ㄋ cleanly");
+                    }
+                    if (sameDocEsc) sameDocEsc->Pop(TF_POPF_ALL);
+                    if (sameCtxEsc) sameCtxEsc->Release(); if (sameDocEsc) sameDocEsc->Release();
+
+                    ITfDocumentMgr* sameDocCommit = nullptr; ITfContext* sameCtxCommit = nullptr;
+                    if (createRealDoc(sameDocCommit, sameCtxCommit, L"")) {
+                        svc23->selectInputMethodFromLangBar("Generic-cj-cin");
+                        svc23->OnSetFocus(sameDocCommit, nullptr);
+                        sendKey(sameCtxCommit, 'B');
+                        Expect(readDocText(sameCtxCommit) == L"\u6708",
+                               "Section 23c-commit: Generic-cj-cin 'b' inserts 1st-keystroke radical 月");
+                        hostTerminateCompositions(sameCtxCommit);
+                        // Simulate a host that cleared the terminated text range before keystroke 2 commits 月
+                        auto* clearEs = new (std::nothrow) KeyKeyEditSession([sameCtxCommit](TfEditCookie ec) -> HRESULT {
+                            ITfRange* sR = nullptr; ITfRange* eR = nullptr;
+                            if (FAILED(sameCtxCommit->GetStart(ec, &sR)) || !sR) return E_FAIL;
+                            if (FAILED(sameCtxCommit->GetEnd(ec, &eR)) || !eR) { sR->Release(); return E_FAIL; }
+                            sR->ShiftEndToRange(ec, eR, TF_ANCHOR_END);
+                            HRESULT hr = sR->SetText(ec, 0, L"", 0);
+                            if (SUCCEEDED(hr)) {
+                                sR->Collapse(ec, TF_ANCHOR_START);
+                                TF_SELECTION sel = {};
+                                sel.range = sR;
+                                sel.style.ase = TF_AE_NONE;
+                                sel.style.fInterimChar = FALSE;
+                                sameCtxCommit->SetSelection(ec, 1, &sel);
+                            }
+                            eR->Release(); sR->Release();
+                            return hr;
+                        });
+                        if (clearEs) {
+                            HRESULT hrSess = S_OK;
+                            sameCtxCommit->RequestEditSession(excelTid, clearEs, TF_ES_SYNC | TF_ES_READWRITE, &hrSess);
+                            clearEs->Release();
+                        }
+                        Expect(readDocText(sameCtxCommit).empty(),
+                               "Section 23c-commit: Simulated host cleared terminated composition text to empty");
+                        sendKey(sameCtxCommit, VK_SPACE);
+                        Expect(readDocText(sameCtxCommit) == L"\u6708" &&
+                               !svc23->engineSessionForTest()->isComposing(),
+                               "Section 23c-commit: Committing 月 after cleared termination preserves committed 月 (not erased by Step 2)");
+                        svc23->selectInputMethodFromLangBar("SmartMandarin");
+                    }
+                    if (sameDocCommit) sameDocCommit->Pop(TF_POPF_ALL);
+                    if (sameCtxCommit) sameCtxCommit->Release(); if (sameDocCommit) sameDocCommit->Release();
+
+                    // 23d. Negative controls: >=2 keystrokes disarms promotion; password target never receives promoted preedit
+                    ITfDocumentMgr* negDoc1 = nullptr; ITfContext* negCtx1 = nullptr;
+                    ITfDocumentMgr* negDoc2 = nullptr; ITfContext* negCtx2 = nullptr;
+                    if (createRealDoc(negDoc1, negCtx1, L"") &&
+                        createRealDoc(negDoc2, negCtx2, L"")) {
+                        svc23->OnSetFocus(negDoc1, nullptr);
+                        sendKey(negCtx1, 'S');
+                        sendKey(negCtx1, 'U');
+                        svc23->OnSetFocus(negDoc2, negDoc1);
+                        Expect(!svc23->hasActiveCompositionForTest() &&
+                               !svc23->engineSessionForTest()->isComposing(),
+                               "Section 23d: Multi-keystroke composition (2 keys) still clears cleanly on OnSetFocus");
+                    }
+                    if (negDoc1) negDoc1->Pop(TF_POPF_ALL);
+                    if (negDoc2) negDoc2->Pop(TF_POPF_ALL);
+                    if (negCtx1) negCtx1->Release(); if (negDoc1) negDoc1->Release();
+                    if (negCtx2) negCtx2->Release(); if (negDoc2) negDoc2->Release();
+
+                    ITfDocumentMgr* gridDocP = nullptr; ITfContext* gridCtxP = nullptr;
+                    if (createRealDoc(gridDocP, gridCtxP, L"")) {
+                        MockEditableTfContext pwdCtx;
+                        pwdCtx.exposeInputScope = true;
+                        pwdCtx.inputScopeProp.scope = IS_PASSWORD;
+                        MockSingleContextDocMgr pwdDoc(&pwdCtx);
+                        svc23->OnSetFocus(gridDocP, nullptr);
+                        sendKey(gridCtxP, 'S');
+                        svc23->OnSetFocus(&pwdDoc, gridDocP);
+                        Expect(!svc23->hasActiveCompositionForTest() &&
+                               !svc23->engineSessionForTest()->isComposing() &&
+                               pwdCtx.backend.currentComposingText.empty(),
+                               "Section 23d: Focus transition into IS_PASSWORD context never promotes 1st-keystroke preedit");
+                    }
+                    if (gridDocP) gridDocP->Pop(TF_POPF_ALL);
+                    if (gridCtxP) gridCtxP->Release(); if (gridDocP) gridDocP->Release();
+
+                    svc23->OnSetFocus(nullptr, nullptr);
+                    svc23->Deactivate();
+                }
+                svc23->Release();
+                adaptedTm->Release();
+                excelTm->Deactivate();
+            }
+            excelTm->Release();
+        }
+        SetKeyboardState(savedKeys23);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }
 
     KeyKeyEngineRuntime::EvictSharedInstance();

@@ -2,6 +2,13 @@
 
 `KeyKeyMac` (https://github.com/keithligh/KeyKeyMac) syncs the shared `EngineRust/`, `DataTables/`, and `Tools/BuildDatabase.py` layers one-way from `KeyKeyWin` Git tags. It reads this bounded 5-version ledger (newest first) to align C FFI signatures, `.plist` preference keys, SQLite user-database schemas, and native macOS `InputMethodKit` / `KeyKeyPreferences` UI parity.
 
+## v1.0.18 (2026-12-20)
+- **Mac Sync Needed:** `YES`
+- **Why & Behavior:** Restores authentic Yahoo! KeyKey `1.1.2528` `OVIMGeneric` behavior so Generic `.cin` tables pass idle `Ctrl + Shift + /` (`Ctrl + ?`), `Ctrl + ,`, `Ctrl + .`, `Ctrl + [`, `Ctrl + ]`, `Ctrl + ;`, and `Ctrl + '` through to host editors (while buffered/open-panel `Ctrl` chords beep and keep state), and adds 11 missing everyday Hong Kong Cantonese colloquial phrases (`係咁` `hai6 gam3`/`hai6 gam2` plus `係囉`, `係喎`, `係㗎`, `唔駛`, `冇辦法`, `睇吓`, `執嘢`, `靚湯`, `咁大`, `咁好`) to `SmartCantonese`. (The accompanying Excel direct-cell 1st-keystroke promotion fix lives strictly in Windows TSF.)
+- **Shared Core (`EngineRust` / `DataTables` / `BuildDatabase.py`):** `EngineRust/src/{engine.rs, klm.rs}`, `EngineRust/src/bin/cooker.rs`, `Tools/BuildDatabase.py` · `Recook KeyKeyLexicon.klm: YES`.
+- **FFI & Plist/SQLite Contract Delta:** `NONE`.
+- **Mac Native Action & Test (`MacOS/`):** No macOS UI or key-translator changes required (Excel TSF composition promotion is Windows-only). Add `KeyKeyMacTests.swift` cases verifying: (1) in `Generic-cj-cin` and `Generic-NewYale-cin`, idle `Ctrl + ,` and `Ctrl + Shift + /` (`Ctrl + ?`) return `handled == false` (pass through) while buffered `Ctrl + ,` returns `handled == true` with `beep == true` and preserves the composing buffer; (2) in `SmartCantonese` (`NewYale` and `Jyutping`, `EnablePhonologicalAbbreviations = false`), `"haig"` and `"haigam"` surface `"係咁"` on Page 1.
+
 ## v1.0.17 (2026-12-20)
 - **Mac Sync Needed:** `YES`
 - **Why & Behavior:** Makes Associated Phrases (`Shift + 1..9`), Reverse Lookup, and `` `c `` OneKey radical lookup Hong Kong Cantonese-first across all input methods, retires noisy 1-byte `@CA:`/`粵簡:` abbreviations, and introduces opt-in experimental 25-symbol phonological initial abbreviations (`@CI:`, disabled by default) across all 5 Cantonese schemes (`NewYale` default, `Jyutping` last) and 7 digraph onsets (`gw`, `kw`, `ng`, `ch`, `sh`, `ts`, `dz`) with single-syllable disqualification (`moh`, `fuk`, `haang`, `cong` protected; `f'u'k` unlocks `返屋企`), 6-tier Viterbi ranking, live user `@C:` indexing, and `Tab` forced-break support.

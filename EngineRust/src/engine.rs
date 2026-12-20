@@ -2839,15 +2839,6 @@ impl EngineSession {
         if matches!(key_code, KEY_BACKSPACE | KEY_ESC | KEY_SPACE | KEY_RETURN) {
             return false;
         }
-        if ctrl && !alt && (33..=126).contains(&key_code) {
-            let ch = key_code as u8 as char;
-            if let Some(punct_q) =
-                self.resolve_smart_punctuation_key(rt, KeyboardLayout::Standard, ch, true, false)
-            {
-                return !rt.lexicon.find_unigrams(&punct_q).is_empty();
-            }
-            return false;
-        }
         if ctrl || alt || !(33..=126).contains(&key_code) {
             return false;
         }
@@ -4199,31 +4190,8 @@ impl EngineSession {
             }
             c if ctrl && !alt && (33..=126).contains(&c) => {
                 if matches!(self.candidates, CandidateState::Generic { .. }) {
-                    let ch = c as u8 as char;
-                    if let Some(punct_q) = self.resolve_smart_punctuation_key(
-                        rt,
-                        KeyboardLayout::Standard,
-                        ch,
-                        true,
-                        false,
-                    ) {
-                        if let Some(first_punct) = rt
-                            .lexicon
-                            .find_unigrams(&punct_q)
-                            .first()
-                            .map(|h| h.value.to_string())
-                        {
-                            let start_len = self.committed.len();
-                            let global = self.cand_page * self.per_page() + self.cand_highlight;
-                            let _ = self.apply_candidate_index(rt, global);
-                            self.close_candidates();
-                            self.finalize_commit(rt, &first_punct);
-                            if self.committed.len() > start_len {
-                                self.last_committed = self.committed[start_len..].to_string();
-                            }
-                            return Some(true);
-                        }
-                    }
+                    self.beep = true;
+                    self.state_changed = true;
                 }
                 Some(true)
             }
@@ -6261,50 +6229,18 @@ impl EngineSession {
             _ => {}
         }
 
-        // Ctrl + punctuation shortcuts (`Ctrl + , . ; ' [ ]`) work across all Generic .cin IMs
-        // whether idle or immediately after buffered radicals (classic KeyKey muscle memory).
-        if ctrl && !alt && (33..=126).contains(&key_code) {
-            let ch = key_code as u8 as char;
-            if let Some(punct_q) =
-                self.resolve_smart_punctuation_key(rt, KeyboardLayout::Standard, ch, true, false)
-            {
-                if let Some(first_punct) = rt
-                    .lexicon
-                    .find_unigrams(&punct_q)
-                    .first()
-                    .map(|h| h.value.to_string())
-                {
-                    let start_len = self.committed.len();
-                    let had_keys = !self.generic_keys.is_empty();
-                    if had_keys {
-                        let pat: String = self.generic_keys.iter().collect();
-                        let (cands, _) =
-                            rt.lookup_generic_candidates(module_id, &cin, &cfg, &pat, 4, true);
-                        if let Some(first_cand) = cands.first() {
-                            self.generic_keys.clear();
-                            self.close_candidates();
-                            self.finalize_commit(rt, first_cand);
-                            self.close_candidates();
-                        } else {
-                            self.beep = true;
-                            if cfg.clear_reading_on_error && !cfg.compose_while_typing {
-                                self.generic_keys.clear();
-                            }
-                            self.state_changed = true;
-                            return true;
-                        }
-                    }
-                    self.finalize_commit(rt, &first_punct);
-                    if had_keys && self.committed.len() > start_len {
-                        self.last_committed = self.committed[start_len..].to_string();
-                    }
-                    return true;
-                }
+        // Upstream `OVIMGeneric.cpp:372, 487`: Generic `.cin` tables never bind `_ctrl_*` or `_ctrl_opt_*`
+        // punctuation; pass `Ctrl`/`Alt` shortcuts straight through to editors when idle, and beep while
+        // preserving buffered radicals when composing.
+        if ctrl || alt {
+            if self.generic_keys.is_empty() {
+                return false;
             }
-            return !self.generic_keys.is_empty();
+            self.beep = true;
+            self.state_changed = true;
+            return true;
         }
-
-        if ctrl || alt || !(33..=126).contains(&key_code) {
+        if !(33..=126).contains(&key_code) {
             return !self.generic_keys.is_empty();
         }
         let mut ch = key_code as u8 as char;
@@ -8382,16 +8318,30 @@ aA 大小混合
         assert_eq!(rt.locale(), "zh_HK");
         assert_eq!(rt.symbol_categories()[0].name, "常用標點");
 
-        // Open Generic candidate panel + Ctrl+, routes through candidate panel preserving highlight
+        // Issue #11 / upstream OVIMGeneric.cpp:372, 487: Generic .cin tables pass idle Ctrl+punctuation
+        // straight through to editors (`Ctrl+,`, `Ctrl+.`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+/`).
+        for (kc, mods) in [
+            (b',' as u32, MOD_CTRL),
+            (b'.' as u32, MOD_CTRL),
+            (b'[' as u32, MOD_CTRL),
+            (b']' as u32, MOD_CTRL),
+            (b'?' as u32, MOD_CTRL | MOD_SHIFT),
+        ] {
+            assert!(!sess.test_ov_key(&mut rt, kc, mods));
+            let idle_ctrl = sess.handle_ov_key(&mut rt, kc, mods, "");
+            assert!(!idle_ctrl.handled && idle_ctrl.committed_text.is_empty());
+        }
+
+        // Open Generic candidate panel + Ctrl+, beeps and preserves the open panel (no spurious `_ctrl_*` commit)
         sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
         let panel2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
         assert!(panel2.candidate_visible);
         sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
-        let ctrl_panel_commit = sess.handle_ov_key(&mut rt, b',' as u32, MOD_CTRL, "");
-        assert_eq!(ctrl_panel_commit.committed_text, "曰，");
-        assert!(!ctrl_panel_commit.candidate_visible);
+        let ctrl_panel = sess.handle_ov_key(&mut rt, b',' as u32, MOD_CTRL, "");
+        assert!(ctrl_panel.handled && ctrl_panel.beep && ctrl_panel.committed_text.is_empty() && ctrl_panel.candidate_visible);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
-        // Unmatched buffered radical + Ctrl+, preserves radicals when ClearReadingBufferAtCompositionError=false
+        // Buffered radicals + Ctrl+, beeps and preserves radicals (OVIMGeneric.cpp:487)
         fs::write(
             user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>ClearReadingBufferAtCompositionError</key><string>false</string></dict></plist>\n",
@@ -8400,9 +8350,9 @@ aA 大小混合
         rt.check_and_reload_config_if_needed(true, false);
         sess.handle_ov_key(&mut rt, b'b' as u32, 0, "");
         sess.handle_ov_key(&mut rt, b'b' as u32, 0, "");
-        let unmatched_ctrl = sess.handle_ov_key(&mut rt, b',' as u32, MOD_CTRL, "");
-        assert!(unmatched_ctrl.beep && unmatched_ctrl.committed_text.is_empty());
-        assert!(!unmatched_ctrl.composing_text.is_empty());
+        let buffered_ctrl = sess.handle_ov_key(&mut rt, b',' as u32, MOD_CTRL, "");
+        assert!(buffered_ctrl.handled && buffered_ctrl.beep && buffered_ctrl.committed_text.is_empty());
+        assert!(!buffered_ctrl.composing_text.is_empty());
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         // 8. Generic residue_composing_text returns empty (so CapsLock mid-radical discards cleanly)
