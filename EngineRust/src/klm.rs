@@ -1753,17 +1753,21 @@ mod tests {
         let path_id = klm_file_cache_identity(&klm_file).expect("klm_file_cache_identity");
         assert_eq!(single_handle_id, path_id);
 
-        // Concurrent write open MUST fail with ERROR_SHARING_VIOLATION (Win32 32) because
+        // Concurrent write open MUST fail with ERROR_SHARING_VIOLATION (Win32 32) on Windows because
         // ReadOnlyMmap omits FILE_SHARE_WRITE (prevents in-place SIGBUS/UB mutation).
-        let write_err = fs::OpenOptions::new()
-            .write(true)
-            .open(&klm_file)
-            .expect_err("concurrent write open must be denied while mmap is active");
-        assert_eq!(
-            write_err.raw_os_error(),
-            Some(32),
-            "expected Win32 ERROR_SHARING_VIOLATION (32), got: {write_err}"
-        );
+        // On POSIX/macOS, mmap(PROT_READ, MAP_SHARED) has no mandatory OS share-mode write lock.
+        #[cfg(windows)]
+        {
+            let write_err = fs::OpenOptions::new()
+                .write(true)
+                .open(&klm_file)
+                .expect_err("concurrent write open must be denied while mmap is active");
+            assert_eq!(
+                write_err.raw_os_error(),
+                Some(32),
+                "expected Win32 ERROR_SHARING_VIOLATION (32), got: {write_err}"
+            );
+        }
 
         // Atomic rename-aside MUST succeed while mmap is active (FILE_SHARE_DELETE preserved
         // for zero-downtime hot-swap upgrade/uninstall).

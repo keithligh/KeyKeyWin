@@ -14,4 +14,5 @@ pub mod plist;
 pub mod tc2sc;
 pub mod user_db;
 pub mod viterbi;
+#[cfg(windows)]
 pub mod win_ffi;
