@@ -1348,6 +1348,20 @@ impl EngineRuntime {
             .or_else(|| self.lexicon.system_cin(module_id))
     }
 
+    fn active_generic_claims_structural_radical(&self, active_im: &str, ch: char) -> bool {
+        if matches!(
+            active_im,
+            "SmartCantonese" | "SmartMandarin" | "TraditionalMandarin"
+        ) {
+            return false;
+        }
+        let Some(cin) = self.lookup_cin_table(active_im) else {
+            return false;
+        };
+        let cfg = self.generic_im_config(active_im);
+        cin.is_structural_radical_key(ch, cfg.match_one_char, cfg.match_zero_or_more_char)
+    }
+
     fn scan_user_cins(&mut self, force: bool) -> bool {
         let mut current_stamps: BTreeMap<PathBuf, (u64, u64)> = BTreeMap::new();
         let data_gen_dir = self.data_dir.join("DataTables").join("Generic");
@@ -2522,7 +2536,10 @@ impl EngineSession {
                 && shift
                 && (key_code == b'~' as u32 || key_code == b'`' as u32);
             if trig_backtick || trig_tilde {
-                return true;
+                let trig_ch = if trig_tilde { '~' } else { '`' };
+                if !rt.active_generic_claims_structural_radical(&self.active_im, trig_ch) {
+                    return true;
+                }
             }
         }
 
@@ -2873,7 +2890,9 @@ impl EngineSession {
         if shift && ch.is_ascii_alphabetic() && !cin.case_sensitive {
             return true;
         }
-        if !cfg.use_override_table.is_empty() {
+        let is_structural_radical =
+            cin.is_structural_radical_key(ch, cfg.match_one_char, cfg.match_zero_or_more_char);
+        if !is_structural_radical && !cfg.use_override_table.is_empty() {
             if let Some(ov) = rt.lookup_cin_table(&cfg.use_override_table) {
                 if !ov.lookup_exact(&ch.to_string()).is_empty() {
                     return true;
@@ -2976,12 +2995,15 @@ impl EngineSession {
                 && shift
                 && (key_code == b'~' as u32 || key_code == b'`' as u32);
             if trig_backtick || trig_tilde {
-                self.one_key_mode = true;
-                self.one_key_input.clear();
-                self.one_key_locked = false;
-                self.refresh_one_key_candidates(rt);
-                self.state_changed = true;
-                return self.snapshot(rt, true);
+                let trig_ch = if trig_tilde { '~' } else { '`' };
+                if !rt.active_generic_claims_structural_radical(&self.active_im, trig_ch) {
+                    self.one_key_mode = true;
+                    self.one_key_input.clear();
+                    self.one_key_locked = false;
+                    self.refresh_one_key_candidates(rt);
+                    self.state_changed = true;
+                    return self.snapshot(rt, true);
+                }
             }
         }
 
@@ -6408,8 +6430,16 @@ impl EngineSession {
         }
 
         // Cangjie/Generic `UseOverrideTable` (e.g. `Punctuations-cj-mixedwidth-cin` / `Punctuations-cj-halfwidth-cin`)
-        // runs BEFORE radical lookup when the reading buffer is empty.
-        if !numlock && self.generic_keys.is_empty() && !cfg.use_override_table.is_empty() {
+        // runs BEFORE radical lookup when the reading buffer is empty, EXCEPT for structural
+        // punctuation radical keys declared/used in multi-key `.cin` tables (e.g., QCode `[]-=`;',./\`,
+        // Array30, Dayi) which always compose as radicals (matching `OVIMGeneric.cpp:428`).
+        let is_structural_radical =
+            cin.is_structural_radical_key(ch, cfg.match_one_char, cfg.match_zero_or_more_char);
+        if !numlock
+            && !is_structural_radical
+            && self.generic_keys.is_empty()
+            && !cfg.use_override_table.is_empty()
+        {
             if let Some(ov) = rt.lookup_cin_table(&cfg.use_override_table) {
                 let ov_items = ov.lookup_exact(&ch.to_string());
                 if ov_items.len() == 1 {
@@ -6495,6 +6525,7 @@ impl EngineSession {
         // the buffered radical plus the override punctuation (`a,` -> `日,`).
         let is_override_punct_when_composing = !self.generic_keys.is_empty()
             && !is_wc_key
+            && !is_structural_radical
             && !ch.is_ascii_alphanumeric()
             && !cfg.use_override_table.is_empty()
             && rt
@@ -10651,6 +10682,7 @@ go 哥
             keynames: BTreeMap::from([("s".into(), "ㄋ".into()), ("u".into(), "ㄧ".into()), ("3".into(), "ˇ".into())]),
             entries: BTreeMap::from([("su3".into(), vec!["你".into(), "擬".into()])]),
             reverse: std::collections::HashMap::new(),
+            structural_punct_mask: 0,
         };
         let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
             version: "1.0.11-test".to_string(),
@@ -12302,6 +12334,243 @@ abc 乙
         assert_eq!(calc_neg.composing_text, "`-5+8");
         assert!(calc_neg.candidates.iter().any(|c| c == "3"));
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1020_generic_cin_structural_punctuation_radicals_and_non_regression() {
+        let root = std::env::temp_dir().join(format!(
+            "keykey_v1020_punct_radicals_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        let gen_dir = user_dir.join("DataTables").join("Generic");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&gen_dir).unwrap();
+
+        let halfwidth_punct = CinTable::parse_str(
+            "Punctuations-cj-halfwidth-cin",
+            "%gen_inp\n%ename HalfWidth\n%chardef begin\n, ,\n. .\n/ /\n; ;\n' '\n[ [\n] ]\n\\ \\\n` `\n- -\n= =\n! !\n: :\n~ ~\n%chardef end\n",
+        )
+        .unwrap();
+        let mixedwidth_punct = CinTable::parse_str(
+            "Punctuations-cj-mixedwidth-cin",
+            "%gen_inp\n%ename MixedWidth\n%chardef begin\n, ，\n. 。\n/ /\n; ;\n' '\n[ [\n] ]\n\\ \\\n` `\n- -\n= =\n! !\n: :\n~ ~\n%chardef end\n",
+        )
+        .unwrap();
+        let cj3_cin = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie 3\n%cname 倉頡三代\n%selkey 123456789\n%endkey ,./;'[]\\`-=\n%keyname begin\na 日\n, ，\n. 。\n[ 「\n] 」\n%keyname end\n%chardef begin\na 日\naa 昌\n, ，\n. 。\n[ 「\n] 」\n%chardef end\n",
+        )
+        .unwrap();
+        let cj5_cin = CinTable::parse_str(
+            "Generic-cj5-hk-cin",
+            "%gen_inp\n%ename Cangjie5HK\n%cname 倉頡五代（香港）\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\naa 昌\n%chardef end\n",
+        )
+        .unwrap();
+        assert_eq!(cj3_cin.structural_punct_mask, 0);
+        assert_eq!(cj5_cin.structural_punct_mask, 0);
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.20-test".to_string(),
+            unigrams: BTreeMap::from([
+                ("@C:nei".to_string(), vec![("你".to_string(), -2.0, 0.0)]),
+                ("@CR:你".to_string(), vec![("nei5".to_string(), 0.0, 0.0)]),
+            ]),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![halfwidth_punct, mixedwidth_punct, cj3_cin, cj5_cin],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+
+        // Write BOTH a full-`%keyname` table AND a partial-`%keyname` (a..z + 0..9 only) table.
+        let full_cin = concat!(
+            "%ename SynthPunctFull\n",
+            "%cname 符號字根完整\n",
+            "%selkey !@#$%^&*()\n",
+            "%keyname begin\n",
+            "a 人\ne 馬\nl 也\nn 月\no 口\nt 木\n0 十\n1 一\n5 五\n9 九\n",
+            "[ 的\n] 路\n- 兩\n= 難\n` 文\n\\ 身\n; 力\n' 年\n, ，\n. 。\n/ 我\n",
+            "%keyname end\n",
+            "%chardef begin\n",
+            "[ 寸\n[ 的\n[n Π\n]e Σ\na- 侕\na- 倆\n=l 乜\n`5 主\n9` 丸\no;t 㗎\n,' ‘\n.1. ÷\n/.. 妳\n0\\ 丈\n",
+            "%chardef end\n",
+        );
+        let partial_cin = concat!(
+            "%ename SynthPunctPartial\n",
+            "%cname 符號字根部分\n",
+            "%selkey !@#$%^&*()\n",
+            "%keyname begin\n",
+            "a 人\no 口\n0 十\n9 九\n",
+            "%keyname end\n",
+            "%chardef begin\n",
+            "[ 寸\n[ 的\n[n Π\n]e Σ\na- 侕\na- 倆\n=l 乜\n`5 主\n9` 丸\no;t 㗎\n,' ‘\n.1. ÷\n/.. 妳\n0\\ 丈\n",
+            "%chardef end\n",
+        );
+        fs::write(gen_dir.join("synthfull.cin"), full_cin).unwrap();
+        fs::write(gen_dir.join("synthpartial.cin"), partial_cin).unwrap();
+
+        // Enable OneKeyTriggerKey = "`" globally to verify Bug #2 fix!
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>PrimaryInputMethod</key><string>Generic-synthfull-cin</string>\n<key>OneKeyTriggerKey</key><string>`</string>\n</dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt =
+            EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        let type_and_verify_bijection =
+            |sess: &mut EngineSession, rt: &mut EngineRuntime, ch: char, mods: u32| -> StepSnapshot {
+                let tested = sess.test_ov_key(rt, ch as u32, mods);
+                let snap = sess.handle_ov_key(rt, ch as u32, mods, "");
+                assert_eq!(
+                    tested, snap.handled,
+                    "bijection failed for '{ch}' (mods={mods:#x})"
+                );
+                snap
+            };
+
+        for module_id in ["Generic-synthfull-cin", "Generic-synthpartial-cin"] {
+            assert!(rt.set_primary_input_method(module_id));
+            for ov_table in [
+                "",
+                "Punctuations-cj-halfwidth-cin",
+                "Punctuations-cj-mixedwidth-cin",
+            ] {
+                fs::write(
+                    user_dir.join(format!("com.keykeywin.KeyKey.{module_id}.plist")),
+                    format!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>UseOverrideTable</key><string>{ov_table}</string>\n<key>ComposeWhileTyping</key><false/>\n<key>UseDynamicFrequency</key><false/>\n</dict></plist>\n"
+                    ),
+                )
+                .unwrap();
+                rt.check_and_reload_config_if_needed(true, false);
+                sess.clear();
+
+                // Verify all 11 punctuation radicals `[ ] - = ` \ ; ' , . /` both idle (1st key) & buffered (2nd/3rd key).
+                for &(seq, expected) in &[
+                    ("[n", "Π"),
+                    ("]e", "Σ"),
+                    ("=l", "乜"),
+                    ("`5", "主"),
+                    ("9`", "丸"),
+                    ("o;t", "㗎"),
+                    (",'", "‘"),
+                    (".1.", "÷"),
+                    ("/..", "妳"),
+                    ("0\\", "丈"),
+                ] {
+                    for c in seq.chars() {
+                        let s = type_and_verify_bijection(&mut sess, &mut rt, c, 0);
+                        assert!(
+                            s.handled && s.committed_text.is_empty() && !s.composing_text.is_empty(),
+                            "module={module_id} ov={ov_table} seq={seq} char='{c}' failed to buffer (snap={s:?})"
+                        );
+                    }
+                    let commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+                    assert_eq!(
+                        commit.committed_text, expected,
+                        "module={module_id} ov={ov_table} seq={seq} expected {expected}"
+                    );
+                }
+
+                // Multi-candidate `a-` + Space -> `%selkey !@#$%^&*()` `@` selects `倆`.
+                type_and_verify_bijection(&mut sess, &mut rt, 'a', 0);
+                type_and_verify_bijection(&mut sess, &mut rt, '-', 0);
+                let opened = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+                assert!(opened.candidate_visible);
+                assert_eq!(opened.candidates, vec!["侕", "倆"]);
+                assert_eq!(opened.selection_keys, vec!['!', '@']);
+                let pick2 = type_and_verify_bijection(&mut sess, &mut rt, '@', MOD_SHIFT);
+                assert_eq!(pick2.committed_text, "倆");
+
+                // Locked panel open on `a-` + Space, then pressing `[` auto-commits #1 (`侕`)
+                // and immediately buffers `[` for the next character even under half/mixed override!
+                type_and_verify_bijection(&mut sess, &mut rt, 'a', 0);
+                type_and_verify_bijection(&mut sess, &mut rt, '-', 0);
+                sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+                let next_rad = type_and_verify_bijection(&mut sess, &mut rt, '[', 0);
+                assert_eq!(next_rad.committed_text, "侕");
+                assert!(!next_rad.composing_text.is_empty());
+                let finish_next = type_and_verify_bijection(&mut sess, &mut rt, 'n', 0);
+                assert!(finish_next.committed_text.is_empty());
+                let finish_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+                assert_eq!(finish_commit.committed_text, "Π");
+
+                // Non-radical punctuation (`:`) still obeys `UseOverrideTable`.
+                let colon = type_and_verify_bijection(&mut sess, &mut rt, ':', MOD_SHIFT);
+                let expected_colon = if ov_table.is_empty() { "：" } else { ":" };
+                assert_eq!(colon.committed_text, expected_colon);
+            }
+
+            // ComposeWhileTyping = true with half-width override: `[` opens live candidates `[寸, 的]`,
+            // `@` selects `的`; `[` then `n` extends to `Π`.
+            fs::write(
+                user_dir.join(format!("com.keykeywin.KeyKey.{module_id}.plist")),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>UseOverrideTable</key><string>Punctuations-cj-halfwidth-cin</string>\n<key>ComposeWhileTyping</key><true/>\n</dict></plist>\n",
+            )
+            .unwrap();
+            rt.check_and_reload_config_if_needed(true, false);
+            sess.clear();
+            let live1 = type_and_verify_bijection(&mut sess, &mut rt, '[', 0);
+            assert!(live1.candidate_visible && live1.candidates == vec!["寸", "的"]);
+            let live_pick = type_and_verify_bijection(&mut sess, &mut rt, '@', MOD_SHIFT);
+            assert_eq!(live_pick.committed_text, "的");
+
+            let live2 = type_and_verify_bijection(&mut sess, &mut rt, '[', 0);
+            assert!(live2.candidate_visible);
+            let live2_ext = type_and_verify_bijection(&mut sess, &mut rt, 'n', 0);
+            assert!(live2_ext.candidate_visible && live2_ext.candidates == vec!["Π"]);
+            let live2_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+            assert_eq!(live2_commit.committed_text, "Π");
+        }
+
+        // Non-regression 1: `OneKeyTriggerKey = "`"` STILL triggers OneKey on SmartCantonese & Cangjie 5.
+        for non_backtick_im in ["SmartCantonese", "Generic-cj5-hk-cin"] {
+            assert!(rt.set_primary_input_method(non_backtick_im));
+            sess.clear();
+            let ok_trig = type_and_verify_bijection(&mut sess, &mut rt, '`', 0);
+            assert_eq!(ok_trig.composing_text, "`", "OneKey must still open on {non_backtick_im}");
+            sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        }
+
+        // Non-regression 2: Cangjie 3 & Cangjie 5 with `Punctuations-cj-halfwidth-cin` keep idle `,` -> `,`
+        // and buffered `a,` -> `日,`.
+        for cj_im in ["Generic-cj-cin", "Generic-cj5-hk-cin"] {
+            fs::write(
+                user_dir.join(format!("com.keykeywin.KeyKey.{cj_im}.plist")),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>UseOverrideTable</key><string>Punctuations-cj-halfwidth-cin</string>\n</dict></plist>\n",
+            )
+            .unwrap();
+            assert!(rt.set_primary_input_method(cj_im));
+            rt.check_and_reload_config_if_needed(true, false);
+            sess.clear();
+            let idle_comma = type_and_verify_bijection(&mut sess, &mut rt, ',', 0);
+            assert_eq!(idle_comma.committed_text, ",");
+            type_and_verify_bijection(&mut sess, &mut rt, 'a', 0);
+            let buf_comma = type_and_verify_bijection(&mut sess, &mut rt, ',', 0);
+            assert_eq!(buf_comma.committed_text, "日,");
+            assert!(!buf_comma.beep);
+        }
 
         sess.deactivate(&mut rt);
         drop(rt);

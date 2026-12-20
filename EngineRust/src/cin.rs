@@ -213,6 +213,20 @@ pub struct CinTable {
     pub entries: BTreeMap<String, Vec<String>>,
     /// Reverse lookup `value -> Vec<key>` (deduplicated, preserving order).
     pub reverse: HashMap<String, Vec<String>>,
+    /// Precomputed bitmask of printable non-alphanumeric ASCII characters (`b'!'..=b'~'`,
+    /// bit `b - b'!'`) used as structural character radicals by this `.cin` table (as
+    /// opposed to 1-character punctuation shortcuts like Gen 3 Cangjie `,` -> `，`).
+    pub structural_punct_mask: u128,
+}
+
+fn contains_cjk_ideograph(s: &str) -> bool {
+    s.chars().any(|ch| {
+        let u = ch as u32;
+        (0x4E00..=0x9FFF).contains(&u)
+            || (0x3400..=0x4DBF).contains(&u)
+            || (0xF900..=0xFAFF).contains(&u)
+            || (0x20000..=0x323AF).contains(&u)
+    })
 }
 
 fn split_cin_key_val(line: &str) -> (&str, &str) {
@@ -442,6 +456,7 @@ impl CinTable {
             keynames: BTreeMap::new(),
             entries: BTreeMap::new(),
             reverse: HashMap::new(),
+            structural_punct_mask: 0,
         };
 
         #[derive(PartialEq, Eq)]
@@ -562,20 +577,94 @@ impl CinTable {
         Ok(table)
     }
 
-    /// Synthesizes single-character `%keyname` entries from `%chardef` keys whenever a custom
-    /// `.cin` omits `%keyname begin .. %keyname end`, so the table remains 100% typable.
+    /// Synthesizes missing single-character `%keyname` entries from `%chardef` keys whenever a
+    /// `.cin` omits `%keyname` completely or partially (e.g., declaring `a..z` / `0..9` while
+    /// omitting punctuation radicals like `[]-=`;',./` used in multi-char `%chardef` keys), and
+    /// rebuilds `structural_punct_mask`. Internal `_`-prefixed lexicon keys (`_punctuation_list`,
+    /// `_ctrl_*`) are skipped when `%keyname` is non-empty, and 1-char non-CJK punctuation entries
+    /// (such as offline Cangjie 3 fallback `,` -> `，`) are never synthesized into partial `%keyname`.
     pub fn synthesize_missing_keynames(&mut self) {
-        if !self.keynames.is_empty() || self.entries.is_empty() {
-            return;
-        }
-        for key in self.entries.keys() {
-            for ch in key.chars() {
-                if !ch.is_control() && !ch.is_whitespace() {
-                    let s = ch.to_string();
-                    self.keynames.entry(s.clone()).or_insert(s);
+        if !self.entries.is_empty() {
+            let was_empty = self.keynames.is_empty();
+            for (key, vals) in &self.entries {
+                if !was_empty && key.starts_with('_') {
+                    continue;
+                }
+                let is_multi = key.chars().count() >= 2;
+                let has_cjk_val = !is_multi && vals.iter().any(|v| contains_cjk_ideograph(v));
+                for ch in key.chars() {
+                    if ch.is_control() || ch.is_whitespace() {
+                        continue;
+                    }
+                    if was_empty || ch.is_ascii_alphanumeric() || is_multi || has_cjk_val {
+                        let s = ch.to_string();
+                        self.keynames.entry(s.clone()).or_insert(s);
+                    }
                 }
             }
         }
+        self.rebuild_structural_punct_mask();
+    }
+
+    /// Recomputes `structural_punct_mask` for printable non-alphanumeric ASCII keys (`'!'..='~'`)
+    /// that act as structural character radicals in this table:
+    /// 1) appears in any multi-character `%chardef` key (`len >= 2`, non-`_`-prefixed), OR
+    /// 2) maps as a 1-character `%chardef` key to at least one CJK Han ideograph, OR
+    /// 3) has a 1-character `%keyname` label containing a CJK Han ideograph.
+    /// Built-in tables (Cangjie 3/5, Quick 3/5, 5-Stroke, NewYale, RelaxHK) all compute `0`.
+    pub fn rebuild_structural_punct_mask(&mut self) {
+        let mut mask: u128 = 0;
+        let mark = |m: &mut u128, ch: char| {
+            if ch.is_ascii() && !ch.is_ascii_alphanumeric() {
+                let b = ch as u8;
+                if (b'!'..=b'~').contains(&b) {
+                    *m |= 1u128 << (b - b'!');
+                }
+            }
+        };
+        for (key, vals) in &self.entries {
+            if key.starts_with('_') {
+                continue;
+            }
+            let key_len = key.chars().count();
+            if key_len >= 2 {
+                for ch in key.chars() {
+                    mark(&mut mask, ch);
+                }
+            } else if key_len == 1 {
+                if let Some(ch) = key.chars().next() {
+                    if vals.iter().any(|v| contains_cjk_ideograph(v)) {
+                        mark(&mut mask, ch);
+                    }
+                }
+            }
+        }
+        for (kn, label) in &self.keynames {
+            if kn.chars().count() == 1 && contains_cjk_ideograph(label) {
+                if let Some(ch) = kn.chars().next() {
+                    mark(&mut mask, ch);
+                }
+            }
+        }
+        self.structural_punct_mask = mask;
+    }
+
+    /// Returns `true` iff `ch` is a structural non-alphanumeric radical key of this `.cin` table
+    /// (and not an active wildcard key), guaranteeing `is_valid_key(ch, ...)` is also `true`.
+    pub fn is_structural_radical_key(
+        &self,
+        ch: char,
+        match_one: Option<char>,
+        match_zero_or_more: Option<char>,
+    ) -> bool {
+        if Some(ch) == match_one || Some(ch) == match_zero_or_more {
+            return false;
+        }
+        if !ch.is_ascii() || ch.is_ascii_alphanumeric() {
+            return false;
+        }
+        let b = ch as u8;
+        (b'!'..=b'~').contains(&b) && (self.structural_punct_mask & (1u128 << (b - b'!'))) != 0
     }
 
     pub fn parse_file(id: &str, path: &Path) -> Result<Self, String> {
@@ -864,6 +953,7 @@ impl CinTable {
             keynames,
             entries,
             reverse,
+            structural_punct_mask: 0,
         };
         table.synthesize_missing_keynames();
         Ok(table)
@@ -1102,5 +1192,103 @@ mod tests {
         let tbl = CinTable::parse_str("Generic-test-cin", src).expect("parse ok");
         let hits = tbl.lookup_wildcard("o*f", Some('?'), Some('*'), 2);
         assert_eq!(hits, vec!["伙", "你"]);
+    }
+
+    #[test]
+    fn test_partial_keyname_synthesis_and_structural_punct_mask() {
+        // Partial `%keyname` declaring only a few alphanumeric keys while `%chardef` uses all 11
+        // punctuation radicals `[]-=`;',./\` (Issue #19 pattern): missing radical chars must be
+        // synthesized and flagged in `structural_punct_mask`, while non-radical symbols stay 0.
+        let partial_src = concat!(
+            "%gen_inp\n",
+            "%ename PunctRadPartial\n",
+            "%cname 符號字根測試\n",
+            "%selkey !@#$%^&*()\n",
+            "%keyname begin\n",
+            "a 人\n",
+            "o 口\n",
+            "8 八\n",
+            "9 九\n",
+            "%keyname end\n",
+            "%chardef begin\n",
+            "[n Π\n",
+            "]e Σ\n",
+            "a- 倆\n",
+            "=l 乜\n",
+            "9` 丸\n",
+            "`5 主\n",
+            "o;t 㗎\n",
+            ",' ‘\n",
+            ".1. ÷\n",
+            "/.. 妳\n",
+            "0\\ 丈\n",
+            "%chardef end\n",
+        );
+        let tbl = CinTable::parse_str("Generic-punctrad-cin", partial_src).expect("parse ok");
+        for ch in ['[', ']', '-', '=', '`', '\\', ';', '\'', ',', '.', '/'] {
+            assert!(
+                tbl.is_valid_key(ch, Some('?'), Some('*')),
+                "expected partial-keyname radical '{ch}' to be valid"
+            );
+            assert!(
+                tbl.is_structural_radical_key(ch, Some('?'), Some('*')),
+                "expected '{ch}' to be marked as structural radical"
+            );
+        }
+        // Non-radical symbols and active wildcards must NOT be marked as structural radicals.
+        for ch in ['?', '*', '!', ':', '~', '<', '>', '(', ')', '{', '}'] {
+            assert!(
+                !tbl.is_structural_radical_key(ch, Some('?'), Some('*')),
+                "expected non-radical symbol '{ch}' to stay unflagged"
+            );
+        }
+        // Binary encode/decode round-trip must deterministically rebuild `structural_punct_mask`.
+        let mut buf = Vec::new();
+        tbl.encode_bytes(&mut buf);
+        let mut pos = 0usize;
+        let decoded = CinTable::decode_bytes(&buf, &mut pos).expect("decode ok");
+        assert_eq!(decoded.structural_punct_mask, tbl.structural_punct_mask);
+
+        // Gen-3 Cangjie style 1-char punctuation shortcuts (with `%endkey` or offline fallback)
+        // must have `structural_punct_mask == 0` and must NOT synthesize omitted 1-char non-CJK punct.
+        let gen3_src = concat!(
+            "%gen_inp\n",
+            "%ename Gen3PunctTest\n",
+            "%endkey ,.;'[]`-=/\n",
+            "%keyname begin\n",
+            "a 日\n",
+            ", ，\n",
+            ". 。\n",
+            "[ 「\n",
+            "] 」\n",
+            "%keyname end\n",
+            "%chardef begin\n",
+            "a 日\n",
+            "aa 昌\n",
+            ", ，\n",
+            ". 。\n",
+            "[ 「\n",
+            "] 」\n",
+            "%chardef end\n",
+        );
+        let gen3 = CinTable::parse_str("Generic-cj-cin", gen3_src).expect("parse gen3 ok");
+        assert_eq!(gen3.structural_punct_mask, 0);
+
+        let offline_cj_src = concat!(
+            "%gen_inp\n",
+            "%ename OfflineCJ\n",
+            "%keyname begin\n",
+            "a 日\n",
+            "%keyname end\n",
+            "%chardef begin\n",
+            "a 日\n",
+            ", ，\n",
+            ". 。\n",
+            "%chardef end\n",
+        );
+        let offline_cj = CinTable::parse_str("Generic-cj-cin", offline_cj_src).expect("parse offline ok");
+        assert_eq!(offline_cj.structural_punct_mask, 0);
+        assert!(!offline_cj.keynames.contains_key(","));
+        assert!(!offline_cj.keynames.contains_key("."));
     }
 }

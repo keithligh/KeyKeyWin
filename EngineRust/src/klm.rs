@@ -471,7 +471,7 @@ impl LexiconStore {
             }
         }
 
-        let mut version = String::from("1.0.19-win11");
+        let mut version = String::from("1.0.20-win11");
         if db.has_table("cooked_information")? {
             if let Ok(mut st) = db.prepare("SELECT value FROM cooked_information WHERE key = 'version' LIMIT 1") {
                 if let Ok(StepResult::Row) = st.step() {
@@ -1189,6 +1189,7 @@ fn read_cin_from_sqlite(db: &SqliteDb, table_name: &str) -> Result<CinTable, Str
         keynames: BTreeMap::new(),
         entries: BTreeMap::new(),
         reverse: HashMap::new(),
+        structural_punct_mask: 0,
     };
     let sql = format!("SELECT key, value FROM \"{}\"", table_name.replace('"', "\"\""));
     let mut st = db.prepare(&sql)?;

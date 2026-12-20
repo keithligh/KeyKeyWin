@@ -5107,6 +5107,120 @@ int main(int argc, char* argv[]) {
         s37->deactivate();
     }
 
+    // 38. v1.0.20 (Issue #19): Generic .cin structural punctuation radicals (`[]-=`;',./\`) via Win32 VK_OEM_*
+    //     under half-width `UseOverrideTable`, `OneKeyTriggerKey = "`"`, partial `%keyname`, and `%selkey !@#$%^&*()`.
+    {
+        std::filesystem::path c38User = tempUser / "GenericPunctRadicalsV1020";
+        std::filesystem::path c38Gen = c38User / "DataTables" / "Generic";
+        std::filesystem::create_directories(c38Gen, ec);
+        {
+            std::ofstream cfs(c38Gen / "punctrad.cin", std::ios::binary);
+            cfs << "%ename PunctRadV1020\n"
+                << "%cname \xE7\xAC\xA6\xE8\x99\x9F\xE5\xAD\x97\xE6\xA0\xB9\n"
+                << "%selkey !@#$%^&*()\n"
+                << "%keyname begin\n"
+                << "a \xE4\xBA\xBA\n"
+                << "o \xE5\x8F\xA3\n"
+                << "0 \xE5\x8D\x81\n"
+                << "9 \xE4\xB9\x9D\n"
+                << "%keyname end\n"
+                << "%chardef begin\n"
+                << "[n \xCE\xA0\n"
+                << "]e \xCE\xA3\n"
+                << "a- \xE4\xBE\x86\n"
+                << "a- \xE5\x80\x86\n"
+                << "=l \xE4\xB9\x9C\n"
+                << "`5 \xE4\xB8\xBB\n"
+                << "9` \xE4\xB8\xB8\n"
+                << "o;t \xE5\x97\x8E\n"
+                << ",' \xE2\x80\x98\n"
+                << ".1. \xC3\xB7\n"
+                << "/.. \xE5\xA6\xB3\n"
+                << "0\\ \xE4\xB8\x88\n"
+                << "%chardef end\n";
+        }
+        {
+            std::ofstream pfs(c38User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>Generic-punctrad-cin</string>\n"
+                << "  <key>OneKeyTriggerKey</key><string>`</string>\n"
+                << "</dict></plist>\n";
+        }
+        {
+            std::ofstream mfs(c38User / "com.keykeywin.KeyKey.Generic-punctrad-cin.plist", std::ios::binary);
+            mfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>UseOverrideTable</key><string>Punctuations-cj-halfwidth-cin</string>\n"
+                << "  <key>ComposeWhileTyping</key><false/>\n"
+                << "</dict></plist>\n";
+        }
+
+        KeyKeyEngineRuntime rt38(dataDir, c38User.wstring(), "zh_HK", false);
+        Expect(rt38.isInitialized(), "Section 38: v1.0.20 runtime initialized");
+        auto s38 = rt38.createSession();
+        s38->activate();
+
+        BYTE plain[256] = {};
+        BYTE shiftOnly[256] = {};
+        shiftOnly[VK_SHIFT] = 0x80;
+
+        auto pressVkChecked = [&](UINT vk, const BYTE* ks) -> KeyKeyStepResult {
+            KeyKeyStepResult t = s38->handleVirtualKey(vk, 0, ks, false, true);
+            KeyKeyStepResult a = s38->handleVirtualKey(vk, 0, ks, false, false);
+            Expect(t.handled == a.handled, "Section 38: testOnly bijection holds for VK_OEM_* punctuation radical");
+            return a;
+        };
+
+        // Compose every one of the 11 punctuation radicals via real Win32 VK_OEM_* codes:
+        struct VkSeqCase {
+            std::vector<UINT> vks;
+            std::wstring expected;
+            const char* label;
+        };
+        const std::vector<VkSeqCase> cases = {
+            {{VK_OEM_4, 'N'}, L"\u03A0", "[n -> Π"},
+            {{VK_OEM_6, 'E'}, L"\u03A3", "]e -> Σ"},
+            {{VK_OEM_PLUS, 'L'}, L"\u4E5C", "=l -> 乜"},
+            {{VK_OEM_3, '5'}, L"\u4E3B", "`5 -> 主 (with OneKeyTriggerKey=`)"},
+            {{'9', VK_OEM_3}, L"\u4E38", "9` -> 丸"},
+            {{'O', VK_OEM_1, 'T'}, L"\u55CE", "o;t -> 嗎"},
+            {{VK_OEM_COMMA, VK_OEM_7}, L"\u2018", ",' -> ‘"},
+            {{VK_OEM_PERIOD, '1', VK_OEM_PERIOD}, L"\u00F7", ".1. -> ÷"},
+            {{VK_OEM_2, VK_OEM_PERIOD, VK_OEM_PERIOD}, L"\u59B3", "/.. -> 妳"},
+            {{'0', VK_OEM_5}, L"\u4E08", "0\\ -> 丈"},
+        };
+        for (const auto& tc : cases) {
+            for (UINT vk : tc.vks) {
+                KeyKeyStepResult step = pressVkChecked(vk, plain);
+                Expect(step.handled && step.committedText.empty() && !step.composingText.empty(),
+                       std::string("Section 38: buffered VK sequence for ") + tc.label);
+            }
+            KeyKeyStepResult done = pressVkChecked(VK_SPACE, plain);
+            Expect(done.handled && done.committedText == tc.expected,
+                   std::string("Section 38: Space commits exact candidate for ") + tc.label);
+        }
+
+        // Multi-candidate `a-` + Space -> Shift+2 (`@`) selects #2 (`倆`).
+        pressVkChecked('A', plain);
+        pressVkChecked(VK_OEM_MINUS, plain);
+        KeyKeyStepResult multiOpen = pressVkChecked(VK_SPACE, plain);
+        Expect(multiOpen.candidateVisible && multiOpen.candidates.size() == 2 &&
+               multiOpen.selectionKeys.size() == 2 && multiOpen.selectionKeys[1] == L'@',
+               "Section 38: `a-` opens %selkey !@#$%^&*() candidate panel");
+        KeyKeyStepResult pickAt = pressVkChecked('2', shiftOnly);
+        Expect(pickAt.handled && pickAt.committedText == L"\u5006",
+               "Section 38: Shift+2 (`@`) selects 2nd candidate 倆");
+
+        // Non-radical Shift+; (`:`) still emits half-width `:` via UseOverrideTable.
+        KeyKeyStepResult colonRes = pressVkChecked(VK_OEM_1, shiftOnly);
+        Expect(colonRes.handled && colonRes.committedText == L":",
+               "Section 38: non-radical Shift+; (`:`) still commits half-width ':' via UseOverrideTable");
+
+        s38->clearComposition();
+        s38->deactivate();
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {

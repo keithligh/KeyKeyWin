@@ -2,6 +2,13 @@
 
 `KeyKeyMac` (https://github.com/keithligh/KeyKeyMac) syncs the shared `EngineRust/`, `DataTables/`, and `Tools/BuildDatabase.py` layers one-way from `KeyKeyWin` Git tags. It reads this bounded 5-version ledger (newest first) to align C FFI signatures, `.plist` preference keys, SQLite user-database schemas, and native macOS `InputMethodKit` / `KeyKeyPreferences` UI parity.
 
+## v1.0.20 (2026-12-20)
+- **Mac Sync Needed:** `YES`
+- **Why & Behavior:** Fixes Generic `.cin` tables that use non-alphanumeric keys (``[ ] - = ` \ ; ' , . /``, e.g. user-imported QCode `qcode.cin`, Array30, Dayi) as character radicals so `UseOverrideTable` (half-width / mixed-width punctuation), `OneKeyTriggerKey` (`` ` `` / `~`), and partial `%keyname` sections never hijack or block structural punctuation radicals, while keeping all 7 built-in Generic `.cin` tables (`structural_punct_mask == 0`, including Cangjie 3/5 `a,` -> `日,`) 100% unchanged.
+- **Shared Core (`EngineRust` / `DataTables` / `BuildDatabase.py`):** `EngineRust/src/{cin.rs, engine.rs, klm.rs}`, `EngineRust/src/bin/cooker.rs`, `Tools/BuildDatabase.py` · `Recook KeyKeyLexicon.klm: YES`.
+- **FFI & Plist/SQLite Contract Delta:** `NONE`.
+- **Mac Native Action & Test (`MacOS/`):** No macOS UI, key-translator, or `.plist` changes required (the fix lives entirely in shared `EngineRust`). Add `KeyKeyMacTests.swift` cases verifying: (1) a custom `.cin` table with `%selkey !@#$%^&*()` and partial `%keyname` (`a..z` / `0..9` only) under `UseOverrideTable = "Punctuations-cj-halfwidth-cin"` and ``OneKeyTriggerKey = "`"`` composes all 11 punctuation radicals (`[n`, `]e`, `a-`, `=l`, `` `5 ``, `` 9` ``, `o;t`, `,'`, `.1.`, `/..`, `0\`) cleanly and selects candidates via `@` (`Shift+2`); (2) Cangjie 3/5 under `UseOverrideTable = "Punctuations-cj-halfwidth-cin"` keeps idle `,` -> `,` and buffered `a,` -> `日,`.
+
 ## v1.0.19 (2026-12-20)
 - **Mac Sync Needed:** `YES`
 - **Why & Behavior:** Restores authentic Yahoo! KeyKey physical Numpad candidate selection (`1..9, 0` with `MOD_NUMLOCK`, even when `AllowNumericToneInput = true`) in `SmartCantonese` plus universal open-panel Numpad `+`/`-` candidate paging across all input methods; adds a pure-Rust HKSCS-2016 supplement (`BIG5-HKSCS`) character-set filter for Cangjie/Quick so Hong Kong everyday characters (`邨`, `啲`, `着`, `𨋢`) stay visible while rare CJK Ext-A..I clutter is hidden; and adds full custom `#RRGGBB` candidate color picking (`ColorDialog`) plus `#RGB` / legacy Yahoo! KeyKey `"Color <argb>"` / `"BackgroundColor"` / `"TextColor"` compatibility.

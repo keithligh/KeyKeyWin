@@ -8827,10 +8827,14 @@ int main(int argc, char* argv[]) {
         npSvc->OnTestKeyDown(&npCtx, VK_ADD, 0, &eaten24);
         Expect(eaten24 == TRUE, "Section 24b: OnTestKeyDown(VK_ADD) claims key when candidate panel is open");
         npSvc->OnKeyDown(&npCtx, VK_ADD, 0, &eaten24);
+        Expect(npSvc->lastCandidateWindowDataForTest().currentPage == 1,
+               "Section 24b: OnKeyDown(VK_ADD) advances candidate panel to page 1");
         eaten24 = FALSE;
         npSvc->OnTestKeyDown(&npCtx, VK_SUBTRACT, 0, &eaten24);
         Expect(eaten24 == TRUE, "Section 24b: OnTestKeyDown(VK_SUBTRACT) claims key when candidate panel is open");
         npSvc->OnKeyDown(&npCtx, VK_SUBTRACT, 0, &eaten24);
+        Expect(npSvc->lastCandidateWindowDataForTest().currentPage == 0,
+               "Section 24b: OnKeyDown(VK_SUBTRACT) returns candidate panel to page 0");
 
         eaten24 = FALSE;
         npSvc->OnTestKeyDown(&npCtx, VK_NUMPAD1, 0, &eaten24);

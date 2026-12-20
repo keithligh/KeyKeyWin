@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.19-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.20-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -1400,6 +1400,7 @@ fn parse_and_clean_cangjie3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTab
             keynames,
             entries,
             reverse: HashMap::new(),
+            structural_punct_mask: 0,
         };
         rebuild_cin_reverse(&mut table);
         println!(
@@ -1475,6 +1476,7 @@ fn parse_and_clean_cangjie3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTab
     }
 
     table.entries = clean_entries;
+    table.rebuild_structural_punct_mask();
     rebuild_cin_reverse(&mut table);
     println!(
         "[KeyKeyDbCooker] Cleaned Generic-cj-cin (MIT OpenVanilla cj.cin + cj-ext.cin): base_chars={}, dropped_pua={}, dropped_dup_base={}, codes={}",
@@ -1519,6 +1521,7 @@ fn parse_and_clean_quick3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTable
             keynames: build_cangjie_keynames(),
             entries,
             reverse: HashMap::new(),
+            structural_punct_mask: 0,
         };
         rebuild_cin_reverse(&mut table);
         println!(
@@ -1551,6 +1554,7 @@ fn parse_and_clean_quick3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTable
         }
     }
     table.entries = clean_entries;
+    table.rebuild_structural_punct_mask();
     rebuild_cin_reverse(&mut table);
     println!(
         "[KeyKeyDbCooker] Cleaned Generic-simplex-cin (MIT OpenVanilla Quick 3): dropped_pua={}, codes={}",
@@ -1626,6 +1630,7 @@ fn build_halfwidth_punctuations_cin() -> CinTable {
         keynames,
         entries,
         reverse: HashMap::new(),
+        structural_punct_mask: 0,
     };
     rebuild_cin_reverse(&mut table);
     table
@@ -1708,6 +1713,7 @@ fn build_bopomofo_correction_cin() -> CinTable {
         keynames,
         entries,
         reverse: HashMap::new(),
+        structural_punct_mask: 0,
     };
     rebuild_cin_reverse(&mut table);
     table
@@ -2801,6 +2807,7 @@ fn cook_cantonese_and_hk_tables(
         keynames: cj_keynames.clone(),
         entries: cj5_entries,
         reverse: HashMap::new(),
+        structural_punct_mask: 0,
     };
     rebuild_cin_reverse(&mut cj5_table);
 
@@ -2847,6 +2854,7 @@ fn cook_cantonese_and_hk_tables(
         keynames: cj_keynames,
         entries: q5_entries,
         reverse: HashMap::new(),
+        structural_punct_mask: 0,
     };
     rebuild_cin_reverse(&mut simplex5_table);
 
@@ -2926,6 +2934,7 @@ fn cook_cantonese_and_hk_tables(
         keynames: build_stroke5_keynames(),
         entries: stroke_entries,
         reverse: HashMap::new(),
+        structural_punct_mask: 0,
     };
     rebuild_cin_reverse(&mut stroke5_table);
 
