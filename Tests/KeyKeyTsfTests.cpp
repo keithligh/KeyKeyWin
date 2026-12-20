@@ -8215,168 +8215,521 @@ int main(int argc, char* argv[]) {
                 };
 
                 if (SUCCEEDED(hrTip)) {
-                    // 23a. Variant A: Grid ctx 1st key 'S' (ㄋ) -> In-cell ctx pre-seeded with L"ㄋ" + OnSetFocus
-                    ITfDocumentMgr* gridDocA = nullptr; ITfContext* gridCtxA = nullptr;
-                    ITfDocumentMgr* cellDocA = nullptr; ITfContext* cellCtxA = nullptr;
-                    if (createRealDoc(gridDocA, gridCtxA, L"") &&
-                        createRealDoc(cellDocA, cellCtxA, L"\u310B")) {
-                        svc23->OnSetFocus(gridDocA, nullptr);
-                        sendKey(gridCtxA, 'S');
-                        Expect(svc23->hasActiveCompositionForTest() && readDocText(gridCtxA) == L"\u310B",
-                               "Section 23a: Grid context starts 1st-keystroke composition ㄋ");
-                        svc23->OnSetFocus(cellDocA, gridDocA);
-                        Expect(svc23->hasActiveCompositionForTest() &&
-                               svc23->engineSessionForTest()->isComposing() &&
-                               readDocText(cellCtxA) == L"\u310B",
-                               "Section 23a: Promotion adopts existing ㄋ in in-cell editor without duplicating ㄋㄋ");
-                        sendKey(cellCtxA, 'U');
-                        sendKey(cellCtxA, '3');
-                        sendKey(cellCtxA, VK_RETURN);
-                        Expect(readDocText(cellCtxA) == L"\u4F60",
-                               "Section 23a: Completing su3+Enter in promoted in-cell editor produces exact 你 (no stranded ㄋ)");
-                    }
-                    if (gridDocA) gridDocA->Pop(TF_POPF_ALL);
-                    if (cellDocA) cellDocA->Pop(TF_POPF_ALL);
-                    if (gridCtxA) gridCtxA->Release(); if (gridDocA) gridDocA->Release();
-                    if (cellCtxA) cellCtxA->Release(); if (cellDocA) cellDocA->Release();
+                    HWND excelMainHwnd = CreateWindowExW(
+                        0, L"STATIC", L"MockXLMAIN", WS_POPUP, 0, 0, 400, 300,
+                        nullptr, nullptr, g_hInstance, nullptr);
+                    HWND excel7GridHwnd = excelMainHwnd
+                        ? CreateWindowExW(0, L"STATIC", L"MockEXCEL7", WS_CHILD, 0, 0, 400, 300,
+                                          excelMainHwnd, nullptr, g_hInstance, nullptr)
+                        : nullptr;
+                    HWND excel6CellHwnd = excelMainHwnd
+                        ? CreateWindowExW(0, L"STATIC", L"MockEXCEL6", WS_CHILD, 10, 10, 120, 24,
+                                          excelMainHwnd, nullptr, g_hInstance, nullptr)
+                        : nullptr;
+                    HWND foreignTopHwnd = CreateWindowExW(
+                        0, L"STATIC", L"MockOtherTop", WS_POPUP, 500, 0, 300, 200,
+                        nullptr, nullptr, g_hInstance, nullptr);
+                    const bool hwndsReady =
+                        excelMainHwnd != nullptr &&
+                        excel7GridHwnd != nullptr &&
+                        excel6CellHwnd != nullptr &&
+                        foreignTopHwnd != nullptr &&
+                        GetAncestor(excel7GridHwnd, GA_ROOT) == excelMainHwnd &&
+                        GetAncestor(excel6CellHwnd, GA_ROOT) == excelMainHwnd &&
+                        GetAncestor(foreignTopHwnd, GA_ROOT) == foreignTopHwnd;
+                    Expect(hwndsReady,
+                           "Section 23: Created real Win32 XLMAIN frame, distinct EXCEL7/EXCEL6 child HWNDs, and foreign top-level HWND");
 
-                    // 23b. Variant B: Grid ctx 'S' -> host TerminateComposition -> OnSetFocus on empty in-cell ctx
-                    ITfDocumentMgr* gridDocB = nullptr; ITfContext* gridCtxB = nullptr;
-                    ITfDocumentMgr* cellDocB = nullptr; ITfContext* cellCtxB = nullptr;
-                    if (createRealDoc(gridDocB, gridCtxB, L"") &&
-                        createRealDoc(cellDocB, cellCtxB, L"")) {
-                        svc23->OnSetFocus(gridDocB, nullptr);
-                        sendKey(gridCtxB, 'S');
-                        hostTerminateCompositions(gridCtxB);
-                        Expect(!svc23->hasActiveCompositionForTest() &&
-                               svc23->engineSessionForTest()->isComposing(),
-                               "Section 23b: Host OnCompositionTerminated after 1st keystroke preserves engine preedit");
-                        svc23->OnSetFocus(cellDocB, gridDocB);
-                        Expect(svc23->hasActiveCompositionForTest() && readDocText(cellCtxB) == L"\u310B",
-                               "Section 23b: OnSetFocus onto empty in-cell editor replays ㄋ into live composition");
-                        sendKey(cellCtxB, 'U');
-                        sendKey(cellCtxB, '3');
-                        sendKey(cellCtxB, VK_RETURN);
-                        Expect(readDocText(cellCtxB) == L"\u4F60",
-                               "Section 23b: Completing su3+Enter after terminated grid promotion produces exact 你");
+                    class HwndContextView final : public ITfContextView {
+                    public:
+                        explicit HwndContextView(HWND hwnd) : m_hwnd(hwnd) {}
+                        STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+                            if (!ppv) return E_INVALIDARG;
+                            if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfContextView)) {
+                                *ppv = static_cast<ITfContextView*>(this);
+                                AddRef();
+                                return S_OK;
+                            }
+                            *ppv = nullptr;
+                            return E_NOINTERFACE;
+                        }
+                        STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+                        STDMETHODIMP_(ULONG) Release() override {
+                            LONG c = InterlockedDecrement(&m_ref);
+                            if (c == 0) delete this;
+                            return static_cast<ULONG>(c);
+                        }
+                        STDMETHODIMP GetRangeFromPoint(TfEditCookie, const POINT*, DWORD, ITfRange**) override { return E_NOTIMPL; }
+                        STDMETHODIMP GetTextExt(TfEditCookie, ITfRange*, RECT*, BOOL*) override { return E_NOTIMPL; }
+                        STDMETHODIMP GetScreenExt(RECT*) override { return E_NOTIMPL; }
+                        STDMETHODIMP GetWnd(HWND* phwnd) override {
+                            if (!phwnd) return E_INVALIDARG;
+                            *phwnd = m_hwnd;
+                            return S_OK;
+                        }
+                    private:
+                        volatile LONG m_ref = 1;
+                        HWND m_hwnd = nullptr;
+                    };
+
+                    class RealMsctfHwndContextAdapter final : public ITfContext, public ITfContextComposition {
+                    public:
+                        RealMsctfHwndContextAdapter(ITfContext* inner, HWND viewHwnd, bool rejectStartCompNullOk)
+                            : m_inner(inner), m_viewHwnd(viewHwnd), m_rejectStartCompNullOk(rejectStartCompNullOk) {
+                            if (m_inner) m_inner->AddRef();
+                        }
+                        ~RealMsctfHwndContextAdapter() {
+                            if (m_inner) m_inner->Release();
+                        }
+                        STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+                            if (!ppv) return E_INVALIDARG;
+                            if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfContext)) {
+                                *ppv = static_cast<ITfContext*>(this);
+                                AddRef();
+                                return S_OK;
+                            }
+                            if (m_rejectStartCompNullOk && IsEqualIID(riid, IID_ITfContextComposition)) {
+                                *ppv = static_cast<ITfContextComposition*>(this);
+                                AddRef();
+                                return S_OK;
+                            }
+                            return m_inner ? m_inner->QueryInterface(riid, ppv) : E_NOINTERFACE;
+                        }
+                        STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+                        STDMETHODIMP_(ULONG) Release() override { return static_cast<ULONG>(InterlockedDecrement(&m_ref)); }
+
+                        STDMETHODIMP RequestEditSession(TfClientId tid, ITfEditSession* pes, DWORD dwFlags, HRESULT* phr) override {
+                            return m_inner->RequestEditSession(tid, pes, dwFlags, phr);
+                        }
+                        STDMETHODIMP InWriteSession(TfClientId tid, BOOL* pf) override { return m_inner->InWriteSession(tid, pf); }
+                        STDMETHODIMP GetSelection(TfEditCookie ec, ULONG idx, ULONG cnt, TF_SELECTION* pSel, ULONG* pc) override {
+                            return m_inner->GetSelection(ec, idx, cnt, pSel, pc);
+                        }
+                        STDMETHODIMP SetSelection(TfEditCookie ec, ULONG cnt, const TF_SELECTION* pSel) override {
+                            return m_inner->SetSelection(ec, cnt, pSel);
+                        }
+                        STDMETHODIMP GetStart(TfEditCookie ec, ITfRange** pp) override { return m_inner->GetStart(ec, pp); }
+                        STDMETHODIMP GetEnd(TfEditCookie ec, ITfRange** pp) override { return m_inner->GetEnd(ec, pp); }
+                        STDMETHODIMP GetActiveView(ITfContextView** pp) override {
+                            if (!pp) return E_INVALIDARG;
+                            *pp = new HwndContextView(m_viewHwnd);
+                            return S_OK;
+                        }
+                        STDMETHODIMP EnumViews(IEnumTfContextViews** pp) override { return m_inner->EnumViews(pp); }
+                        STDMETHODIMP GetStatus(TF_STATUS* pdcs) override { return m_inner->GetStatus(pdcs); }
+                        STDMETHODIMP GetProperty(REFGUID g, ITfProperty** pp) override { return m_inner->GetProperty(g, pp); }
+                        STDMETHODIMP GetAppProperty(REFGUID g, ITfReadOnlyProperty** pp) override { return m_inner->GetAppProperty(g, pp); }
+                        STDMETHODIMP TrackProperties(const GUID** p1, ULONG c1, const GUID** p2, ULONG c2, ITfReadOnlyProperty** pp) override {
+                            return m_inner->TrackProperties(p1, c1, p2, c2, pp);
+                        }
+                        STDMETHODIMP EnumProperties(IEnumTfProperties** pp) override { return m_inner->EnumProperties(pp); }
+                        STDMETHODIMP GetDocumentMgr(ITfDocumentMgr** pp) override { return m_inner->GetDocumentMgr(pp); }
+                        STDMETHODIMP CreateRangeBackup(TfEditCookie ec, ITfRange* r, ITfRangeBackup** pp) override {
+                            return m_inner->CreateRangeBackup(ec, r, pp);
+                        }
+
+                        STDMETHODIMP StartComposition(TfEditCookie, ITfRange*, ITfCompositionSink*, ITfComposition** ppComp) override {
+                            if (!ppComp) return E_INVALIDARG;
+                            *ppComp = nullptr;
+                            return S_OK;
+                        }
+                        STDMETHODIMP EnumCompositions(IEnumITfCompositionView**) override { return E_NOTIMPL; }
+                        STDMETHODIMP FindComposition(TfEditCookie, ITfRange*, IEnumITfCompositionView**) override { return E_NOTIMPL; }
+                        STDMETHODIMP TakeOwnership(TfEditCookie, ITfCompositionView*, ITfCompositionSink*, ITfComposition**) override { return E_NOTIMPL; }
+                    private:
+                        volatile LONG m_ref = 1;
+                        ITfContext* m_inner = nullptr;
+                        HWND m_viewHwnd = nullptr;
+                        bool m_rejectStartCompNullOk = false;
+                    };
+
+                    struct BoundRealDoc {
+                        ITfDocumentMgr* rawDoc = nullptr;
+                        ITfContext* rawCtx = nullptr;
+                        std::unique_ptr<RealMsctfHwndContextAdapter> adapter;
+                        std::unique_ptr<MockSingleContextDocMgr> doc;
+
+                        ITfContext* ctx() const { return adapter.get(); }
+                        ITfDocumentMgr* docMgr() const { return doc.get(); }
+
+                        void teardown(KeyKeyTextService* svc) {
+                            if (svc && doc) {
+                                svc->OnSetFocus(nullptr, doc.get());
+                            }
+                            doc.reset();
+                            adapter.reset();
+                            if (rawDoc) {
+                                rawDoc->Pop(TF_POPF_ALL);
+                            }
+                            if (rawCtx) {
+                                rawCtx->Release();
+                                rawCtx = nullptr;
+                            }
+                            if (rawDoc) {
+                                rawDoc->Release();
+                                rawDoc = nullptr;
+                            }
+                        }
+                    };
+
+                    auto createBoundDoc = [&](BoundRealDoc& out, HWND viewHwnd, const std::wstring& seedText,
+                                              bool rejectStartComp = false) -> bool {
+                        if (!createRealDoc(out.rawDoc, out.rawCtx, seedText)) {
+                            return false;
+                        }
+                        out.adapter = std::make_unique<RealMsctfHwndContextAdapter>(out.rawCtx, viewHwnd, rejectStartComp);
+                        out.doc = std::make_unique<MockSingleContextDocMgr>(out.adapter.get());
+                        return true;
+                    };
+
+                    // 23a. Variant A: EXCEL7 grid 1st key 'S' (ㄋ) -> EXCEL6 in-cell pre-seeded with L"ㄋ" (same GA_ROOT XLMAIN)
+                    {
+                        BoundRealDoc gridA, cellA;
+                        const bool readyA = hwndsReady &&
+                                            createBoundDoc(gridA, excel7GridHwnd, L"") &&
+                                            createBoundDoc(cellA, excel6CellHwnd, L"\u310B");
+                        Expect(readyA, "Section 23a: Created EXCEL7/EXCEL6 real msctf.dll fixtures under XLMAIN");
+                        if (readyA) {
+                            svc23->OnSetFocus(gridA.docMgr(), nullptr);
+                            sendKey(gridA.ctx(), 'S');
+                            Expect(svc23->hasActiveCompositionForTest() && readDocText(gridA.rawCtx) == L"\u310B",
+                                   "Section 23a: Grid context starts 1st-keystroke composition ㄋ");
+                            svc23->OnSetFocus(cellA.docMgr(), gridA.docMgr());
+                            Expect(svc23->hasActiveCompositionForTest() &&
+                                   svc23->engineSessionForTest()->isComposing() &&
+                                   readDocText(cellA.rawCtx) == L"\u310B",
+                                   "Section 23a: Same-GA_ROOT promotion adopts existing ㄋ in in-cell editor without duplicating ㄋㄋ");
+                            sendKey(cellA.ctx(), 'U');
+                            sendKey(cellA.ctx(), '3');
+                            sendKey(cellA.ctx(), VK_RETURN);
+                            Expect(readDocText(cellA.rawCtx) == L"\u4F60",
+                                   "Section 23a: Completing su3+Enter in promoted in-cell editor produces exact 你 (no stranded ㄋ)");
+                        }
+                        cellA.teardown(svc23);
+                        gridA.teardown(svc23);
                     }
-                    if (gridDocB) gridDocB->Pop(TF_POPF_ALL);
-                    if (cellDocB) cellDocB->Pop(TF_POPF_ALL);
-                    if (gridCtxB) gridCtxB->Release(); if (gridDocB) gridDocB->Release();
-                    if (cellCtxB) cellCtxB->Release(); if (cellDocB) cellDocB->Release();
+
+                    // 23b. Variant B: EXCEL7 grid 'S' -> host TerminateComposition -> OnSetFocus onto empty EXCEL6 in-cell ctx
+                    {
+                        BoundRealDoc gridB, cellB;
+                        const bool readyB = hwndsReady &&
+                                            createBoundDoc(gridB, excel7GridHwnd, L"") &&
+                                            createBoundDoc(cellB, excel6CellHwnd, L"");
+                        Expect(readyB, "Section 23b: Created EXCEL7/EXCEL6 real msctf.dll empty-target fixtures");
+                        if (readyB) {
+                            svc23->OnSetFocus(gridB.docMgr(), nullptr);
+                            sendKey(gridB.ctx(), 'S');
+                            hostTerminateCompositions(gridB.rawCtx);
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23b: Host OnCompositionTerminated after 1st keystroke preserves engine preedit");
+                            svc23->OnSetFocus(cellB.docMgr(), gridB.docMgr());
+                            Expect(svc23->hasActiveCompositionForTest() && readDocText(cellB.rawCtx) == L"\u310B",
+                                   "Section 23b: OnSetFocus onto empty EXCEL6 editor replays ㄋ into live composition");
+                            sendKey(cellB.ctx(), 'U');
+                            sendKey(cellB.ctx(), '3');
+                            sendKey(cellB.ctx(), VK_RETURN);
+                            Expect(readDocText(cellB.rawCtx) == L"\u4F60",
+                                   "Section 23b: Completing su3+Enter after terminated grid promotion produces exact 你");
+                        }
+                        cellB.teardown(svc23);
+                        gridB.teardown(svc23);
+                    }
 
                     // 23c. Variant C: Same-context host TerminateComposition leaving ㄋ -> 2nd keystroke adopts ㄋ (and Esc erases it),
-                    //      plus commit-after-cleared-termination guard (adoptText cleared after fallback InsertTextAtSelection).
-                    ITfDocumentMgr* sameDocC = nullptr; ITfContext* sameCtxC = nullptr;
-                    if (createRealDoc(sameDocC, sameCtxC, L"")) {
-                        svc23->OnSetFocus(sameDocC, nullptr);
-                        sendKey(sameCtxC, 'S');
-                        hostTerminateCompositions(sameCtxC);
-                        Expect(!svc23->hasActiveCompositionForTest() &&
-                               svc23->engineSessionForTest()->isComposing() &&
-                               readDocText(sameCtxC) == L"\u310B",
-                               "Section 23c: Same-context TerminateComposition leaves plain ㄋ and preserves session");
-                        sendKey(sameCtxC, 'U');
-                        sendKey(sameCtxC, '3');
-                        sendKey(sameCtxC, VK_RETURN);
-                        Expect(readDocText(sameCtxC) == L"\u4F60",
-                               "Section 23c: 2nd keystroke adopts trailing ㄋ in place and commits exact 你");
-                    }
-                    if (sameDocC) sameDocC->Pop(TF_POPF_ALL);
-                    if (sameCtxC) sameCtxC->Release(); if (sameDocC) sameDocC->Release();
-
-                    ITfDocumentMgr* sameDocEsc = nullptr; ITfContext* sameCtxEsc = nullptr;
-                    if (createRealDoc(sameDocEsc, sameCtxEsc, L"")) {
-                        svc23->OnSetFocus(sameDocEsc, nullptr);
-                        sendKey(sameCtxEsc, 'S');
-                        hostTerminateCompositions(sameCtxEsc);
-                        sendKey(sameCtxEsc, VK_ESCAPE);
-                        Expect(readDocText(sameCtxEsc).empty() &&
-                               !svc23->engineSessionForTest()->isComposing(),
-                               "Section 23c: Esc after same-context TerminateComposition erases stranded ㄋ cleanly");
-                    }
-                    if (sameDocEsc) sameDocEsc->Pop(TF_POPF_ALL);
-                    if (sameCtxEsc) sameCtxEsc->Release(); if (sameDocEsc) sameDocEsc->Release();
-
-                    ITfDocumentMgr* sameDocCommit = nullptr; ITfContext* sameCtxCommit = nullptr;
-                    if (createRealDoc(sameDocCommit, sameCtxCommit, L"")) {
-                        svc23->selectInputMethodFromLangBar("Generic-cj-cin");
-                        svc23->OnSetFocus(sameDocCommit, nullptr);
-                        sendKey(sameCtxCommit, 'B');
-                        Expect(readDocText(sameCtxCommit) == L"\u6708",
-                               "Section 23c-commit: Generic-cj-cin 'b' inserts 1st-keystroke radical 月");
-                        hostTerminateCompositions(sameCtxCommit);
-                        // Simulate a host that cleared the terminated text range before keystroke 2 commits 月
-                        auto* clearEs = new (std::nothrow) KeyKeyEditSession([sameCtxCommit](TfEditCookie ec) -> HRESULT {
-                            ITfRange* sR = nullptr; ITfRange* eR = nullptr;
-                            if (FAILED(sameCtxCommit->GetStart(ec, &sR)) || !sR) return E_FAIL;
-                            if (FAILED(sameCtxCommit->GetEnd(ec, &eR)) || !eR) { sR->Release(); return E_FAIL; }
-                            sR->ShiftEndToRange(ec, eR, TF_ANCHOR_END);
-                            HRESULT hr = sR->SetText(ec, 0, L"", 0);
-                            if (SUCCEEDED(hr)) {
-                                sR->Collapse(ec, TF_ANCHOR_START);
-                                TF_SELECTION sel = {};
-                                sel.range = sR;
-                                sel.style.ase = TF_AE_NONE;
-                                sel.style.fInterimChar = FALSE;
-                                sameCtxCommit->SetSelection(ec, 1, &sel);
-                            }
-                            eR->Release(); sR->Release();
-                            return hr;
-                        });
-                        if (clearEs) {
-                            HRESULT hrSess = S_OK;
-                            sameCtxCommit->RequestEditSession(excelTid, clearEs, TF_ES_SYNC | TF_ES_READWRITE, &hrSess);
-                            clearEs->Release();
+                    //      plus commit-after-cleared-termination guard (adoption cleared after fallback InsertTextAtSelection).
+                    {
+                        BoundRealDoc sameC;
+                        const bool readyC = hwndsReady && createBoundDoc(sameC, excel7GridHwnd, L"");
+                        Expect(readyC, "Section 23c: Created real msctf.dll same-context fixture");
+                        if (readyC) {
+                            svc23->OnSetFocus(sameC.docMgr(), nullptr);
+                            sendKey(sameC.ctx(), 'S');
+                            hostTerminateCompositions(sameC.rawCtx);
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   svc23->engineSessionForTest()->isComposing() &&
+                                   readDocText(sameC.rawCtx) == L"\u310B",
+                                   "Section 23c: Same-context TerminateComposition leaves plain ㄋ and preserves session");
+                            sendKey(sameC.ctx(), 'U');
+                            sendKey(sameC.ctx(), '3');
+                            sendKey(sameC.ctx(), VK_RETURN);
+                            Expect(readDocText(sameC.rawCtx) == L"\u4F60",
+                                   "Section 23c: 2nd keystroke adopts trailing ㄋ in place and commits exact 你");
                         }
-                        Expect(readDocText(sameCtxCommit).empty(),
-                               "Section 23c-commit: Simulated host cleared terminated composition text to empty");
-                        sendKey(sameCtxCommit, VK_SPACE);
-                        Expect(readDocText(sameCtxCommit) == L"\u6708" &&
-                               !svc23->engineSessionForTest()->isComposing(),
-                               "Section 23c-commit: Committing 月 after cleared termination preserves committed 月 (not erased by Step 2)");
-                        svc23->selectInputMethodFromLangBar("SmartMandarin");
+                        sameC.teardown(svc23);
                     }
-                    if (sameDocCommit) sameDocCommit->Pop(TF_POPF_ALL);
-                    if (sameCtxCommit) sameCtxCommit->Release(); if (sameDocCommit) sameDocCommit->Release();
 
-                    // 23d. Negative controls: >=2 keystrokes disarms promotion; password target never receives promoted preedit
-                    ITfDocumentMgr* negDoc1 = nullptr; ITfContext* negCtx1 = nullptr;
-                    ITfDocumentMgr* negDoc2 = nullptr; ITfContext* negCtx2 = nullptr;
-                    if (createRealDoc(negDoc1, negCtx1, L"") &&
-                        createRealDoc(negDoc2, negCtx2, L"")) {
-                        svc23->OnSetFocus(negDoc1, nullptr);
-                        sendKey(negCtx1, 'S');
-                        sendKey(negCtx1, 'U');
-                        svc23->OnSetFocus(negDoc2, negDoc1);
-                        Expect(!svc23->hasActiveCompositionForTest() &&
-                               !svc23->engineSessionForTest()->isComposing(),
-                               "Section 23d: Multi-keystroke composition (2 keys) still clears cleanly on OnSetFocus");
+                    {
+                        BoundRealDoc sameEsc;
+                        const bool readyEsc = hwndsReady && createBoundDoc(sameEsc, excel7GridHwnd, L"");
+                        Expect(readyEsc, "Section 23c: Created real msctf.dll Esc-cancel fixture");
+                        if (readyEsc) {
+                            svc23->OnSetFocus(sameEsc.docMgr(), nullptr);
+                            sendKey(sameEsc.ctx(), 'S');
+                            hostTerminateCompositions(sameEsc.rawCtx);
+                            sendKey(sameEsc.ctx(), VK_ESCAPE);
+                            Expect(readDocText(sameEsc.rawCtx).empty() &&
+                                   !svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23c: Esc after same-context TerminateComposition erases stranded ㄋ cleanly");
+                        }
+                        sameEsc.teardown(svc23);
                     }
-                    if (negDoc1) negDoc1->Pop(TF_POPF_ALL);
-                    if (negDoc2) negDoc2->Pop(TF_POPF_ALL);
-                    if (negCtx1) negCtx1->Release(); if (negDoc1) negDoc1->Release();
-                    if (negCtx2) negCtx2->Release(); if (negDoc2) negDoc2->Release();
 
-                    ITfDocumentMgr* gridDocP = nullptr; ITfContext* gridCtxP = nullptr;
-                    if (createRealDoc(gridDocP, gridCtxP, L"")) {
-                        MockEditableTfContext pwdCtx;
-                        pwdCtx.exposeInputScope = true;
-                        pwdCtx.inputScopeProp.scope = IS_PASSWORD;
-                        MockSingleContextDocMgr pwdDoc(&pwdCtx);
-                        svc23->OnSetFocus(gridDocP, nullptr);
-                        sendKey(gridCtxP, 'S');
-                        svc23->OnSetFocus(&pwdDoc, gridDocP);
-                        Expect(!svc23->hasActiveCompositionForTest() &&
-                               !svc23->engineSessionForTest()->isComposing() &&
-                               pwdCtx.backend.currentComposingText.empty(),
-                               "Section 23d: Focus transition into IS_PASSWORD context never promotes 1st-keystroke preedit");
+                    {
+                        BoundRealDoc sameCommit;
+                        const bool readyCommit = hwndsReady && createBoundDoc(sameCommit, excel7GridHwnd, L"");
+                        Expect(readyCommit, "Section 23c-commit: Created real msctf.dll cleared-termination commit fixture");
+                        if (readyCommit) {
+                            svc23->selectInputMethodFromLangBar("Generic-cj-cin");
+                            svc23->OnSetFocus(sameCommit.docMgr(), nullptr);
+                            sendKey(sameCommit.ctx(), 'B');
+                            Expect(readDocText(sameCommit.rawCtx) == L"\u6708",
+                                   "Section 23c-commit: Generic-cj-cin 'b' inserts 1st-keystroke radical 月");
+                            hostTerminateCompositions(sameCommit.rawCtx);
+                            // Simulate a host that cleared the terminated text range before keystroke 2 commits 月
+                            auto* clearEs = new (std::nothrow) KeyKeyEditSession([raw = sameCommit.rawCtx](TfEditCookie ec) -> HRESULT {
+                                ITfRange* sR = nullptr; ITfRange* eR = nullptr;
+                                if (FAILED(raw->GetStart(ec, &sR)) || !sR) return E_FAIL;
+                                if (FAILED(raw->GetEnd(ec, &eR)) || !eR) { sR->Release(); return E_FAIL; }
+                                sR->ShiftEndToRange(ec, eR, TF_ANCHOR_END);
+                                HRESULT hr = sR->SetText(ec, 0, L"", 0);
+                                if (SUCCEEDED(hr)) {
+                                    sR->Collapse(ec, TF_ANCHOR_START);
+                                    TF_SELECTION sel = {};
+                                    sel.range = sR;
+                                    sel.style.ase = TF_AE_NONE;
+                                    sel.style.fInterimChar = FALSE;
+                                    raw->SetSelection(ec, 1, &sel);
+                                }
+                                eR->Release(); sR->Release();
+                                return hr;
+                            });
+                            if (clearEs) {
+                                HRESULT hrSess = S_OK;
+                                sameCommit.rawCtx->RequestEditSession(excelTid, clearEs, TF_ES_SYNC | TF_ES_READWRITE, &hrSess);
+                                clearEs->Release();
+                            }
+                            Expect(readDocText(sameCommit.rawCtx).empty(),
+                                   "Section 23c-commit: Simulated host cleared terminated composition text to empty");
+                            sendKey(sameCommit.ctx(), VK_SPACE);
+                            Expect(readDocText(sameCommit.rawCtx) == L"\u6708" &&
+                                   !svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23c-commit: Committing 月 after cleared termination preserves committed 月 (not erased by Step 2)");
+                            svc23->selectInputMethodFromLangBar("SmartMandarin");
+                        }
+                        sameCommit.teardown(svc23);
                     }
-                    if (gridDocP) gridDocP->Pop(TF_POPF_ALL);
-                    if (gridCtxP) gridCtxP->Release(); if (gridDocP) gridDocP->Release();
+
+                    // 23d. Negative controls: >=2 keystrokes, IS_PASSWORD, pre-existing suffix, non-terminated inline
+                    //      origin, non-terminated floating-buffer origin, cross-window GA_ROOT mismatch, and null-HWND.
+                    {
+                        BoundRealDoc neg1, neg2;
+                        const bool readyNeg = hwndsReady &&
+                                              createBoundDoc(neg1, excel7GridHwnd, L"") &&
+                                              createBoundDoc(neg2, excel6CellHwnd, L"");
+                        Expect(readyNeg, "Section 23d: Created real msctf.dll multi-key negative-control fixtures");
+                        if (readyNeg) {
+                            svc23->OnSetFocus(neg1.docMgr(), nullptr);
+                            sendKey(neg1.ctx(), 'S');
+                            sendKey(neg1.ctx(), 'U');
+                            svc23->OnSetFocus(neg2.docMgr(), neg1.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23d: Multi-keystroke composition (2 keys) still clears cleanly on OnSetFocus");
+                        }
+                        neg2.teardown(svc23);
+                        neg1.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc gridP;
+                        const bool readyPwd = hwndsReady && createBoundDoc(gridP, excel7GridHwnd, L"");
+                        Expect(readyPwd, "Section 23d: Created real msctf.dll password negative-control fixture");
+                        if (readyPwd) {
+                            MockEditableTfContext pwdCtx;
+                            pwdCtx.backend.provideActiveView = true;
+                            pwdCtx.backend.viewHwnd = excel6CellHwnd;
+                            pwdCtx.exposeInputScope = true;
+                            pwdCtx.inputScopeProp.scope = IS_PASSWORD;
+                            MockSingleContextDocMgr pwdDoc(&pwdCtx);
+                            svc23->OnSetFocus(gridP.docMgr(), nullptr);
+                            sendKey(gridP.ctx(), 'S');
+                            svc23->OnSetFocus(&pwdDoc, gridP.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing() &&
+                                   pwdCtx.backend.currentComposingText.empty(),
+                                   "Section 23d: Focus transition into same-window IS_PASSWORD context never promotes preedit");
+                            svc23->OnSetFocus(nullptr, &pwdDoc);
+                        }
+                        gridP.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc origS, suffixS;
+                        const bool readySuffix = hwndsReady &&
+                                                 createBoundDoc(origS, excel7GridHwnd, L"") &&
+                                                 createBoundDoc(suffixS, excel6CellHwnd, L"Hello\u310B");
+                        Expect(readySuffix, "Section 23d: Created real msctf.dll pre-existing suffix negative-control fixtures");
+                        if (readySuffix) {
+                            svc23->OnSetFocus(origS.docMgr(), nullptr);
+                            sendKey(origS.ctx(), 'S');
+                            svc23->OnSetFocus(suffixS.docMgr(), origS.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing() &&
+                                   readDocText(suffixS.rawCtx) == L"Hello\u310B",
+                                   "Section 23d: Same-window field ending in ㄋ never adopts or deletes pre-existing text");
+                        }
+                        suffixS.teardown(svc23);
+                        origS.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc origU, emptyU;
+                        const bool readyUnrelEmpty = hwndsReady &&
+                                                     createBoundDoc(origU, excel7GridHwnd, L"") &&
+                                                     createBoundDoc(emptyU, excel6CellHwnd, L"");
+                        Expect(readyUnrelEmpty, "Section 23d: Created real msctf.dll non-terminated inline empty-target fixtures");
+                        if (readyUnrelEmpty) {
+                            svc23->OnSetFocus(origU.docMgr(), nullptr);
+                            sendKey(origU.ctx(), 'S');
+                            svc23->OnSetFocus(emptyU.docMgr(), origU.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing() &&
+                                   readDocText(emptyU.rawCtx).empty(),
+                                   "Section 23d: Unrelated switch from active non-terminated inline origin to empty field clears cleanly");
+                        }
+                        emptyU.teardown(svc23);
+                        origU.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc floatOrig, emptyTarget;
+                        const bool readyFloatNeg = hwndsReady &&
+                                                   createBoundDoc(floatOrig, excel7GridHwnd, L"", true) &&
+                                                   createBoundDoc(emptyTarget, excel6CellHwnd, L"");
+                        Expect(readyFloatNeg, "Section 23d: Created real msctf.dll non-terminated floating-buffer negative fixtures");
+                        if (readyFloatNeg) {
+                            svc23->OnSetFocus(floatOrig.docMgr(), nullptr);
+                            sendKey(floatOrig.ctx(), 'S');
+                            Expect(svc23->isUsingFloatingInputBufferForTest() &&
+                                   !svc23->hasActiveCompositionForTest() &&
+                                   svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23d: Floating-buffer origin has m_composition==nullptr without host termination");
+                            svc23->OnSetFocus(emptyTarget.docMgr(), floatOrig.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->isUsingFloatingInputBufferForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing() &&
+                                   readDocText(emptyTarget.rawCtx).empty(),
+                                   "Section 23d: Non-terminated floating-buffer origin never falsely promotes into empty target");
+                        }
+                        emptyTarget.teardown(svc23);
+                        floatOrig.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc origWin, foreignWin;
+                        const bool readyCrossWin = hwndsReady &&
+                                                   createBoundDoc(origWin, excel7GridHwnd, L"") &&
+                                                   createBoundDoc(foreignWin, foreignTopHwnd, L"\u310B");
+                        Expect(readyCrossWin, "Section 23d: Created real msctf.dll cross-window GA_ROOT mismatch fixtures");
+                        if (readyCrossWin) {
+                            svc23->OnSetFocus(origWin.docMgr(), nullptr);
+                            sendKey(origWin.ctx(), 'S');
+                            svc23->OnSetFocus(foreignWin.docMgr(), origWin.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing() &&
+                                   readDocText(foreignWin.rawCtx) == L"\u310B",
+                                   "Section 23d: Cross-window focus jump (distinct GA_ROOT HWND) rejects promotion");
+                        }
+                        foreignWin.teardown(svc23);
+                        origWin.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc nullOrig, realTarget, realOrig, nullTarget;
+                        const bool readyNullHwnd = hwndsReady &&
+                                                   createBoundDoc(nullOrig, nullptr, L"") &&
+                                                   createBoundDoc(realTarget, excel6CellHwnd, L"\u310B") &&
+                                                   createBoundDoc(realOrig, excel7GridHwnd, L"") &&
+                                                   createBoundDoc(nullTarget, nullptr, L"\u310B");
+                        Expect(readyNullHwnd, "Section 23d: Created real msctf.dll null-HWND fail-closed fixtures");
+                        if (readyNullHwnd) {
+                            svc23->OnSetFocus(nullOrig.docMgr(), nullptr);
+                            sendKey(nullOrig.ctx(), 'S');
+                            svc23->OnSetFocus(realTarget.docMgr(), nullOrig.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23d: Null origin HWND -> real target HWND rejects promotion");
+
+                            svc23->OnSetFocus(realOrig.docMgr(), nullptr);
+                            sendKey(realOrig.ctx(), 'S');
+                            svc23->OnSetFocus(nullTarget.docMgr(), realOrig.docMgr());
+                            Expect(!svc23->hasActiveCompositionForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23d: Real origin HWND -> null target HWND rejects promotion");
+                        }
+                        nullTarget.teardown(svc23);
+                        realOrig.teardown(svc23);
+                        realTarget.teardown(svc23);
+                        nullOrig.teardown(svc23);
+                    }
+
+                    // 23e. Floating-buffer fallback adoption retention (commit AND Esc cancel):
+                    //      StartComposition returns S_OK with null composition on promoted EXCEL6 cell pre-seeded with ㄋ.
+                    {
+                        BoundRealDoc gridE, cellE;
+                        const bool readyE = hwndsReady &&
+                                            createBoundDoc(gridE, excel7GridHwnd, L"") &&
+                                            createBoundDoc(cellE, excel6CellHwnd, L"\u310B", true);
+                        Expect(readyE, "Section 23e: Created real msctf.dll floating-fallback commit fixtures");
+                        if (readyE) {
+                            svc23->OnSetFocus(gridE.docMgr(), nullptr);
+                            sendKey(gridE.ctx(), 'S');
+                            svc23->OnSetFocus(cellE.docMgr(), gridE.docMgr());
+                            Expect(svc23->isUsingFloatingInputBufferForTest() &&
+                                   !svc23->hasActiveCompositionForTest() &&
+                                   svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23e: StartComposition S_OK/null rejection falls back to floating buffer while keeping session");
+                            sendKey(cellE.ctx(), 'U');
+                            sendKey(cellE.ctx(), '3');
+                            sendKey(cellE.ctx(), VK_RETURN);
+                            Expect(readDocText(cellE.rawCtx) == L"\u4F60" &&
+                                   !svc23->isUsingFloatingInputBufferForTest(),
+                                   "Section 23e: Floating-buffer commit retains adoption identity and replaces ㄋ with exact 你 (not ㄋ你)");
+                        }
+                        cellE.teardown(svc23);
+                        gridE.teardown(svc23);
+                    }
+
+                    {
+                        BoundRealDoc gridEsc, cellEsc;
+                        const bool readyEscE = hwndsReady &&
+                                               createBoundDoc(gridEsc, excel7GridHwnd, L"") &&
+                                               createBoundDoc(cellEsc, excel6CellHwnd, L"\u310B", true);
+                        Expect(readyEscE, "Section 23e: Created real msctf.dll floating-fallback Esc-cancel fixtures");
+                        if (readyEscE) {
+                            svc23->OnSetFocus(gridEsc.docMgr(), nullptr);
+                            sendKey(gridEsc.ctx(), 'S');
+                            svc23->OnSetFocus(cellEsc.docMgr(), gridEsc.docMgr());
+                            Expect(svc23->isUsingFloatingInputBufferForTest() &&
+                                   svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23e: Floating-buffer fallback active before Esc cancel");
+                            sendKey(cellEsc.ctx(), VK_ESCAPE);
+                            Expect(readDocText(cellEsc.rawCtx).empty() &&
+                                   !svc23->isUsingFloatingInputBufferForTest() &&
+                                   !svc23->engineSessionForTest()->isComposing(),
+                                   "Section 23e: Floating-buffer Esc cancel retains adoption identity and erases stranded ㄋ cleanly");
+                        }
+                        cellEsc.teardown(svc23);
+                        gridEsc.teardown(svc23);
+                    }
 
                     svc23->OnSetFocus(nullptr, nullptr);
                     svc23->Deactivate();
+                    if (excel6CellHwnd) DestroyWindow(excel6CellHwnd);
+                    if (excel7GridHwnd) DestroyWindow(excel7GridHwnd);
+                    if (excelMainHwnd) DestroyWindow(excelMainHwnd);
+                    if (foreignTopHwnd) DestroyWindow(foreignTopHwnd);
                 }
                 svc23->Release();
                 adaptedTm->Release();

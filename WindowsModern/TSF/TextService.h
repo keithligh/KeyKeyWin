@@ -210,8 +210,11 @@ private:
     void ensureActiveContext(ITfContext* context);
     void cleanupCompositionForContextSwitch(ITfContext* oldContext);
     void detachCompositionWithoutClearingSession(ITfContext* oldContext);
+    void setAdoptTrailingPreedit(const ITfContext* context, std::wstring text, bool requireContextStart);
+    void clearAdoptTrailingPreedit();
     void disarmFirstKeyPromotion(bool clearAdoptPreedit = true);
     bool canPromoteFirstKeyComposition(const ITfContext* nextContext, bool allowNullTarget = false) const;
+    bool isValidCrossContextPromotionTarget(ITfContext* nextContext) const;
     bool queryCompositionCaretRect(TfEditCookie ec,
                                    ITfContext* context,
                                    ITfRange* compRange,
@@ -307,8 +310,13 @@ private:
     bool m_firstKeyPromotionArmed = false;
     ULONGLONG m_firstKeyPromotionTick = 0;
     const ITfContext* m_firstKeyPromotionOriginContext = nullptr;
+    HWND m_firstKeyPromotionOriginRootHwnd = nullptr;
+    bool m_firstKeyPromotionOriginTransitory = false;
+    bool m_firstKeyPromotionOriginTerminated = false;
     std::wstring m_firstKeyPromotionText;
     std::wstring m_adoptTrailingPreedit;
+    const ITfContext* m_adoptTrailingPreeditContext = nullptr;
+    bool m_adoptRequireContextStart = false;
 
     TfGuidAtom m_inputAttrAtom = TF_INVALID_GUIDATOM;
     TfGuidAtom m_targetAttrAtom = TF_INVALID_GUIDATOM;

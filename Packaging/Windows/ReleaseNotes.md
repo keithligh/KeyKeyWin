@@ -6,7 +6,7 @@ KeyKey for Windows 11 publishes bilingual Traditional Chinese and English releas
 ### 繁體中文
 
 - **通用 `.cin` 碼表空閒 `Ctrl` 快捷鍵透傳（還原原版 Yahoo! KeyKey `OVIMGeneric` 行為）：**
-  - 修正倉頡（三代／五代香港）、速成、新耶魯、鬆馳粵拼、五筆畫及所有自訂 `.cin` 碼表在未組字時誤攔截 `Ctrl + Shift + /`（`Ctrl + ?`）、`Ctrl + ,`、`Ctrl + .`、`Ctrl + [`、`Ctrl + ]`、`Ctrl + ;` 及 `Ctrl + '` 的問題，使其直接透傳至 VS Code、瀏覽器及各類編輯器快捷鍵；組字中或開啟候選字窗時按下 `Ctrl` 組合鍵則發出提示音並保留原組字狀態。
+  - 修正倉頡（三代／五代香港）、速成、新耶魯、鬆馳粵拼、五筆畫及所有自訂 `.cin` 碼表在未組字時誤攔截 `Ctrl + Shift + /`（`Ctrl + ?`）、`Ctrl + ,`、`Ctrl + .`、`Ctrl + [`、`Ctrl + ]`、`Ctrl + ;` 及 `Ctrl + '` 的問題，使其直接透傳至 VS Code、瀏覽器及各類編輯器快捷鍵；組字中或開啟候選字窗時按下可列印 `Ctrl + 標點` 組合鍵則發出提示音並保留原組字狀態（`Ctrl + Backspace` 與 `Ctrl + Enter` 等特殊鍵維持原有行為）。
   - 智慧注音、傳統注音及智慧粵語維持原有 `Ctrl + 標點` 快速全形標點行為。
 - **Microsoft Excel 直接儲存格輸入首字組字修正：**
   - 修正於 Microsoft Excel 選取儲存格（網格模式）直接開始打字時，Excel 切換至儲存格內編輯模式導致第一個注音或字根（如 `ㄋ`）脫離組字底線並殘留為純文字的問題。
@@ -19,7 +19,7 @@ KeyKey for Windows 11 publishes bilingual Traditional Chinese and English releas
 ### English
 
 - **Generic `.cin` Idle `Ctrl` Shortcut Passthrough (Authentic Yahoo! KeyKey `OVIMGeneric` Parity):**
-  - Fixed Cangjie (Gen 3 / Gen 5 HK), Quick, NewYale, RelaxHK, 5-Stroke, and custom `.cin` tables intercepting idle `Ctrl + Shift + /` (`Ctrl + ?`), `Ctrl + ,`, `Ctrl + .`, `Ctrl + [`, `Ctrl + ]`, `Ctrl + ;`, and `Ctrl + '` instead of passing them through to editors and IDEs such as VS Code; pressing `Ctrl` chords while composing or with an open candidate panel beeps without discarding state.
+  - Fixed Cangjie (Gen 3 / Gen 5 HK), Quick, NewYale, RelaxHK, 5-Stroke, and custom `.cin` tables intercepting idle `Ctrl + Shift + /` (`Ctrl + ?`), `Ctrl + ,`, `Ctrl + .`, `Ctrl + [`, `Ctrl + ]`, `Ctrl + ;`, and `Ctrl + '` instead of passing them through to editors and IDEs such as VS Code; pressing printable `Ctrl + punctuation` chords while composing or with an open candidate panel beeps without discarding state (keeping special keys such as `Ctrl + Backspace` and `Ctrl + Enter` unchanged).
   - Smart Phonetic, Traditional Phonetic, and Smart Cantonese retain their `Ctrl + punctuation` full-width punctuation shortcuts unchanged.
 - **Microsoft Excel Direct Cell Typing First-Keystroke Composition Fix:**
   - Fixed an issue where typing directly into a selected Microsoft Excel cell (Grid Ready mode transitioning to In-Cell Edit mode) detached the first phonetic symbol or radical (e.g. `ㄋ`) from the inline TSF composition and left it stranded as plain committed text.
