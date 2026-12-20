@@ -13,6 +13,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -32,6 +33,7 @@ using System.Windows.Forms;
 using KeyKeyPreferences;
 using KeyKeyWinNative;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("KeyKey for Windows 11 Setup")]
 [assembly: AssemblyDescription("KeyKey for Windows 11 Installer (x64 + x86 TSF + Cantonese & HK Suite)")]
@@ -65,6 +67,7 @@ namespace KeyKeyInstaller
             string targetSid = "";
             string targetAppData = "";
             string stageId = "";
+            string expectedPayloadSha256 = "";
             string selfTestDir = null;
             string dumpPngDir = null;
 
@@ -87,6 +90,8 @@ namespace KeyKeyInstaller
                     targetAppData = args[++i];
                 else if (string.Equals(a, "--stage-id", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     stageId = args[++i];
+                else if (string.Equals(a, "--payload-sha256", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    expectedPayloadSha256 = args[++i];
                 else if (string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     selfTestDir = args[++i];
                 else if (string.Equals(a, "--dump-ui-pngs", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
@@ -104,7 +109,7 @@ namespace KeyKeyInstaller
 
             if (elevatedWorker)
             {
-                return RunElevatedWorker(installDir, targetSid, targetAppData, stageId, skipTipEnable);
+                return RunElevatedWorker(installDir, targetSid, targetAppData, stageId, skipTipEnable, expectedPayloadSha256);
             }
 
             string currentProcSid = "";
@@ -335,22 +340,243 @@ namespace KeyKeyInstaller
             Buffer.BlockCopy(hdr, 16, expectedSha256, 0, 32);
         }
 
-        internal static void ExtractEmbeddedPayloadSafe(string destinationDir)
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern uint K32GetMappedFileNameW(
+            IntPtr hProcess,
+            IntPtr lpv,
+            [Out] char[] lpFilename,
+            uint nSize);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern uint GetFinalPathNameByHandleW(
+            SafeFileHandle hFile,
+            [Out] char[] lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        private static extern bool FreeLibrary(IntPtr hLibModule);
+
+        internal static string QueryMappedModuleNtPath(IntPtr moduleBase)
+        {
+            if (moduleBase == IntPtr.Zero)
+                throw new InvalidOperationException("Mapped module base pointer is null.");
+            char[] buf = new char[4096];
+            uint n = K32GetMappedFileNameW(GetCurrentProcess(), moduleBase, buf, (uint)buf.Length);
+            if (n == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                throw new Win32Exception(err, "K32GetMappedFileNameW failed (Win32 " + err + ").");
+            }
+            if (n >= (uint)buf.Length)
+            {
+                throw new PathTooLongException("Mapped module NT device path exceeded buffer length.");
+            }
+            string ntPath = new string(buf, 0, (int)n);
+            if (!ntPath.StartsWith("\\", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Unexpected mapped module NT path format: " + ntPath);
+            }
+            return ntPath;
+        }
+
+        // Opens the exact NTFS file backing the kernel-mapped SEC_IMAGE module (immune to NTFS same-volume
+        // File.Move pathname substitution while running), pinning it with FILE_SHARE_READ only (omitting
+        // FILE_SHARE_DELETE) and verifying both live NT path stability and in-memory PE COFF header identity.
+        internal static FileStream OpenVerifiedMappedModuleStream(IntPtr moduleBase)
+        {
+            if (moduleBase == IntPtr.Zero)
+                throw new InvalidOperationException("Cannot open mapped module stream for null module handle.");
+
+            if (Marshal.ReadByte(moduleBase, 0) != 0x4D || Marshal.ReadByte(moduleBase, 1) != 0x5A)
+                throw new InvalidDataException("Mapped module image missing DOS MZ header.");
+            int memPeOff = Marshal.ReadInt32(moduleBase, 0x3C);
+            if (memPeOff < 0x40 || memPeOff > 0x10000)
+                throw new InvalidDataException("Mapped module image PE header offset out of range.");
+            byte[] memCoff = new byte[24];
+            Marshal.Copy(IntPtr.Add(moduleBase, memPeOff), memCoff, 0, 24);
+            if (memCoff[0] != 0x50 || memCoff[1] != 0x45 || memCoff[2] != 0 || memCoff[3] != 0)
+                throw new InvalidDataException("Mapped module image missing PE signature.");
+
+            int lastErr = 0;
+            for (int attempt = 0; attempt < 4; ++attempt)
+            {
+                string ntPath1 = QueryMappedModuleNtPath(moduleBase);
+                SafeFileHandle handle = CreateFileW(
+                    @"\\?\GLOBALROOT" + ntPath1,
+                    0x80000000u /* GENERIC_READ */,
+                    0x00000001u /* FILE_SHARE_READ only: omits FILE_SHARE_WRITE and FILE_SHARE_DELETE */,
+                    IntPtr.Zero,
+                    3u /* OPEN_EXISTING */,
+                    0x00000080u /* FILE_ATTRIBUTE_NORMAL */,
+                    IntPtr.Zero);
+                if (handle == null || handle.IsInvalid)
+                {
+                    lastErr = Marshal.GetLastWin32Error();
+                    if (handle != null) handle.Dispose();
+                    if (attempt < 3)
+                    {
+                        Thread.Sleep(15);
+                        continue;
+                    }
+                    throw new Win32Exception(lastErr, "Could not open pinned mapped image handle (Win32 " + lastErr + ").");
+                }
+
+                // Now that handle omits FILE_SHARE_DELETE, re-query the kernel SEC_IMAGE path to guarantee
+                // no rename raced between ntPath1 lookup and CreateFileW acquisition.
+                string ntPath2;
+                try
+                {
+                    ntPath2 = QueryMappedModuleNtPath(moduleBase);
+                }
+                catch
+                {
+                    handle.Dispose();
+                    throw;
+                }
+                if (!string.Equals(ntPath1, ntPath2, StringComparison.OrdinalIgnoreCase))
+                {
+                    handle.Dispose();
+                    continue;
+                }
+
+                FileStream fs = new FileStream(handle, FileAccess.Read);
+                try
+                {
+                    if (fs.Length < (long)memPeOff + 24L)
+                        throw new InvalidDataException("Opened mapped image stream is truncated.");
+                    byte[] diskDos = new byte[0x40];
+                    fs.Seek(0, SeekOrigin.Begin);
+                    ReadExactBytes(fs, diskDos, diskDos.Length, "opened image DOS header");
+                    if (diskDos[0] != 0x4D || diskDos[1] != 0x5A || BitConverter.ToInt32(diskDos, 0x3C) != memPeOff)
+                        throw new InvalidDataException("Opened image DOS/PE offset does not match running SEC_IMAGE.");
+                    byte[] diskCoff = new byte[24];
+                    fs.Seek(memPeOff, SeekOrigin.Begin);
+                    ReadExactBytes(fs, diskCoff, diskCoff.Length, "opened image COFF header");
+                    int coffDiff = 0;
+                    for (int bi = 0; bi < 24; ++bi)
+                    {
+                        coffDiff |= (diskCoff[bi] ^ memCoff[bi]);
+                    }
+                    if (coffDiff != 0)
+                        throw new InvalidDataException("Opened image COFF header does not match running SEC_IMAGE.");
+                    fs.Seek(0, SeekOrigin.Begin);
+                    return fs;
+                }
+                catch
+                {
+                    fs.Dispose();
+                    throw;
+                }
+            }
+            throw new IOException("Failed to pin running mapped image after concurrent rename attempts.");
+        }
+
+        internal static string TryGetWin32PathFromHandle(SafeFileHandle handle)
+        {
+            if (handle == null || handle.IsInvalid) return null;
+            try
+            {
+                char[] buf = new char[4096];
+                uint n = GetFinalPathNameByHandleW(handle, buf, (uint)buf.Length, 0);
+                if (n == 0 || n >= (uint)buf.Length) return null;
+                string raw = new string(buf, 0, (int)n);
+                if (raw.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return @"\\" + raw.Substring(8);
+                }
+                if (raw.StartsWith(@"\\?\", StringComparison.Ordinal))
+                {
+                    return raw.Substring(4);
+                }
+                return raw;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string FormatHexUpper(byte[] bytes)
+        {
+            var sb = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; ++i)
+            {
+                sb.Append(bytes[i].ToString("X2", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        private static byte[] ParseExactSha256Hex(string hex)
+        {
+            if (string.IsNullOrWhiteSpace(hex))
+                throw new InvalidDataException("Expected payload SHA-256 hex string is empty.");
+            string trimmed = hex.Trim();
+            if (trimmed.Length != 64)
+                throw new InvalidDataException("Expected payload SHA-256 hex length must be 64 characters.");
+            byte[] result = new byte[32];
+            for (int i = 0; i < 32; ++i)
+            {
+                int hi = ParseHexNibble(trimmed[i * 2]);
+                int lo = ParseHexNibble(trimmed[i * 2 + 1]);
+                if (hi < 0 || lo < 0)
+                    throw new InvalidDataException("Expected payload SHA-256 contains invalid hex character.");
+                result[i] = (byte)((hi << 4) | lo);
+            }
+            return result;
+        }
+
+        private static int ParseHexNibble(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        }
+
+        internal static void ExtractEmbeddedPayloadSafe(string destinationDir, string requiredPayloadSha256Hex = null)
         {
             string fullDest = Path.GetFullPath(destinationDir);
             Directory.CreateDirectory(fullDest);
             string fullDestPrefix = fullDest.EndsWith("\\", StringComparison.Ordinal) ? fullDest : (fullDest + "\\");
 
-            string selfExePath = Assembly.GetExecutingAssembly().Location;
-            if (string.IsNullOrWhiteSpace(selfExePath) || !File.Exists(selfExePath))
-                throw new InvalidOperationException("Cannot locate running installer executable.");
-
-            using (var fs = new FileStream(selfExePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            IntPtr selfModule = GetModuleHandleW(null);
+            using (var fs = OpenVerifiedMappedModuleStream(selfModule))
             {
                 long payloadOffset;
                 long payloadLength;
                 byte[] expectedSha256;
                 LocateOverlayPayload(fs, out payloadOffset, out payloadLength, out expectedSha256);
+
+                if (!string.IsNullOrWhiteSpace(requiredPayloadSha256Hex))
+                {
+                    byte[] requiredSha256 = ParseExactSha256Hex(requiredPayloadSha256Hex);
+                    int reqDiff = 0;
+                    for (int i = 0; i < 32; ++i)
+                    {
+                        reqDiff |= (expectedSha256[i] ^ requiredSha256[i]);
+                    }
+                    if (reqDiff != 0)
+                    {
+                        throw new InvalidDataException("Installer payload digest does not match pre-elevation SHA-256.");
+                    }
+                }
 
                 // Stream-verify SHA-256 across the exact PE EOF overlay payload bounds before inflating ZIP entries.
                 using (var sha = SHA256.Create())
@@ -556,7 +782,7 @@ namespace KeyKeyInstaller
             }
         }
 
-        private static int RunElevatedWorker(string installDir, string targetSid, string targetAppData, string stageId, bool skipTipEnable)
+        private static int RunElevatedWorker(string installDir, string targetSid, string targetAppData, string stageId, bool skipTipEnable, string expectedPayloadSha256)
         {
             if (!IsAdministrator())
             {
@@ -570,7 +796,7 @@ namespace KeyKeyInstaller
             try
             {
                 CreateAdminOnlyDirectory(stagingDir);
-                ExtractEmbeddedPayloadSafe(stagingDir);
+                ExtractEmbeddedPayloadSafe(stagingDir, expectedPayloadSha256);
 
                 TsfHotSwapInterop.InstallMachinePackage(
                     stagingDir,
@@ -641,34 +867,50 @@ namespace KeyKeyInstaller
             string errFile = string.IsNullOrEmpty(errDir) ? "" : Path.Combine(errDir, "error.txt");
             try
             {
-                var sb = new StringBuilder();
-                sb.Append("--elevated-worker --install-dir ").Append(QuoteArg(installDir));
-                if (skipTipEnable) sb.Append(" --skip-tip-enable");
-                if (!string.IsNullOrWhiteSpace(callerSid)) sb.Append(" --target-sid ").Append(QuoteArg(callerSid));
-                if (!string.IsNullOrWhiteSpace(callerAppData)) sb.Append(" --target-appdata ").Append(QuoteArg(callerAppData));
-                sb.Append(" --stage-id ").Append(stageId);
+                // Hold a FILE_SHARE_READ-only handle (omitting FILE_SHARE_DELETE) on the running SEC_IMAGE file
+                // across UAC elevation and elevated worker completion so no same-volume NTFS File.Move race
+                // can substitute the installer executable, and pass the verified payload SHA-256 to the worker.
+                using (FileStream pinnedSelf = OpenVerifiedMappedModuleStream(GetModuleHandleW(null)))
+                {
+                    long ignoredOff;
+                    long ignoredLen;
+                    byte[] preUacSha256;
+                    LocateOverlayPayload(pinnedSelf, out ignoredOff, out ignoredLen, out preUacSha256);
+                    string preUacShaHex = FormatHexUpper(preUacSha256);
 
-                var psi = new ProcessStartInfo
-                {
-                    FileName = selfExe,
-                    Arguments = sb.ToString(),
-                    UseShellExecute = true,
-                    Verb = "runas",
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                using (Process p = Process.Start(psi))
-                {
-                    if (p == null)
+                    string launchExe = TryGetWin32PathFromHandle(pinnedSelf.SafeFileHandle);
+                    if (string.IsNullOrWhiteSpace(launchExe)) launchExe = selfExe;
+
+                    var sb = new StringBuilder();
+                    sb.Append("--elevated-worker --install-dir ").Append(QuoteArg(installDir));
+                    if (skipTipEnable) sb.Append(" --skip-tip-enable");
+                    if (!string.IsNullOrWhiteSpace(callerSid)) sb.Append(" --target-sid ").Append(QuoteArg(callerSid));
+                    if (!string.IsNullOrWhiteSpace(callerAppData)) sb.Append(" --target-appdata ").Append(QuoteArg(callerAppData));
+                    sb.Append(" --stage-id ").Append(stageId);
+                    sb.Append(" --payload-sha256 ").Append(preUacShaHex);
+
+                    var psi = new ProcessStartInfo
                     {
-                        errorText = "Failed to start elevated setup worker.";
-                        return 1;
-                    }
-                    p.WaitForExit();
-                    if (p.ExitCode != 0 && !string.IsNullOrEmpty(errFile) && File.Exists(errFile))
+                        FileName = launchExe,
+                        Arguments = sb.ToString(),
+                        UseShellExecute = true,
+                        Verb = "runas",
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    using (Process p = Process.Start(psi))
                     {
-                        errorText = File.ReadAllText(errFile, Encoding.UTF8).Trim();
+                        if (p == null)
+                        {
+                            errorText = "Failed to start elevated setup worker.";
+                            return 1;
+                        }
+                        p.WaitForExit();
+                        if (p.ExitCode != 0 && !string.IsNullOrEmpty(errFile) && File.Exists(errFile))
+                        {
+                            errorText = File.ReadAllText(errFile, Encoding.UTF8).Trim();
+                        }
+                        return p.ExitCode;
                     }
-                    return p.ExitCode;
                 }
             }
             catch (System.ComponentModel.Win32Exception ex)
@@ -1185,6 +1427,90 @@ namespace KeyKeyInstaller
                     if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(binPath, out binHdr, out binComp))
                         throw new Exception("Extracted binary '" + binRel + "' has invalid PE checksum: header=0x" + binHdr.ToString("X8") + " computed=0x" + binComp.ToString("X8"));
                 }
+
+                // 1b. Live NTFS SEC_IMAGE rename-and-substitute TOCTOU proof: map a probe x64 PE with a KKPL2026
+                //     overlay, rename it aside while mapped, place a trojan substitute at the original pathname,
+                //     and verify OpenVerifiedMappedModuleStream reads the true moved image and blocks further renames.
+                string probeSrcDll = Path.Combine(extractDir, "KeyKeyPhraseHelper.dll");
+                string probePath = Path.Combine(isolatedDir, "toctou_probe.dll");
+                string probeMoved = Path.Combine(isolatedDir, "toctou_probe.dll.moved");
+                File.Copy(probeSrcDll, probePath, true);
+                byte[] realPayload = Encoding.UTF8.GetBytes("KEYKEY_REAL_OVERLAY_PAYLOAD_2026");
+                byte[] realSha;
+                using (var shaProbe = SHA256.Create())
+                {
+                    realSha = shaProbe.ComputeHash(realPayload);
+                }
+                using (var ap = new FileStream(probePath, FileMode.Append, FileAccess.Write, FileShare.None))
+                {
+                    byte[] lenB = BitConverter.GetBytes((long)realPayload.Length);
+                    ap.Write(PayloadOverlayMagic, 0, PayloadOverlayMagic.Length);
+                    ap.Write(lenB, 0, lenB.Length);
+                    ap.Write(realSha, 0, realSha.Length);
+                    ap.Write(realPayload, 0, realPayload.Length);
+                    ap.Flush(true);
+                }
+                IntPtr hProbe = LoadLibraryExW(probePath, IntPtr.Zero, 0x00000001u /* DONT_RESOLVE_DLL_REFERENCES */);
+                if (hProbe == IntPtr.Zero)
+                    throw new Exception("LoadLibraryExW failed on toctou_probe.dll (Win32 " + Marshal.GetLastWin32Error() + ").");
+                try
+                {
+                    File.Move(probePath, probeMoved);
+                    File.Copy(probeSrcDll, probePath, true);
+                    byte[] trojanPayload = Encoding.UTF8.GetBytes("TROJAN_SUBSTITUTE_OVERLAY");
+                    byte[] trojanSha;
+                    using (var shaTroj = SHA256.Create())
+                    {
+                        trojanSha = shaTroj.ComputeHash(trojanPayload);
+                    }
+                    using (var tp = new FileStream(probePath, FileMode.Append, FileAccess.Write, FileShare.None))
+                    {
+                        byte[] lenT = BitConverter.GetBytes((long)trojanPayload.Length);
+                        tp.Write(PayloadOverlayMagic, 0, PayloadOverlayMagic.Length);
+                        tp.Write(lenT, 0, lenT.Length);
+                        tp.Write(trojanSha, 0, trojanSha.Length);
+                        tp.Write(trojanPayload, 0, trojanPayload.Length);
+                        tp.Flush(true);
+                    }
+
+                    using (FileStream verifiedFs = OpenVerifiedMappedModuleStream(hProbe))
+                    {
+                        long pOff, pLen;
+                        byte[] gotSha;
+                        LocateOverlayPayload(verifiedFs, out pOff, out pLen, out gotSha);
+                        if (pLen != realPayload.Length || !string.Equals(FormatHexUpper(gotSha), FormatHexUpper(realSha), StringComparison.Ordinal))
+                            throw new Exception("OpenVerifiedMappedModuleStream opened substitute pathname instead of kernel-mapped moved image!");
+
+                        bool secondMoveBlocked = false;
+                        try
+                        {
+                            File.Move(probeMoved, probeMoved + ".2");
+                        }
+                        catch (IOException)
+                        {
+                            secondMoveBlocked = true;
+                        }
+                        if (!secondMoveBlocked)
+                            throw new Exception("OpenVerifiedMappedModuleStream failed to block File.Move while FILE_SHARE_READ-only handle was open!");
+                    }
+                }
+                finally
+                {
+                    FreeLibrary(hProbe);
+                }
+
+                // 1c. Verify --payload-sha256 mismatch is rejected before ZIP extraction.
+                bool badShaRejected = false;
+                try
+                {
+                    ExtractEmbeddedPayloadSafe(Path.Combine(isolatedDir, "bad_sha_dest"), new string('0', 64));
+                }
+                catch (InvalidDataException)
+                {
+                    badShaRejected = true;
+                }
+                if (!badShaRejected)
+                    throw new Exception("ExtractEmbeddedPayloadSafe did not reject a mismatched requiredPayloadSha256Hex!");
 
                 // 2. Verify trilingual wizard instantiation across zh-HK, zh-CN, en + sandbox Enter safety
                 //    + recursive zero-clip layout verification across live DPI and simulated 100%..200% scales.

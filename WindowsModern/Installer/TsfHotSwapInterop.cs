@@ -4416,10 +4416,122 @@ namespace KeyKeyWinNative
             }
         }
 
+        private const string GlobalInstallLifecycleMutexName = @"Global\KeyKeyWin_InstallLifecycle_v1";
+        private const string LocalInstallLifecycleMutexName = @"Local\KeyKeyWin_InstallLifecycle_v1";
+
+        private static bool IsCurrentTokenAdminOrSystem()
+        {
+            try
+            {
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    if (id == null) return false;
+                    if (id.User != null && id.User.IsWellKnown(WellKnownSidType.LocalSystemSid)) return true;
+                    return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Serializes InstallMachinePackage, UninstallMachinePackage, and post-exit --cleanup-worker qe/qd deletion
+        // so a same-version reinstall's KeyKeyUninstall.exe is never deleted before InstallLocation is published.
+        // Elevated/SYSTEM processes exclusively use an Admin+SYSTEM-only Global\ mutex (never splitting onto Local\
+        // and blocking Medium-IL squatting); non-elevated self-tests exclusively use Local\ so parent and child
+        // non-elevated workers share the exact same kernel object.
+        public static Mutex TryAcquireInstallLifecycleMutex(int timeoutMs, out bool acquired)
+        {
+            acquired = false;
+            Mutex mutex = null;
+            try
+            {
+                if (IsCurrentTokenAdminOrSystem())
+                {
+                    var mSec = new MutexSecurity();
+                    mSec.SetAccessRuleProtection(true, false);
+                    mSec.AddAccessRule(new MutexAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                        MutexRights.FullControl,
+                        AccessControlType.Allow));
+                    mSec.AddAccessRule(new MutexAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                        MutexRights.FullControl,
+                        AccessControlType.Allow));
+                    bool createdNew;
+                    mutex = new Mutex(false, GlobalInstallLifecycleMutexName, out createdNew, mSec);
+                }
+                else
+                {
+                    bool createdLocal;
+                    mutex = new Mutex(false, LocalInstallLifecycleMutexName, out createdLocal);
+                }
+
+                try
+                {
+                    acquired = mutex.WaitOne(timeoutMs, false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquired = true;
+                }
+
+                if (!acquired)
+                {
+                    mutex.Dispose();
+                    return null;
+                }
+                return mutex;
+            }
+            catch
+            {
+                if (mutex != null)
+                {
+                    try { mutex.Dispose(); } catch { }
+                }
+                acquired = false;
+                return null;
+            }
+        }
+
         // Canonical elevated machine installation orchestrator shared by KeyKeyWin-Setup-*.exe
         // (direct compiled execution with zero hidden scripting, runtime compilation, WSH, WMI, or shell-host kills)
         // and Install-KeyKeyWin.ps1.
         public static string InstallMachinePackage(
+            string sourceDir,
+            string installDir,
+            string displayVersion,
+            string targetUserSid,
+            string targetUserAppData,
+            bool skipLanguageListUpdate,
+            Action<string> ensureSmartCantonesePlistDefaults)
+        {
+            bool lifeHeld;
+            Mutex lifeMutex = TryAcquireInstallLifecycleMutex(120000, out lifeHeld);
+            if (!lifeHeld || lifeMutex == null)
+            {
+                throw new TimeoutException("Another KeyKeyWin installation or uninstallation is currently in progress.");
+            }
+            try
+            {
+                return InstallMachinePackageCore(
+                    sourceDir,
+                    installDir,
+                    displayVersion,
+                    targetUserSid,
+                    targetUserAppData,
+                    skipLanguageListUpdate,
+                    ensureSmartCantonesePlistDefaults);
+            }
+            finally
+            {
+                try { lifeMutex.ReleaseMutex(); } catch { }
+                lifeMutex.Dispose();
+            }
+        }
+
+        private static string InstallMachinePackageCore(
             string sourceDir,
             string installDir,
             string displayVersion,
@@ -4810,30 +4922,108 @@ namespace KeyKeyWinNative
         {
             if (userHiveRoot == null) return new string[0];
             var owned = new List<string>();
-            using (RegistryKey upKey = userHiveRoot.OpenSubKey(@"Control Panel\International\User Profile", false))
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] profileRoots = new string[]
             {
-                if (upKey == null) return new string[0];
-                string[] subNames = upKey.GetSubKeyNames();
-                for (int i = 0; i < subNames.Length; ++i)
+                @"Control Panel\International\User Profile",
+                @"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile"
+            };
+            for (int ri = 0; ri < profileRoots.Length; ++ri)
+            {
+                using (RegistryKey upKey = userHiveRoot.OpenSubKey(profileRoots[ri], false))
                 {
-                    string subName = subNames[i];
-                    if (!IsHkFamilyLangTag(subName) && !IsTwFamilyLangTag(subName)) continue;
-                    using (RegistryKey langSub = upKey.OpenSubKey(subName, false))
+                    if (upKey == null) continue;
+                    string[] subNames = upKey.GetSubKeyNames();
+                    for (int i = 0; i < subNames.Length; ++i)
                     {
-                        if (langSub == null) continue;
-                        string[] valNames = langSub.GetValueNames();
-                        for (int vi = 0; vi < valNames.Length; ++vi)
+                        string subName = subNames[i];
+                        if (!IsHkFamilyLangTag(subName) && !IsTwFamilyLangTag(subName)) continue;
+                        if (seen.Contains(subName)) continue;
+                        using (RegistryKey langSub = upKey.OpenSubKey(subName, false))
                         {
-                            if (MatchesTipClsidOrKeyKey(valNames[vi], tipClsid))
+                            if (langSub == null) continue;
+                            string[] valNames = langSub.GetValueNames();
+                            for (int vi = 0; vi < valNames.Length; ++vi)
                             {
-                                owned.Add(subName);
-                                break;
+                                if (MatchesTipClsidOrKeyKey(valNames[vi], tipClsid))
+                                {
+                                    seen.Add(subName);
+                                    owned.Add(subName);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
             return owned.ToArray();
+        }
+
+        private static string[] ReadUserProfileLanguages(RegistryKey userHiveRoot)
+        {
+            if (userHiveRoot == null) return new string[0];
+            using (RegistryKey upKey = userHiveRoot.OpenSubKey(@"Control Panel\International\User Profile", false))
+            {
+                if (upKey == null) return new string[0];
+                object rawLangs = upKey.GetValue("Languages", null);
+                var result = new List<string>();
+                if (rawLangs is string[])
+                {
+                    string[] arr = (string[])rawLangs;
+                    for (int i = 0; i < arr.Length; ++i)
+                    {
+                        if (!string.IsNullOrEmpty(arr[i])) result.Add(arr[i]);
+                    }
+                }
+                else if (rawLangs is string && !string.IsNullOrWhiteSpace((string)rawLangs))
+                {
+                    result.Add((string)rawLangs);
+                }
+                return result.ToArray();
+            }
+        }
+
+        private static void InsertLanguagePreservingOrder(List<string> langList, string langTag, string[] preTearDownLanguages)
+        {
+            if (string.IsNullOrWhiteSpace(langTag) || ContainsIgnoreCase(langList, langTag)) return;
+            if (preTearDownLanguages != null && preTearDownLanguages.Length > 0)
+            {
+                int origIdx = -1;
+                for (int i = 0; i < preTearDownLanguages.Length; ++i)
+                {
+                    if (string.Equals(preTearDownLanguages[i], langTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        origIdx = i;
+                        break;
+                    }
+                }
+                if (origIdx >= 0)
+                {
+                    for (int p = origIdx - 1; p >= 0; --p)
+                    {
+                        for (int li = 0; li < langList.Count; ++li)
+                        {
+                            if (string.Equals(langList[li], preTearDownLanguages[p], StringComparison.OrdinalIgnoreCase))
+                            {
+                                langList.Insert(li + 1, langTag);
+                                return;
+                            }
+                        }
+                    }
+                    for (int n = origIdx + 1; n < preTearDownLanguages.Length; ++n)
+                    {
+                        for (int li = 0; li < langList.Count; ++li)
+                        {
+                            if (string.Equals(langList[li], preTearDownLanguages[n], StringComparison.OrdinalIgnoreCase))
+                            {
+                                langList.Insert(li, langTag);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            langList.Add(langTag);
         }
 
         private sealed class FallbackTipTarget
@@ -4852,7 +5042,8 @@ namespace KeyKeyWinNative
             string fallbackTwTip = "",
             string foreignUserSid = "",
             string[] preRemovedLangSubKeys = null,
-            string[] pendingFallbackSubKeys = null)
+            string[] pendingFallbackSubKeys = null,
+            string[] preTearDownLanguages = null)
         {
             if (userHiveRoot == null) throw new ArgumentNullException("userHiveRoot");
 
@@ -4934,7 +5125,34 @@ namespace KeyKeyWinNative
                     }
                 }
 
-                string[] allSubNames = upKey.GetSubKeyNames();
+                var allSubNameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var allSubNameList = new List<string>();
+                Action<string[]> addCandidates = arr =>
+                {
+                    if (arr == null) return;
+                    for (int ci = 0; ci < arr.Length; ++ci)
+                    {
+                        string s = arr[ci];
+                        if (!string.IsNullOrWhiteSpace(s) && allSubNameSet.Add(s))
+                        {
+                            allSubNameList.Add(s);
+                        }
+                    }
+                };
+                addCandidates(upKey.GetSubKeyNames());
+                try
+                {
+                    using (RegistryKey mirrorRoot = userHiveRoot.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile", false))
+                    {
+                        if (mirrorRoot != null) addCandidates(mirrorRoot.GetSubKeyNames());
+                    }
+                }
+                catch { }
+                addCandidates(preRemovedLangSubKeys);
+                addCandidates(pendingFallbackSubKeys);
+
+                string[] allSubNames = allSubNameList.ToArray();
                 bool hasHkFamilyProfile = false;
                 for (int i = 0; i < allSubNames.Length; ++i)
                 {
@@ -4942,6 +5160,17 @@ namespace KeyKeyWinNative
                     {
                         hasHkFamilyProfile = true;
                         break;
+                    }
+                }
+                if (!hasHkFamilyProfile)
+                {
+                    for (int i = 0; i < langList.Count; ++i)
+                    {
+                        if (IsHkFamilyLangTag(langList[i]))
+                        {
+                            hasHkFamilyProfile = true;
+                            break;
+                        }
                     }
                 }
 
@@ -4955,7 +5184,7 @@ namespace KeyKeyWinNative
                     if (!isHk && !isTw) continue;
 
                     string fbTip = isHk ? fallbackHkTip : fallbackTwTip;
-                    int remainingTips = 0;
+                    var survivingTipIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     bool removedKeyKeyTip = false;
                     bool isPendingFallback = false;
 
@@ -5006,7 +5235,7 @@ namespace KeyKeyWinNative
                                     {
                                         continue;
                                     }
-                                    remainingTips++;
+                                    survivingTipIds.Add(vName);
                                 }
                             }
                         }
@@ -5025,6 +5254,21 @@ namespace KeyKeyWinNative
                                     if (MatchesTipClsidOrKeyKey(mNames[vi], tipClsid))
                                     {
                                         mirrorSub.DeleteValue(mNames[vi], false);
+                                        removedKeyKeyTip = true;
+                                    }
+                                }
+                                string[] mirrorRemaining = mirrorSub.GetValueNames();
+                                for (int vi = 0; vi < mirrorRemaining.Length; ++vi)
+                                {
+                                    string mvName = mirrorRemaining[vi];
+                                    if (Regex.IsMatch(mvName, @"^[0-9A-Fa-f]{4}:"))
+                                    {
+                                        if (isPendingFallback && !string.IsNullOrWhiteSpace(fbTip) &&
+                                            string.Equals(mvName, fbTip, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            continue;
+                                        }
+                                        survivingTipIds.Add(mvName);
                                     }
                                 }
                             }
@@ -5032,19 +5276,30 @@ namespace KeyKeyWinNative
                     }
                     catch { }
 
+                    int remainingTips = survivingTipIds.Count;
                     if (hasPreloadImm320404 && (isHk || !hasHkFamilyProfile))
                     {
                         remainingTips++;
                     }
 
-                    bool canPrune = (langList.Count > 1) && ((isHk && addedZhHk == 1) || (isTw && addedZhTw == 1));
+                    int otherLangCount = 0;
+                    for (int li = 0; li < langList.Count; ++li)
+                    {
+                        if (!string.Equals(langList[li], subName, StringComparison.OrdinalIgnoreCase) &&
+                            !ContainsIgnoreCase(removedLangs, langList[li]))
+                        {
+                            otherLangCount++;
+                        }
+                    }
+
+                    bool canPrune = (otherLangCount >= 1) && ((isHk && addedZhHk == 1) || (isTw && addedZhTw == 1));
                     if (remainingTips == 0)
                     {
                         if (canPrune && !isPendingFallback)
                         {
                             removedLangs.Add(subName);
                         }
-                        else if (removedKeyKeyTip || isPendingFallback)
+                        else if (removedKeyKeyTip || isPendingFallback || (otherLangCount == 0 && ContainsIgnoreCase(langList, subName)))
                         {
                             if (!string.IsNullOrWhiteSpace(fbTip))
                             {
@@ -5054,7 +5309,7 @@ namespace KeyKeyWinNative
                     }
                 }
 
-                if (removedLangs.Count > 0 && langList.Count > 1)
+                if (removedLangs.Count > 0)
                 {
                     var filtered = new List<string>();
                     for (int li = 0; li < langList.Count; ++li)
@@ -5064,9 +5319,25 @@ namespace KeyKeyWinNative
                             filtered.Add(langList[li]);
                         }
                     }
-                    if (filtered.Count >= 1 && filtered.Count < langList.Count)
+                    if (filtered.Count >= 1)
                     {
-                        upKey.SetValue("Languages", filtered.ToArray(), RegistryValueKind.MultiString);
+                        if (filtered.Count < langList.Count)
+                        {
+                            upKey.SetValue("Languages", filtered.ToArray(), RegistryValueKind.MultiString);
+                            try
+                            {
+                                using (RegistryKey mirrorRootW = userHiveRoot.OpenSubKey(
+                                    @"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile", true))
+                                {
+                                    if (mirrorRootW != null && mirrorRootW.GetValue("Languages", null) != null)
+                                    {
+                                        mirrorRootW.SetValue("Languages", filtered.ToArray(), RegistryValueKind.MultiString);
+                                    }
+                                }
+                            }
+                            catch { }
+                            langList = filtered;
+                        }
                         for (int ri = 0; ri < removedLangs.Count; ++ri)
                         {
                             string rem = removedLangs[ri];
@@ -5086,7 +5357,24 @@ namespace KeyKeyWinNative
                 for (int fi = 0; fi < fallbackTargets.Count; ++fi)
                 {
                     FallbackTipTarget fb = fallbackTargets[fi];
-                    using (RegistryKey langSub = upKey.OpenSubKey(fb.SubName, true))
+                    if (!ContainsIgnoreCase(langList, fb.SubName))
+                    {
+                        InsertLanguagePreservingOrder(langList, fb.SubName, preTearDownLanguages);
+                        upKey.SetValue("Languages", langList.ToArray(), RegistryValueKind.MultiString);
+                        try
+                        {
+                            using (RegistryKey mirrorRootW = userHiveRoot.OpenSubKey(
+                                @"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile", true))
+                            {
+                                if (mirrorRootW != null && mirrorRootW.GetValue("Languages", null) != null)
+                                {
+                                    mirrorRootW.SetValue("Languages", langList.ToArray(), RegistryValueKind.MultiString);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    using (RegistryKey langSub = upKey.CreateSubKey(fb.SubName))
                     {
                         if (langSub != null)
                         {
@@ -5427,6 +5715,7 @@ namespace KeyKeyWinNative
                 ReadUserKeyKeyMarkers(Registry.CurrentUser, out addedZhHk, out addedZhTw, out pendingFallback);
 
                 string[] preOwned = GetKeyKeyOwnedUserProfileLangSubKeys(Registry.CurrentUser, TipClsidStr);
+                string[] preLangs = ReadUserProfileLanguages(Registry.CurrentUser);
                 try
                 {
                     ReleaseActiveKeyKeyTip(TipIdHk, TipIdTw, userKeyKeyDir);
@@ -5446,7 +5735,8 @@ namespace KeyKeyWinNative
                     MsBopomofoTwTipId,
                     "",
                     preOwned,
-                    pendingFallback);
+                    pendingFallback,
+                    preLangs);
 
                 try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\KeyKeyWin", false); } catch { }
             }
@@ -5460,6 +5750,7 @@ namespace KeyKeyWinNative
                         string[] pendingFallback;
                         ReadUserKeyKeyMarkers(userHiveKey, out addedZhHk, out addedZhTw, out pendingFallback);
                         string[] preOwned = GetKeyKeyOwnedUserProfileLangSubKeys(userHiveKey, TipClsidStr);
+                        string[] preLangs = ReadUserProfileLanguages(userHiveKey);
 
                         InputTipInterop.InstallLayoutOrTipUserReg(resolvedSid, "SYSTEM", "SOFTWARE", TipIdHk, IlotUninstall | IlotNoApplyToCurrentSession);
                         InputTipInterop.InstallLayoutOrTipUserReg(resolvedSid, "SYSTEM", "SOFTWARE", TipIdTw, IlotUninstall | IlotNoApplyToCurrentSession);
@@ -5473,7 +5764,8 @@ namespace KeyKeyWinNative
                             MsBopomofoTwTipId,
                             resolvedSid,
                             preOwned,
-                            pendingFallback);
+                            pendingFallback,
+                            preLangs);
 
                         try { userHiveKey.DeleteSubKeyTree(@"Software\KeyKeyWin", false); } catch { }
                     }
@@ -5950,7 +6242,7 @@ namespace KeyKeyWinNative
         }
 
         // Canonical elevated machine uninstallation orchestrator shared by KeyKeyUninstall.exe
-        // (100% compiled C#, zero PowerShell / zero icacls) and Uninstall-KeyKeyWin.ps1.
+        // (100% compiled C#, zero scripting / zero console spawns) and Uninstall-KeyKeyWin.ps1.
         public static UninstallMachineResult UninstallMachinePackage(
             string installDir,
             bool explicitInstallDir,
@@ -5962,6 +6254,45 @@ namespace KeyKeyWinNative
             string quarantineRoot = "",
             string excludeStageDir = "",
             Action<string> warningSink = null)
+        {
+            bool lifeHeld;
+            Mutex lifeMutex = TryAcquireInstallLifecycleMutex(120000, out lifeHeld);
+            if (!lifeHeld || lifeMutex == null)
+            {
+                throw new TimeoutException("Another KeyKeyWin installation or uninstallation is currently in progress.");
+            }
+            try
+            {
+                return UninstallMachinePackageCore(
+                    installDir,
+                    explicitInstallDir,
+                    targetUserSid,
+                    targetUserAppData,
+                    skipLanguageListUpdate,
+                    removeUserData,
+                    quietSelfExe,
+                    quarantineRoot,
+                    excludeStageDir,
+                    warningSink);
+            }
+            finally
+            {
+                try { lifeMutex.ReleaseMutex(); } catch { }
+                lifeMutex.Dispose();
+            }
+        }
+
+        private static UninstallMachineResult UninstallMachinePackageCore(
+            string installDir,
+            bool explicitInstallDir,
+            string targetUserSid,
+            string targetUserAppData,
+            bool skipLanguageListUpdate,
+            bool removeUserData,
+            string quietSelfExe,
+            string quarantineRoot,
+            string excludeStageDir,
+            Action<string> warningSink)
         {
             string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (string.IsNullOrWhiteSpace(winDir)) winDir = @"C:\Windows";

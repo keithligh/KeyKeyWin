@@ -299,6 +299,7 @@ namespace KeyKeyInstaller
             string callerSelfExePath = null;
             string callerInstallDirPath = null;
             string callerSelfExeSha256 = null;
+            long callerSelfExeMtimeTicks = 0;
             string quarantineDirPath = null;
             try
             {
@@ -314,6 +315,7 @@ namespace KeyKeyInstaller
                             callerSelfExePath = candidateSelfExe;
                             callerInstallDirPath = effectiveDir;
                             callerSelfExeSha256 = hashHex;
+                            try { callerSelfExeMtimeTicks = File.GetLastWriteTimeUtc(candidateSelfExe).Ticks; } catch { callerSelfExeMtimeTicks = 0; }
                         }
                     }
                 }
@@ -394,7 +396,8 @@ namespace KeyKeyInstaller
                     true,
                     true,
                     out ignoredSweeperDir,
-                    out ignoredSweeperExe))
+                    out ignoredSweeperExe,
+                    (exitCode == 0) ? callerSelfExeMtimeTicks : 0L))
                 {
                 }
             }
@@ -513,71 +516,98 @@ namespace KeyKeyInstaller
             string rawQpTk = Environment.GetEnvironmentVariable("KK_CLEANUP_QPARENT_TICKS");
             if (!string.IsNullOrWhiteSpace(rawQpTk)) long.TryParse(rawQpTk, NumberStyles.Integer, CultureInfo.InvariantCulture, out qpTk);
 
+            long qeMtimeTk = 0;
+            string rawQeMtimeTk = Environment.GetEnvironmentVariable("KK_CLEANUP_QUIET_MTIME_TICKS");
+            if (!string.IsNullOrWhiteSpace(rawQeMtimeTk)) long.TryParse(rawQeMtimeTk, NumberStyles.Integer, CultureInfo.InvariantCulture, out qeMtimeTk);
+
             bool qdAllowed = !string.IsNullOrWhiteSpace(qd) && !string.IsNullOrWhiteSpace(qe) && !string.IsNullOrWhiteSpace(qh);
 
             for (int i = 0; i < 40; ++i)
             {
                 Thread.Sleep(250);
-                bool reinstalled = false;
-                if (!string.IsNullOrWhiteSpace(qd))
+                bool needQuietCheck = (!string.IsNullOrWhiteSpace(qe) && !string.IsNullOrWhiteSpace(qh) && File.Exists(qe)) ||
+                                      (qdAllowed && !string.IsNullOrWhiteSpace(qd) && Directory.Exists(qd));
+                if (needQuietCheck)
                 {
-                    try
-                    {
-                        using (RegistryKey rk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                        using (RegistryKey uk = rk.OpenSubKey(UninstallRegPath, false))
-                        {
-                            if (uk != null)
-                            {
-                                string loc = uk.GetValue("InstallLocation") as string;
-                                if (!string.IsNullOrWhiteSpace(loc) &&
-                                    string.Equals(loc.TrimEnd('\\', '/'), qd.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                                {
-                                    reinstalled = true;
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }
-
-                if (!string.IsNullOrWhiteSpace(qe) && !string.IsNullOrWhiteSpace(qh) && File.Exists(qe))
-                {
-                    if (reinstalled)
-                    {
-                        qe = "";
-                        qdAllowed = false;
-                    }
-                    else
+                    bool lifeHeld;
+                    Mutex lifeMutex = TsfHotSwapInterop.TryAcquireInstallLifecycleMutex(0, out lifeHeld);
+                    if (lifeHeld && lifeMutex != null)
                     {
                         try
                         {
-                            string cur = ComputeFileSha256Hex(qe);
-                            if (string.Equals(cur, qh, StringComparison.OrdinalIgnoreCase))
+                            bool reinstalled = false;
+                            if (!string.IsNullOrWhiteSpace(qd))
                             {
-                                try { File.SetAttributes(qe, FileAttributes.Normal); } catch { }
-                                File.Delete(qe);
+                                try
+                                {
+                                    using (RegistryKey rk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                                    using (RegistryKey uk = rk.OpenSubKey(UninstallRegPath, false))
+                                    {
+                                        if (uk != null)
+                                        {
+                                            string loc = uk.GetValue("InstallLocation") as string;
+                                            if (!string.IsNullOrWhiteSpace(loc) &&
+                                                string.Equals(loc.TrimEnd('\\', '/'), qd.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                reinstalled = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
                             }
-                            else
+
+                            if (!string.IsNullOrWhiteSpace(qe) && !string.IsNullOrWhiteSpace(qh) && File.Exists(qe))
                             {
-                                qe = "";
-                                qdAllowed = false;
+                                if (reinstalled)
+                                {
+                                    qe = "";
+                                    qdAllowed = false;
+                                }
+                                else
+                                {
+                                    try
+                                    {
+                                        bool mtimeOk = true;
+                                        if (qeMtimeTk > 0)
+                                        {
+                                            mtimeOk = (File.GetLastWriteTimeUtc(qe).Ticks == qeMtimeTk);
+                                        }
+                                        string cur = mtimeOk ? ComputeFileSha256Hex(qe) : null;
+                                        if (mtimeOk && string.Equals(cur, qh, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            try { File.SetAttributes(qe, FileAttributes.Normal); } catch { }
+                                            File.Delete(qe);
+                                        }
+                                        else
+                                        {
+                                            qe = "";
+                                            qdAllowed = false;
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+
+                            if (qdAllowed && !string.IsNullOrWhiteSpace(qd) &&
+                                (string.IsNullOrWhiteSpace(qe) || !File.Exists(qe)) &&
+                                Directory.Exists(qd))
+                            {
+                                if (reinstalled)
+                                {
+                                    qdAllowed = false;
+                                }
+                                else
+                                {
+                                    try { Directory.Delete(qd, false); } catch { }
+                                }
                             }
                         }
-                        catch { }
-                    }
-                }
-
-                if (qdAllowed && !string.IsNullOrWhiteSpace(qd) &&
-                    (string.IsNullOrWhiteSpace(qe) || !File.Exists(qe)) &&
-                    Directory.Exists(qd))
-                {
-                    if (reinstalled)
-                    {
-                        qdAllowed = false;
-                    }
-                    else
-                    {
-                        try { Directory.Delete(qd, false); } catch { }
+                        finally
+                        {
+                            try { lifeMutex.ReleaseMutex(); } catch { }
+                            lifeMutex.Dispose();
+                        }
                     }
                 }
 
@@ -723,7 +753,8 @@ namespace KeyKeyInstaller
             bool requireQuarantineAdminAcl,
             bool requireStageAdminAcl,
             out string sweeperDirPath,
-            out string sweeperExePath)
+            out string sweeperExePath,
+            long quietSelfMtimeTicks = 0)
         {
             sweeperDirPath = null;
             sweeperExePath = null;
@@ -829,10 +860,16 @@ namespace KeyKeyInstaller
                     CreateNoWindow = true,
                     WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System)
                 };
+                long effectiveQeMtime = quietSelfMtimeTicks;
+                if (effectiveQeMtime <= 0 && !string.IsNullOrWhiteSpace(fullQuietExe) && File.Exists(fullQuietExe))
+                {
+                    try { effectiveQeMtime = File.GetLastWriteTimeUtc(fullQuietExe).Ticks; } catch { effectiveQeMtime = 0; }
+                }
                 psi.EnvironmentVariables["KK_CLEANUP_STAGE"] = fullStage;
                 psi.EnvironmentVariables["KK_CLEANUP_QUIET_EXE"] = fullQuietExe ?? "";
                 psi.EnvironmentVariables["KK_CLEANUP_QUIET_DIR"] = fullQuietDir ?? "";
                 psi.EnvironmentVariables["KK_CLEANUP_QUIET_SHA256"] = validSha256 ?? "";
+                psi.EnvironmentVariables["KK_CLEANUP_QUIET_MTIME_TICKS"] = (effectiveQeMtime > 0) ? effectiveQeMtime.ToString(CultureInfo.InvariantCulture) : "";
                 psi.EnvironmentVariables["KK_CLEANUP_QUARANTINE_DIR"] = fullQuarantineDir ?? "";
                 psi.EnvironmentVariables["KK_CLEANUP_QUARANTINE_TICKS"] = qrTicksStr;
                 psi.EnvironmentVariables["KK_CLEANUP_QPARENT_DIR"] = qpDir;
@@ -1073,6 +1110,8 @@ namespace KeyKeyInstaller
                     try
                     {
                         sweeper1 = ScheduleSelfCleanupCore(testStageDir, testQuietExe, testQuietInstall, exeHash, testQuarantineDir, isElevSelfTest, isElevSelfTest, out sweeper1Dir, out sweeper1Path);
+                        if (sweeper1 == null)
+                            throw new Exception("ScheduleSelfCleanupCore returned null for sweeper1.");
                         if (string.IsNullOrEmpty(sweeper1Dir) || !Path.GetFileName(sweeper1Dir).StartsWith("KeyKeyWin-Sweep-", StringComparison.OrdinalIgnoreCase))
                             throw new Exception("ScheduleSelfCleanupCore did not isolate sweeper EXE inside a KeyKeyWin-Sweep-<guid> directory.");
                         var childSw = Stopwatch.StartNew();
@@ -1109,6 +1148,8 @@ namespace KeyKeyInstaller
                     File.WriteAllText(untrustedQFile, "keep", new UTF8Encoding(false));
                     string sweeper3Dir, sweeper3Path;
                     Process sweeper3 = ScheduleSelfCleanupCore(testStageDir3, null, null, null, untrustedQChild, true, isElevSelfTest, out sweeper3Dir, out sweeper3Path);
+                    if (sweeper3 == null)
+                        throw new Exception("ScheduleSelfCleanupCore returned null for sweeper3.");
                     var untrustedSw = Stopwatch.StartNew();
                     while (untrustedSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir3))
                     {
@@ -1127,7 +1168,23 @@ namespace KeyKeyInstaller
                     File.WriteAllText(untrustedStageFile, "keep-stage", new UTF8Encoding(false));
                     string sweeper4Dir, sweeper4Path;
                     Process sweeper4 = ScheduleSelfCleanupCore(untrustedStageDir, null, null, null, null, true, true, out sweeper4Dir, out sweeper4Path);
-                    finishSweeper(sweeper4, sweeper4Dir, sweeper4Path);
+                    if (sweeper4 == null)
+                        throw new Exception("ScheduleSelfCleanupCore returned null for untrusted-stage preservation test (sweeper4).");
+                    bool sweeper4Exited = false;
+                    int sweeper4ExitCode = -1;
+                    try
+                    {
+                        sweeper4Exited = sweeper4.WaitForExit(15000);
+                        if (sweeper4Exited) sweeper4ExitCode = sweeper4.ExitCode;
+                    }
+                    finally
+                    {
+                        finishSweeper(sweeper4, sweeper4Dir, sweeper4Path);
+                    }
+                    if (!sweeper4Exited)
+                        throw new Exception("sweeper4 (--cleanup-worker) did not exit within 15s during untrusted-stage preservation test.");
+                    if (sweeper4ExitCode != 0)
+                        throw new Exception("sweeper4 (--cleanup-worker) exited with non-zero status " + sweeper4ExitCode + " during untrusted-stage preservation test.");
                     if (!File.Exists(untrustedStageFile) || !Directory.Exists(untrustedStageDir))
                         throw new Exception("RunCleanupWorkerFromEnv erroneously deleted an untrusted inherited-ACL stage directory when requireStageAdminAcl=true.");
 
@@ -1140,6 +1197,8 @@ namespace KeyKeyInstaller
                     File.WriteAllText(testReinstallExe, "exe-new-reinstall-v2", new UTF8Encoding(false));
                     string sweeper2Dir, sweeper2Path;
                     Process sweeper2 = ScheduleSelfCleanupCore(testStageDir2, testReinstallExe, testReinstallDir, exeHash, null, true, isElevSelfTest, out sweeper2Dir, out sweeper2Path);
+                    if (sweeper2 == null)
+                        throw new Exception("ScheduleSelfCleanupCore returned null for sweeper2.");
                     var guardSw = Stopwatch.StartNew();
                     while (guardSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir2))
                     {
@@ -1150,6 +1209,65 @@ namespace KeyKeyInstaller
                         throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir2 within 25s.");
                     if (!File.Exists(testReinstallExe))
                         throw new Exception("ScheduleSelfCleanupCore erroneously deleted a replacement KeyKeyUninstall.exe whose SHA-256 did not match!");
+
+                    // Verify same-version reinstall serialization (lifecycle mutex + mtime guard) preserves an
+                    // identical-SHA-256 KeyKeyUninstall.exe staged before InstallLocation is written.
+                    string testStageDir5 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-sameverguard");
+                    string sameVerDir = Path.Combine(isolatedDir, "SameVerReinstallSim");
+                    string sameVerExe = Path.Combine(sameVerDir, "KeyKeyUninstall.exe");
+                    if (isElevSelfTest) TsfHotSwapInterop.CreateAdminOnlyDirectory(testStageDir5); else Directory.CreateDirectory(testStageDir5);
+                    Directory.CreateDirectory(sameVerDir);
+                    File.WriteAllText(sameVerExe, "exe-v1", new UTF8Encoding(false));
+                    long sameVerMtime0 = File.GetLastWriteTimeUtc(sameVerExe).Ticks;
+                    bool simInstallHeld;
+                    Mutex simInstallMutex = TsfHotSwapInterop.TryAcquireInstallLifecycleMutex(5000, out simInstallHeld);
+                    if (!simInstallHeld || simInstallMutex == null)
+                        throw new Exception("Failed to acquire install lifecycle mutex for sweeper5 same-version reinstall test.");
+                    string sweeper5Dir = null, sweeper5Path = null;
+                    Process sweeper5 = null;
+                    bool sweeper5Exited = false;
+                    int sweeper5ExitCode = -1;
+                    try
+                    {
+                        sweeper5 = ScheduleSelfCleanupCore(
+                            testStageDir5, sameVerExe, sameVerDir, exeHash, null, true, isElevSelfTest,
+                            out sweeper5Dir, out sweeper5Path, sameVerMtime0);
+                        if (sweeper5 == null)
+                            throw new Exception("ScheduleSelfCleanupCore returned null for sweeper5.");
+                        // Wait until sweeper5 finishes startup and completes stageDir5 deletion (proving the worker
+                        // is actively polling!) while still holding simInstallMutex, proving sameVerExe survives.
+                        var s5StageSw = Stopwatch.StartNew();
+                        while (s5StageSw.ElapsedMilliseconds < 10000 && Directory.Exists(testStageDir5))
+                        {
+                            Thread.Sleep(100);
+                        }
+                        if (Directory.Exists(testStageDir5))
+                            throw new Exception("sweeper5 did not remove testStageDir5 while simInstallMutex was held.");
+                        Thread.Sleep(550);
+                        if (!File.Exists(sameVerExe))
+                            throw new Exception("sweeper5 deleted same-hash KeyKeyUninstall.exe while install lifecycle mutex was held!");
+                        File.SetLastWriteTimeUtc(sameVerExe, new DateTime(sameVerMtime0 + TimeSpan.FromSeconds(2).Ticks, DateTimeKind.Utc));
+                    }
+                    finally
+                    {
+                        try { simInstallMutex.ReleaseMutex(); } catch { }
+                        simInstallMutex.Dispose();
+                    }
+                    try
+                    {
+                        sweeper5Exited = sweeper5.WaitForExit(15000);
+                        if (sweeper5Exited) sweeper5ExitCode = sweeper5.ExitCode;
+                    }
+                    finally
+                    {
+                        finishSweeper(sweeper5, sweeper5Dir, sweeper5Path);
+                    }
+                    if (!sweeper5Exited || sweeper5ExitCode != 0)
+                        throw new Exception("sweeper5 did not exit cleanly after mutex release (exited=" + sweeper5Exited + ", rc=" + sweeper5ExitCode + ").");
+                    if (Directory.Exists(testStageDir5))
+                        throw new Exception("sweeper5 did not remove testStageDir5 after mutex release.");
+                    if (!File.Exists(sameVerExe))
+                        throw new Exception("sweeper5 erroneously deleted same-hash KeyKeyUninstall.exe after same-version reinstall timestamp advanced!");
 
                     // Verify unified TsfHotSwapInterop atomic CreateDirectoryW rejects pre-existing dirs (TOCTOU guard)
                     // and cross-session eviction event ACL includes Authenticated Users (OTS UAC) + S-1-15-2-1.
@@ -1671,6 +1789,95 @@ namespace KeyKeyInstaller
                                 if (plRAfter == null || Convert.ToString(plRAfter.GetValue("2", ""), CultureInfo.InvariantCulture) != "E0200404")
                                     throw new Exception("Case 4e: XP Quick Preload E0200404 did not survive rotated CLSID uninstall.");
                             }
+                        }
+
+                        // 4f. Mirror-only non-KeyKey TIP must prevent pruning an installer-added HK profile.
+                        using (RegistryKey uMir = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveMirrorTip"))
+                        {
+                            using (RegistryKey upM = uMir.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upM.SetValue("Languages", new[] { "en-US", "zh-Hant-HK" }, RegistryValueKind.MultiString);
+                                using (RegistryKey enM = upM.CreateSubKey("en-US")) { enM.SetValue("0409:00000409", 1); }
+                                using (RegistryKey hkM = upM.CreateSubKey("zh-Hant-HK"))
+                                {
+                                    hkM.SetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1);
+                                }
+                            }
+                            using (RegistryKey mirHk = uMir.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK"))
+                            {
+                                mirHk.SetValue(msQuick, 1);
+                                mirHk.SetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1);
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(uMir, tipClsid, 1, 0, msQuick, msBopo);
+                            using (RegistryKey upMAfter = uMir.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                string[] langsM = upMAfter.GetValue("Languages", null) as string[];
+                                if (langsM == null || langsM.Length != 2 || !string.Equals(langsM[1], "zh-Hant-HK", StringComparison.OrdinalIgnoreCase))
+                                    throw new Exception("Case 4f: Mirror-only non-KeyKey TIP failed to prevent zh-Hant-HK pruning.");
+                            }
+                            using (RegistryKey mirHkAfter = uMir.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK", false))
+                            {
+                                if (mirHkAfter == null || mirHkAfter.GetValue(msQuick, null) == null)
+                                    throw new Exception("Case 4f: Mirror non-KeyKey TIP was deleted!");
+                                if (mirHkAfter.GetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", null) != null)
+                                    throw new Exception("Case 4f: Mirror KeyKey TIP survived cleanup!");
+                            }
+                        }
+
+                        // 4g. Native teardown deleted existing user-owned zh-Hant-HK subkey and Languages membership:
+                        //     preRemovedLangSubKeys + preTearDownLanguages must restore zh-Hant-HK in original order
+                        //     with TransientLangId=0x0404 + fallback TIP; whereas addedZhHk=1 with en-US still prunes cleanly.
+                        using (RegistryKey uLost = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveTeardownDeletedHk"))
+                        {
+                            using (RegistryKey upL = uLost.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upL.SetValue("Languages", new[] { "en-US" }, RegistryValueKind.MultiString);
+                                using (RegistryKey enL = upL.CreateSubKey("en-US")) { enL.SetValue("0409:00000409", 1); }
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(
+                                uLost, tipClsid, 0, 0, msQuick, msBopo, "",
+                                new[] { "zh-Hant-HK" }, null, new[] { "zh-Hant-HK", "en-US" });
+                            using (RegistryKey upLAfter = uLost.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                string[] langsL = upLAfter.GetValue("Languages", null) as string[];
+                                if (langsL == null || langsL.Length != 2 || langsL[0] != "zh-Hant-HK" || langsL[1] != "en-US")
+                                    throw new Exception("Case 4g: Expected restored Languages=['zh-Hant-HK','en-US'], got " + (langsL == null ? "null" : string.Join(",", langsL)));
+                                using (RegistryKey hkLAfter = upLAfter.OpenSubKey("zh-Hant-HK", false))
+                                {
+                                    if (hkLAfter == null)
+                                        throw new Exception("Case 4g: Expected recreated zh-Hant-HK subkey.");
+                                    object tId = hkLAfter.GetValue("TransientLangId", null);
+                                    if (tId == null || Convert.ToInt32(tId, CultureInfo.InvariantCulture) != 0x0404)
+                                        throw new Exception("Case 4g: Missing TransientLangId=0x0404 on restored zh-Hant-HK subkey.");
+                                    if (hkLAfter.GetValue(msQuick, null) == null)
+                                        throw new Exception("Case 4g: Missing fallback MS Quick TIP on restored zh-Hant-HK subkey.");
+                                }
+                            }
+                        }
+                        using (RegistryKey uPruneDel = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveAddedHkPreDeleted"))
+                        {
+                            using (RegistryKey upP = uPruneDel.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upP.SetValue("Languages", new[] { "en-US" }, RegistryValueKind.MultiString);
+                                using (RegistryKey enP = upP.CreateSubKey("en-US")) { enP.SetValue("0409:00000409", 1); }
+                            }
+                            using (RegistryKey mirP = uPruneDel.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK"))
+                            {
+                                mirP.SetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1);
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(
+                                uPruneDel, tipClsid, 1, 0, msQuick, msBopo, "",
+                                new[] { "zh-Hant-HK" }, null, new[] { "en-US", "zh-Hant-HK" });
+                            using (RegistryKey upPAfter = uPruneDel.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                string[] langsP = upPAfter.GetValue("Languages", null) as string[];
+                                if (langsP == null || langsP.Length != 1 || langsP[0] != "en-US")
+                                    throw new Exception("Case 4g (addedZhHk=1): Unexpectedly re-added zh-Hant-HK to Languages.");
+                                if (upPAfter.OpenSubKey("zh-Hant-HK", false) != null)
+                                    throw new Exception("Case 4g (addedZhHk=1): Unexpectedly created zh-Hant-HK subkey.");
+                            }
+                            if (uPruneDel.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK", false) != null)
+                                throw new Exception("Case 4g (addedZhHk=1): Leftover mirror zh-Hant-HK subkey survived pruning.");
                         }
                     }
                     finally
