@@ -242,7 +242,16 @@ END OF TERMS AND CONDITIONS
 
 ---
 
-## 9. Explicitly Excluded Non-Permissive / Legacy Sources
+## 9. WHATWG Encoding Standard Big5 / HKSCS-2016 Index (`CC0-1.0`)
+
+- **Upstream:** WHATWG Encoding Standard (`https://encoding.spec.whatwg.org/index-big5.txt`)
+- **Digest Used:** SHA-256 `08e24270c8e95d998c994c03f907e972480dc01f58743e078654cc466203c8ff`
+- **Usage:** Pure-Rust non-PUA HKSCS-2016 supplement codepoint tables in `EngineRust/src/hkscs.rs` (`4,795` BMP + SIP codepoints outside strict Big5-1984) powering the `BIG5-HKSCS` Cangjie / Quick character-set filter across Windows and macOS.
+- **License:** CC0 1.0 Universal (Public Domain Dedication — `https://creativecommons.org/publicdomain/zero/1.0/`).
+
+---
+
+## 10. Explicitly Excluded Non-Permissive / Legacy Sources
 
 The following upstream datasets and repositories are **strictly excluded** from KeyKeyWin to maintain clean **MIT** redistribution compatibility:
 - Legacy `BSD-3-Clause` upstream archives and binary seed blobs (no legacy source trees or `KeyKeySource.db` files are included).

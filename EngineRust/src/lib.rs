@@ -8,6 +8,7 @@ pub mod cantonese;
 pub mod cin;
 pub mod engine;
 pub mod ffi;
+pub mod hkscs;
 pub mod klm;
 pub mod mandarin;
 pub mod plist;

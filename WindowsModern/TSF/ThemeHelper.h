@@ -12,6 +12,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <algorithm>
+#include <cstdint>
 #include <cwchar>
 #include <mutex>
 #include <string>
@@ -121,10 +122,106 @@ inline bool TryParseCustomColor(const std::string& raw, D2D1_COLOR_F& outColor) 
     if (raw.empty()) {
         return false;
     }
+    // Check legacy Yahoo! KeyKey 1.1.2528 serialized forms before stripping spaces:
+    //   "Color <signed_or_unsigned_32bit_argb>" (e.g. "Color -16711936" from .NET Color.ToArgb())
+    //   "Color <r> <g> <b>" (decimal 0..255 channel triplet)
+    {
+        std::vector<std::string> tokens;
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            while (pos < raw.size() &&
+                   (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n')) {
+                ++pos;
+            }
+            if (pos >= raw.size()) {
+                break;
+            }
+            size_t start = pos;
+            while (pos < raw.size() &&
+                   raw[pos] != ' ' && raw[pos] != '\t' && raw[pos] != '\r' && raw[pos] != '\n') {
+                ++pos;
+            }
+            tokens.emplace_back(raw.substr(start, pos - start));
+        }
+        auto equalsColorWord = [](const std::string& t) -> bool {
+            if (t.size() != 5) return false;
+            constexpr char kTarget[6] = "color";
+            for (size_t i = 0; i < 5; ++i) {
+                char c = t[i];
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                if (c != kTarget[i]) return false;
+            }
+            return true;
+        };
+        auto parseSigned64 = [](const std::string& t, int64_t& out) -> bool {
+            if (t.empty()) return false;
+            size_t idx = 0;
+            bool neg = false;
+            if (t[idx] == '-' || t[idx] == '+') {
+                neg = (t[idx] == '-');
+                ++idx;
+            }
+            if (idx >= t.size()) return false;
+            uint64_t acc = 0;
+            for (; idx < t.size(); ++idx) {
+                char ch = t[idx];
+                if (ch < '0' || ch > '9') return false;
+                uint64_t digit = static_cast<uint64_t>(ch - '0');
+                if (acc > (0xFFFFFFFFULL + 1ULL)) return false;
+                acc = acc * 10ULL + digit;
+            }
+            if (neg) {
+                if (acc > 2147483648ULL) return false;
+                out = (acc == 2147483648ULL)
+                    ? static_cast<int64_t>(-2147483648LL)
+                    : -static_cast<int64_t>(acc);
+            } else {
+                if (acc > 0xFFFFFFFFULL) return false;
+                out = static_cast<int64_t>(acc);
+            }
+            return true;
+        };
+        auto parseByte = [](const std::string& t, int& out) -> bool {
+            if (t.empty() || t.size() > 3) return false;
+            int acc = 0;
+            for (char ch : t) {
+                if (ch < '0' || ch > '9') return false;
+                acc = acc * 10 + (ch - '0');
+            }
+            if (acc < 0 || acc > 255) return false;
+            out = acc;
+            return true;
+        };
+        if (tokens.size() == 2 && equalsColorWord(tokens[0])) {
+            int64_t signedArgb = 0;
+            if (parseSigned64(tokens[1], signedArgb)) {
+                uint32_t argb = static_cast<uint32_t>(signedArgb);
+                uint32_t r = (argb >> 16) & 0xFFu;
+                uint32_t g = (argb >> 8) & 0xFFu;
+                uint32_t b = argb & 0xFFu;
+                outColor = D2D1::ColorF(
+                    static_cast<float>(r) / 255.0f,
+                    static_cast<float>(g) / 255.0f,
+                    static_cast<float>(b) / 255.0f,
+                    1.0f);
+                return true;
+            }
+        } else if (tokens.size() == 4 && equalsColorWord(tokens[0])) {
+            int r = 0, g = 0, b = 0;
+            if (parseByte(tokens[1], r) && parseByte(tokens[2], g) && parseByte(tokens[3], b)) {
+                outColor = D2D1::ColorF(
+                    static_cast<float>(r) / 255.0f,
+                    static_cast<float>(g) / 255.0f,
+                    static_cast<float>(b) / 255.0f,
+                    1.0f);
+                return true;
+            }
+        }
+    }
     std::string s;
     s.reserve(raw.size());
     for (char c : raw) {
-        if (c != ' ' && c != '\t') {
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
             s.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
         }
     }
@@ -142,12 +239,25 @@ inline bool TryParseCustomColor(const std::string& raw, D2D1_COLOR_F& outColor) 
     if (s == "lightgray" || s == "lightgrey") { outColor = D2D1::ColorF(0.89f, 0.91f, 0.94f, 0.99f); return true; }
     if (s == "gray" || s == "grey") { outColor = D2D1::ColorF(0.32f, 0.33f, 0.36f, 0.98f); return true; }
     if (s == "yellow") { outColor = D2D1::ColorF(0.95f, 0.80f, 0.16f, 1.0f); return true; }
+    auto hexNib = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        return -1;
+    };
+    if (s.size() == 4 && s[0] == '#') {
+        int r = hexNib(s[1]);
+        int g = hexNib(s[2]);
+        int b = hexNib(s[3]);
+        if (r >= 0 && g >= 0 && b >= 0) {
+            outColor = D2D1::ColorF(
+                static_cast<float>((r << 4) | r) / 255.0f,
+                static_cast<float>((g << 4) | g) / 255.0f,
+                static_cast<float>((b << 4) | b) / 255.0f,
+                1.0f);
+            return true;
+        }
+    }
     if (s.size() == 7 && s[0] == '#') {
-        auto hexNib = [](char ch) -> int {
-            if (ch >= '0' && ch <= '9') return ch - '0';
-            if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
-            return -1;
-        };
         int r1 = hexNib(s[1]), r2 = hexNib(s[2]);
         int g1 = hexNib(s[3]), g2 = hexNib(s[4]);
         int b1 = hexNib(s[5]), b2 = hexNib(s[6]);

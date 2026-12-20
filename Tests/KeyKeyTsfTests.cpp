@@ -8742,6 +8742,115 @@ int main(int argc, char* argv[]) {
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }
 
+    // 24. v1.0.19: Custom/Legacy Color Parsing (Issue #15 S6) & Strict-Host SmartCantonese Numpad Selection (#18)
+    {
+        // 24a. ThemeHelper TryParseCustomColor & ResolveUiPaletteWithCustomColors (#RRGGBB, #RGB, legacy Color <argb>, Color <r> <g> <b>)
+        auto nearF = [](float a, float b) -> bool {
+            return (a > b ? (a - b) : (b - a)) < 0.01f;
+        };
+        D2D1_COLOR_F cHex6 = {}, cHex3 = {}, cArgb = {}, cTriplet = {}, cBad = {};
+        Expect(TryParseCustomColor("#10B981", cHex6) &&
+               nearF(cHex6.r, 16.0f / 255.0f) && nearF(cHex6.g, 185.0f / 255.0f) && nearF(cHex6.b, 129.0f / 255.0f),
+               "Section 24a: TryParseCustomColor parses #RRGGBB (#10B981)");
+        Expect(TryParseCustomColor("#f80", cHex3) &&
+               nearF(cHex3.r, 1.0f) && nearF(cHex3.g, 136.0f / 255.0f) && nearF(cHex3.b, 0.0f),
+               "Section 24a: TryParseCustomColor expands #RGB shorthand (#f80 -> #ff8800)");
+        Expect(TryParseCustomColor("Color -16711936", cArgb) &&
+               nearF(cArgb.r, 0.0f) && nearF(cArgb.g, 1.0f) && nearF(cArgb.b, 0.0f),
+               "Section 24a: TryParseCustomColor parses legacy Yahoo! KeyKey 'Color -16711936' (.NET ARGB)");
+        Expect(TryParseCustomColor("Color 16 185 129", cTriplet) &&
+               nearF(cTriplet.r, 16.0f / 255.0f) && nearF(cTriplet.g, 185.0f / 255.0f) && nearF(cTriplet.b, 129.0f / 255.0f),
+               "Section 24a: TryParseCustomColor parses legacy 'Color <r> <g> <b>' triplet");
+        Expect(!TryParseCustomColor("Color 999 0 0", cBad) &&
+               !TryParseCustomColor("Color abc", cBad) &&
+               !TryParseCustomColor("#12", cBad),
+               "Section 24a: TryParseCustomColor rejects malformed custom/legacy color strings");
+
+        UiPalette palCustom = ResolveUiPaletteWithCustomColors("Light", "#10B981", "Color -16777216", "#f80");
+        Expect(palCustom.isDark &&
+               nearF(palCustom.highlightBg.r, 16.0f / 255.0f) && nearF(palCustom.highlightBg.g, 185.0f / 255.0f) &&
+               nearF(palCustom.background.r, 0.0f) && nearF(palCustom.background.g, 0.0f) && nearF(palCustom.background.b, 0.0f) &&
+               nearF(palCustom.textPrimary.r, 1.0f) && nearF(palCustom.textPrimary.g, 136.0f / 255.0f),
+               "Section 24a: ResolveUiPaletteWithCustomColors applies #RRGGBB, legacy ARGB background, and #RGB text");
+
+        // 24b. Strict-host SmartCantonese OnTestKeyDown/OnKeyDown VK_NUMPAD1 selection + VK_ADD/VK_SUBTRACT paging
+        std::filesystem::path np24User = tempUser / "v1019_numpad_tsf_24";
+        std::filesystem::create_directories(np24User, ec);
+        {
+            std::ofstream pfs(np24User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>SmartCantonese</string>\n"
+                << "</dict></plist>\n";
+        }
+        {
+            std::ofstream scfs(np24User / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+            scfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                 << "<plist version=\"1.0\"><dict>\n"
+                 << "  <key>RomanizationScheme</key><string>NewYale</string>\n"
+                 << "  <key>AllowNumericToneInput</key><string>true</string>\n"
+                 << "  <key>CandidateSelectionKeys</key><string>1234567890</string>\n"
+                 << "</dict></plist>\n";
+        }
+        BYTE savedKeys24[256] = {};
+        GetKeyboardState(savedKeys24);
+        BYTE numKeys24[256] = {};
+        numKeys24[VK_NUMLOCK] = 0x01;
+        SetKeyboardState(numKeys24);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", np24User.wstring().c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        MockThreadMgr npTm;
+        MockEditableTfContext npCtx;
+        MockSingleContextDocMgr npDoc(&npCtx);
+        npTm.focusedDocMgr = &npDoc;
+
+        auto* npSvc = new KeyKeyTextService();
+        Expect(SUCCEEDED(npSvc->ActivateEx(&npTm, 1, 0)),
+               "Section 24b: Activated KeyKeyTextService for SmartCantonese Numpad test");
+        npSvc->OnSetFocus(&npDoc, nullptr);
+
+        // Idle VK_NUMPAD1 must NOT be eaten.
+        BOOL eaten24 = FALSE;
+        npSvc->OnTestKeyDown(&npCtx, VK_NUMPAD1, 0, &eaten24);
+        Expect(eaten24 == FALSE, "Section 24b: Idle OnTestKeyDown(VK_NUMPAD1) passes through");
+
+        // Type "nei" -> open candidate panel, page with VK_ADD/VK_SUBTRACT, commit candidate #1 with VK_NUMPAD1.
+        for (UINT vk : {UINT('N'), UINT('E'), UINT('I')}) {
+            eaten24 = FALSE;
+            npSvc->OnTestKeyDown(&npCtx, vk, 0, &eaten24);
+            Expect(eaten24 == TRUE, "Section 24b: SmartCantonese typing key claimed by OnTestKeyDown");
+            npSvc->OnKeyDown(&npCtx, vk, 0, &eaten24);
+        }
+        eaten24 = FALSE;
+        npSvc->OnTestKeyDown(&npCtx, VK_ADD, 0, &eaten24);
+        Expect(eaten24 == TRUE, "Section 24b: OnTestKeyDown(VK_ADD) claims key when candidate panel is open");
+        npSvc->OnKeyDown(&npCtx, VK_ADD, 0, &eaten24);
+        eaten24 = FALSE;
+        npSvc->OnTestKeyDown(&npCtx, VK_SUBTRACT, 0, &eaten24);
+        Expect(eaten24 == TRUE, "Section 24b: OnTestKeyDown(VK_SUBTRACT) claims key when candidate panel is open");
+        npSvc->OnKeyDown(&npCtx, VK_SUBTRACT, 0, &eaten24);
+
+        eaten24 = FALSE;
+        npSvc->OnTestKeyDown(&npCtx, VK_NUMPAD1, 0, &eaten24);
+        Expect(eaten24 == TRUE, "Section 24b: OnTestKeyDown(VK_NUMPAD1) claims selection key with AllowNumericToneInput=true");
+        eaten24 = FALSE;
+        npSvc->OnKeyDown(&npCtx, VK_NUMPAD1, 0, &eaten24);
+        Expect(eaten24 == TRUE && !npCtx.backend.committedHistory.empty() &&
+               !npCtx.backend.committedHistory.back().empty() &&
+               npCtx.backend.committedHistory.back() != L"1" &&
+               !npSvc->engineSessionForTest()->isComposing(),
+               "Section 24b: OnKeyDown(VK_NUMPAD1) commits Chinese candidate #1 cleanly instead of literal '1'");
+
+        npSvc->OnSetFocus(nullptr, &npDoc);
+        npSvc->Deactivate();
+        npSvc->Release();
+        SetKeyboardState(savedKeys24);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+    }
+
     KeyKeyEngineRuntime::EvictSharedInstance();
     EvictSharedDirect2DFactories();
 

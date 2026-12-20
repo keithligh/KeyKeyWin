@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.18.0")]
-[assembly: AssemblyFileVersion("1.0.18.0")]
-[assembly: AssemblyInformationalVersion("1.0.18-win11-2026")]
+[assembly: AssemblyVersion("1.0.19.0")]
+[assembly: AssemblyFileVersion("1.0.19.0")]
+[assembly: AssemblyInformationalVersion("1.0.19-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -701,6 +701,8 @@ namespace KeyKeyPreferences
                     afterCustomSave.GetString("HighlightColor", "") != "Blue" ||
                     afterCustomSave.GetString("CandidateWindowBackgroundColor", "") != "Black" ||
                     afterCustomSave.GetString("CandidateWindowTextColor", "") != "White" ||
+                    afterCustomSave.Strings.ContainsKey("BackgroundColor") ||
+                    afterCustomSave.Strings.ContainsKey("TextColor") ||
                     !afterCustomSave.GetArray("ActivatedAroundFilters").Contains("BopomofoCorrection"))
                     throw new Exception("CoreKeyKeyParity general/appearance/filter settings did not round-trip cleanly.");
                 var smartDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "SmartMandarin"));

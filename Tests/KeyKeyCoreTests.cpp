@@ -4961,6 +4961,152 @@ int main(int argc, char* argv[]) {
 
     RunSection36CantoneseInitialAbbrevTests(dataDir, tempUser);
 
+    // 37. v1.0.19: SmartCantonese & Universal Numpad Selection/Paging (#18) + Big5+HKSCS Filter (#16)
+    {
+        std::filesystem::path c37User = tempUser / "V1019NumpadAndHkscs37";
+        std::filesystem::create_directories(c37User, ec);
+        {
+            std::ofstream pfs(c37User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>SmartCantonese</string>\n"
+                << "</dict></plist>\n";
+        }
+        {
+            std::ofstream scfs(c37User / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+            scfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                 << "<plist version=\"1.0\"><dict>\n"
+                 << "  <key>RomanizationScheme</key><string>NewYale</string>\n"
+                 << "  <key>AllowNumericToneInput</key><string>true</string>\n"
+                 << "  <key>CandidateSelectionKeys</key><string>1234567890</string>\n"
+                 << "</dict></plist>\n";
+        }
+
+        BYTE numLockKeys[256] = {};
+        numLockKeys[VK_NUMLOCK] = 0x01;
+
+        KeyKeyEngineRuntime rt37(dataDir, c37User.wstring(), "zh_HK", false);
+        Expect(rt37.isInitialized(), "Section 37: v1.0.19 runtime initialized");
+        auto s37 = rt37.createSession();
+        s37->activate();
+
+        // 37a. Idle VK_NUMPAD1 passes through untouched.
+        Expect(!s37->handleVirtualKey(VK_NUMPAD1, 0, numLockKeys, false, true).handled,
+               "Section 37a: Idle VK_NUMPAD1 passes through in SmartCantonese");
+
+        // 37b. SmartCantonese open panel with AllowNumericToneInput=true:
+        //      VK_ADD/VK_SUBTRACT page cleanly and VK_NUMPAD1 selects candidate #1 (bijection matches testOnly=true).
+        KeyKeyStepResult neiStep;
+        for (UINT vk : {UINT('N'), UINT('E'), UINT('I')}) {
+            neiStep = s37->handleVirtualKey(vk, 0, numLockKeys, false, false);
+        }
+        Expect(neiStep.candidateVisible && neiStep.pageCount >= 2 && !neiStep.candidates.empty(),
+               "Section 37b: SmartCantonese 'nei' opens multi-page candidate panel");
+        std::wstring expectedCand1 = neiStep.candidates.empty() ? L"" : neiStep.candidates[0];
+        Expect(s37->handleVirtualKey(VK_ADD, 0, numLockKeys, false, true).handled,
+               "Section 37b: VK_ADD testOnly=true returns handled when SmartCantonese panel open");
+        KeyKeyStepResult scPage1 = s37->handleVirtualKey(VK_ADD, 0, numLockKeys, false, false);
+        Expect(scPage1.handled && scPage1.currentPage == 1 && scPage1.candidateVisible,
+               "Section 37b: VK_ADD advances SmartCantonese candidate panel to page 1");
+        Expect(s37->handleVirtualKey(VK_SUBTRACT, 0, numLockKeys, false, true).handled,
+               "Section 37b: VK_SUBTRACT testOnly=true returns handled when SmartCantonese panel open");
+        KeyKeyStepResult scPage0 = s37->handleVirtualKey(VK_SUBTRACT, 0, numLockKeys, false, false);
+        Expect(scPage0.handled && scPage0.currentPage == 0 && scPage0.candidateVisible,
+               "Section 37b: VK_SUBTRACT returns SmartCantonese candidate panel to page 0");
+        Expect(s37->handleVirtualKey(VK_NUMPAD1, 0, numLockKeys, false, true).handled,
+               "Section 37b: VK_NUMPAD1 testOnly=true claims key in SmartCantonese even with AllowNumericToneInput=true");
+        KeyKeyStepResult scPick1 = s37->handleVirtualKey(VK_NUMPAD1, 0, numLockKeys, false, false);
+        Expect(scPick1.handled && !expectedCand1.empty() && scPick1.committedText == expectedCand1,
+               "Section 37b: VK_NUMPAD1 selects and commits candidate #1 in SmartCantonese");
+
+        // 37c. Universal open-panel Numpad +/- paging & VK_NUMPAD1 selection in Generic Quick 5 HK.
+        Expect(rt37.setPrimaryInputMethod("Generic-simplex5-hk-cin"), "Section 37c: Switch to Generic-simplex5-hk-cin");
+        s37->handleVirtualKey('A', 0, numLockKeys, false, false);
+        KeyKeyStepResult q5Aa = s37->handleVirtualKey('A', 0, numLockKeys, false, false);
+        Expect(q5Aa.candidateVisible && q5Aa.pageCount >= 2 && !q5Aa.candidates.empty(),
+               "Section 37c: Quick 5 HK 'aa' opens multi-page candidate panel");
+        KeyKeyStepResult q5Next = s37->handleVirtualKey(VK_ADD, 0, numLockKeys, false, false);
+        Expect(q5Next.handled && q5Next.currentPage == 1,
+               "Section 37c: VK_ADD advances Quick 5 HK candidate panel to page 1");
+        KeyKeyStepResult q5Prev = s37->handleVirtualKey(VK_SUBTRACT, 0, numLockKeys, false, false);
+        Expect(q5Prev.handled && q5Prev.currentPage == 0,
+               "Section 37c: VK_SUBTRACT returns Quick 5 HK candidate panel to page 0");
+        std::wstring q5Cand1 = q5Prev.candidates.empty() ? L"" : q5Prev.candidates[0];
+        KeyKeyStepResult q5Pick1 = s37->handleVirtualKey(VK_NUMPAD1, 0, numLockKeys, false, false);
+        Expect(q5Pick1.handled && !q5Cand1.empty() && q5Pick1.committedText == q5Cand1,
+               "Section 37c: VK_NUMPAD1 commits Quick 5 HK candidate #1");
+
+        // 37d. Big5 + HKSCS-2016 ("BIG5-HKSCS") vs "BIG-5" vs "" filtering on Quick 5 HK and Cangjie 5 HK.
+        if (rt37.unigramCount() > 100000) {
+            auto queryGenericCands = [&](const std::string& imId, const std::string& encoding, const std::string& keys) {
+                std::filesystem::path subUser = c37User / ("enc_" + imId + "_" + (encoding.empty() ? "all" : encoding));
+                std::filesystem::create_directories(subUser, ec);
+                {
+                    std::ofstream pfs(subUser / "com.keykeywin.KeyKey.plist", std::ios::binary);
+                    pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        << "<plist version=\"1.0\"><dict>\n"
+                        << "  <key>PrimaryInputMethod</key><string>" << imId << "</string>\n"
+                        << "</dict></plist>\n";
+                }
+                {
+                    std::ofstream mfs(subUser / ("com.keykeywin.KeyKey." + imId + ".plist"), std::ios::binary);
+                    mfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        << "<plist version=\"1.0\"><dict>\n"
+                        << "  <key>UseCharactersSupportedByEncoding</key><string>" << encoding << "</string>\n"
+                        << "</dict></plist>\n";
+                }
+                KeyKeyEngineRuntime rtEnc(dataDir, subUser.wstring(), "zh_HK", false);
+                auto sesEnc = rtEnc.createSession();
+                sesEnc->activate();
+                KeyKeyStepResult step;
+                for (char ch : keys) {
+                    step = sesEnc->handleOVKey(static_cast<uint32_t>(static_cast<unsigned char>(ch)), 0);
+                }
+                if (!step.candidateVisible && step.composingText.size() > 0) {
+                    step = sesEnc->handleOVKey(OVKeyCode::Space, 0);
+                }
+                std::vector<std::wstring> out = step.allCandidates;
+                if (out.empty() && !step.committedText.empty()) {
+                    out.push_back(step.committedText);
+                }
+                sesEnc->deactivate();
+                return out;
+            };
+            auto containsCand = [](const std::vector<std::wstring>& v, const std::wstring& target) -> bool {
+                for (const auto& s : v) {
+                    if (s == target) return true;
+                }
+                return false;
+            };
+
+            auto q5AllAa = queryGenericCands("Generic-simplex5-hk-cin", "", "aa");
+            auto q5HkscsAa = queryGenericCands("Generic-simplex5-hk-cin", "BIG5-HKSCS", "aa");
+            auto q5Big5Aa = queryGenericCands("Generic-simplex5-hk-cin", "BIG-5", "aa");
+            Expect(q5AllAa.size() > q5HkscsAa.size() && q5HkscsAa.size() >= q5Big5Aa.size() && !q5Big5Aa.empty(),
+                   "Section 37d: Quick 5 HK 'aa' BIG5-HKSCS hides rare Ext-B+ clutter while staying >= BIG-5");
+
+            auto q5HkscsPl = queryGenericCands("Generic-simplex5-hk-cin", "BIG5-HKSCS", "pl");
+            auto q5Big5Pl = queryGenericCands("Generic-simplex5-hk-cin", "BIG-5", "pl");
+            Expect(containsCand(q5HkscsPl, L"\u90A8") && !containsCand(q5Big5Pl, L"\u90A8"),
+                   "Section 37d: Quick 5 HK 'pl' keeps 邨 under BIG5-HKSCS while BIG-5 hides it");
+
+            auto q5HkscsRi = queryGenericCands("Generic-simplex5-hk-cin", "BIG5-HKSCS", "ri");
+            auto q5HkscsTu = queryGenericCands("Generic-simplex5-hk-cin", "BIG5-HKSCS", "tu");
+            auto q5HkscsJt = queryGenericCands("Generic-simplex5-hk-cin", "BIG5-HKSCS", "jt");
+            Expect(containsCand(q5HkscsRi, L"\u5572") &&
+                   containsCand(q5HkscsTu, L"\u7740") &&
+                   containsCand(q5HkscsJt, L"\U000282E2"),
+                   "Section 37d: Quick 5 HK BIG5-HKSCS preserves everyday HK chars 啲, 着, and SMP 𨋢");
+
+            auto cj5HkscsAa = queryGenericCands("Generic-cj5-hk-cin", "BIG5-HKSCS", "aa");
+            Expect(containsCand(cj5HkscsAa, L"\u660C") && !containsCand(cj5HkscsAa, L"\U0002D957"),
+                   "Section 37d: Cangjie 5 HK 'aa' under BIG5-HKSCS keeps 昌 and filters rare Ext-F 𭥗");
+        }
+
+        s37->clearComposition();
+        s37->deactivate();
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {

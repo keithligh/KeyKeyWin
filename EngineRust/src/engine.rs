@@ -1202,7 +1202,7 @@ impl EngineRuntime {
                 }
             }
             // 2. Rank remaining wildcard hits by commonness tier (daily Cantonese/Traditional
-            //    lexicon -> Big5/CP950 -> rare CJK extensions) while preserving shortest-code
+            //    lexicon -> Big5/HKSCS -> rare CJK extensions) while preserving shortest-code
             //    order within each tier.
             let mut rest: Vec<(u8, String)> = Vec::new();
             for ch in cands.drain(..) {
@@ -1213,7 +1213,7 @@ impl EngineRuntime {
                     || !self.lexicon.find_bpmf_keys_for_char(&ch).is_empty()
                 {
                     0u8
-                } else if win_ffi::is_cp950_encodable(&ch) {
+                } else if crate::hkscs::is_big5_or_hkscs(&ch) {
                     1u8
                 } else {
                     2u8
@@ -1270,10 +1270,8 @@ impl EngineRuntime {
                 }
             }
         }
-        if cfg.use_encoding.eq_ignore_ascii_case("BIG-5")
-            && !module_id.to_ascii_lowercase().contains("ehq")
-        {
-            cands.retain(|c| win_ffi::is_cp950_encodable(c));
+        if !cfg.use_encoding.is_empty() && !module_id.to_ascii_lowercase().contains("ehq") {
+            cands.retain(|c| Self::matches_encoding_filter(&cfg.use_encoding, c));
         }
         // Promote MRU / dynamic-frequency candidates BEFORE truncating to `effective_cap` so
         // auto-commit queries with small limits (e.g. punctuation auto-commit `limit = 4`) honor
@@ -1313,6 +1311,16 @@ impl EngineRuntime {
             cands.truncate(effective_cap);
         }
         (cands, has_wc)
+    }
+
+    pub(crate) fn matches_encoding_filter(use_encoding: &str, candidate: &str) -> bool {
+        if use_encoding.eq_ignore_ascii_case("BIG-5") {
+            win_ffi::is_cp950_encodable(candidate)
+        } else if use_encoding.eq_ignore_ascii_case("BIG5-HKSCS") {
+            crate::hkscs::is_big5_or_hkscs(candidate)
+        } else {
+            true
+        }
     }
 
     fn cin_localized_name_without_decode(&self, module_id: &str, locale: &str) -> Option<String> {
@@ -1497,11 +1505,13 @@ impl EngineRuntime {
             .to_string();
         app.background_color = root
             .get_str("CandidateWindowBackgroundColor")
+            .or_else(|| root.get_str("BackgroundColor"))
             .unwrap_or("")
             .trim()
             .to_string();
         app.text_color = root
             .get_str("CandidateWindowTextColor")
+            .or_else(|| root.get_str("TextColor"))
             .unwrap_or("")
             .trim()
             .to_string();
@@ -2553,6 +2563,20 @@ impl EngineSession {
                         }
                         // Falls through to SmartCantonese key handling.
                     } else if numlock && (33..=126).contains(&key_code) {
+                        let raw_ch = key_code as u8 as char;
+                        let ch = raw_ch.to_ascii_lowercase();
+                        if !shift
+                            && (matches!(raw_ch, '-' | '+')
+                                || self
+                                    .cand_sel_keys
+                                    .iter()
+                                    .any(|k| *k != ' ' && k.to_ascii_lowercase() == ch))
+                        {
+                            return true;
+                        }
+                        if is_focused {
+                            return true;
+                        }
                         // Falls through to SmartCantonese key handling.
                     } else {
                         match key_code {
@@ -3034,6 +3058,8 @@ impl EngineSession {
     ) -> bool {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
+        let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
         let trigger = if rt.appearance.one_key_trigger.is_empty() {
             "`"
         } else {
@@ -3163,6 +3189,34 @@ impl EngineSession {
             }
             c if !ctrl && !alt && (33..=126).contains(&c) => {
                 let ch = c as u8 as char;
+                // Physical Numpad `+` / `-` pages multi-page OneKey candidate lists while preserving
+                // both leading-`=` (`=1+2`) and direct leading-`=`-free (`1+2`, `10-3`, `-5+8`) calculator input.
+                let is_math_prefix = self.one_key_input.starts_with('=')
+                    || (!self.one_key_input.is_empty()
+                        && self.one_key_input.chars().all(|k| {
+                            k.is_ascii_digit()
+                                || matches!(k, '+' | '-' | '*' | '/' | '.' | '(' | ')' | ' ')
+                        }));
+                if numlock
+                    && !shift
+                    && matches!(ch, '+' | '-')
+                    && self.candidates.total_len() > 0
+                    && (self.one_key_locked
+                        || (!self.one_key_input.is_empty() && !is_math_prefix))
+                {
+                    if ch == '+' {
+                        self.cand_page = (self.cand_page + 1) % pc;
+                    } else {
+                        self.cand_page = if self.cand_page == 0 {
+                            pc - 1
+                        } else {
+                            self.cand_page - 1
+                        };
+                    }
+                    self.cand_highlight = 0;
+                    self.state_changed = true;
+                    return true;
+                }
                 let direct_digit_pick = self.one_key_locked
                     || self.one_key_input.eq_ignore_ascii_case("d")
                     || self.one_key_input.eq_ignore_ascii_case("t");
@@ -4163,12 +4217,16 @@ impl EngineSession {
                     }
                 }
                 // Home-row candidate paging: `<` / `>` across all panels (not claimed by selkey or .cin radical),
-                // plus unshifted `,` / `.` in Mandarin candidate panels.
+                // unshifted `,` / `.` in Mandarin candidate panels, and Numpad `-` / `+` across all open panels.
                 let is_mandarin_cand = matches!(
                     self.candidates,
                     CandidateState::Smart(_) | CandidateState::Traditional(_)
                 );
-                if raw_ch == '<' || (is_mandarin_cand && raw_ch == ',') {
+                if raw_ch == '<'
+                    || (is_mandarin_cand && raw_ch == ',')
+                    || (numlock && !shift && raw_ch == '-')
+                {
+                    self.lock_generic_live_compose_if_any();
                     self.cand_page = if self.cand_page == 0 {
                         pc - 1
                     } else {
@@ -4178,7 +4236,11 @@ impl EngineSession {
                     self.state_changed = true;
                     return Some(true);
                 }
-                if raw_ch == '>' || (is_mandarin_cand && raw_ch == '.') {
+                if raw_ch == '>'
+                    || (is_mandarin_cand && raw_ch == '.')
+                    || (numlock && !shift && raw_ch == '+')
+                {
+                    self.lock_generic_live_compose_if_any();
                     self.cand_page = (self.cand_page + 1) % pc;
                     self.cand_highlight = 0;
                     self.state_changed = true;
@@ -4252,6 +4314,45 @@ impl EngineSession {
             return None;
         }
         if numlock && (33..=126).contains(&key_code) {
+            let raw_ch = key_code as u8 as char;
+            let ch = raw_ch.to_ascii_lowercase();
+            if !shift && raw_ch == '-' {
+                self.cand_page = if self.cand_page == 0 {
+                    pc - 1
+                } else {
+                    self.cand_page - 1
+                };
+                self.cand_highlight = 0;
+                self.state_changed = true;
+                return Some(true);
+            }
+            if !shift && raw_ch == '+' {
+                self.cand_page = (self.cand_page + 1) % pc;
+                self.cand_highlight = 0;
+                self.state_changed = true;
+                return Some(true);
+            }
+            if !shift {
+                // Physical Numpad digits matching `cand_sel_keys` select candidates directly
+                // (even when `AllowNumericToneInput` is enabled for top-row tone keys), matching
+                // original Yahoo! KeyKey (`OVKey::operator==`, `PVCandidate.h:227`) and Generic/Mandarin.
+                if let Some(pos) = self
+                    .cand_sel_keys
+                    .iter()
+                    .position(|k| *k != ' ' && k.to_ascii_lowercase() == ch)
+                {
+                    if pos < self.current_page_len() {
+                        let global = self.cand_page * self.per_page() + pos;
+                        return Some(self.apply_candidate_index(rt, global));
+                    }
+                    self.beep = true;
+                    return Some(true);
+                }
+            }
+            if focused {
+                self.beep = true;
+                return Some(true);
+            }
             return None;
         }
 
@@ -6029,8 +6130,8 @@ impl EngineSession {
                 .map(|h| h.value.to_string())
                 .collect();
         }
-        if cfg.use_encoding.eq_ignore_ascii_case("BIG-5") {
-            items.retain(|c| win_ffi::is_cp950_encodable(c));
+        if !cfg.use_encoding.is_empty() {
+            items.retain(|c| EngineRuntime::matches_encoding_filter(&cfg.use_encoding, c));
         }
         if items.is_empty() {
             self.bpmf.clear();
@@ -8648,12 +8749,25 @@ aA 大小混合
         let esc1 = sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         assert!(esc1.composing_text.is_empty() && !esc1.candidate_visible, "Single-press Esc must clear live Cantonese composition");
 
-        // Numpad digit with MOD_NUMLOCK must insert literal digit instead of picking candidate
+        // Issue #18: Numpad digit (`MOD_NUMLOCK`) selects candidates when the live Cantonese
+        // candidate panel is visible (`cand_sel_keys` contains digits), while Numpad `+`/`-`
+        // flip pages; after `cancel_candidates()`, Numpad inserts literal digits inline.
         for b in b"sik" {
             sess.handle_ov_key(&mut rt, *b as u32, 0, "");
         }
+        let np_pg_next = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        assert!(np_pg_next.candidate_visible && np_pg_next.current_page == 1, "Numpad '+' must advance page");
+        let np_pg_prev = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        assert!(np_pg_prev.candidate_visible && np_pg_prev.current_page == 0, "Numpad '-' must return to page 0");
         let np1 = sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
-        assert!(np1.committed_text.is_empty() && np1.composing_text.ends_with('1'), "Numpad 1 must insert literal '1', got {:?}", np1.composing_text);
+        assert_eq!(np1.committed_text, "食", "Numpad 1 with live panel open must select candidate #1");
+        assert!(!np1.candidate_visible);
+        for b in b"sik" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        sess.cancel_candidates(&mut rt);
+        let np1_inline = sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
+        assert!(np1_inline.committed_text.is_empty() && np1_inline.composing_text.ends_with('1'), "Numpad 1 after cancel_candidates must insert literal '1', got {:?}", np1_inline.composing_text);
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         // 2. Single-press Backspace edits directly during live typing
@@ -10419,10 +10533,20 @@ go 哥
             let st = sess.handle_ov_key(&mut rt, kc, mods, "");
             assert!(!st.handled && st.committed_text.is_empty());
         }
-        // Mid-sentence Numpad + Ctrl+Alt+_ctrl_opt_*
+        // Mid-sentence Numpad: selects candidate when live panel open, inserts inline when panel dismissed
         for b in b"sik" {
             sess.handle_ov_key(&mut rt, *b as u32, 0, "");
         }
+        assert!(sess.test_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK));
+        let sc_np_pick = sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
+        assert_eq!(sc_np_pick.committed_text, "食");
+        assert!(!sess.test_ov_key(&mut rt, b'7' as u32, MOD_NUMLOCK));
+        assert!(!sess.handle_ov_key(&mut rt, b'7' as u32, MOD_NUMLOCK, "").handled);
+
+        for b in b"sik" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        sess.cancel_candidates(&mut rt);
         assert!(sess.test_ov_key(&mut rt, b'7' as u32, MOD_NUMLOCK));
         sess.handle_ov_key(&mut rt, b'7' as u32, MOD_NUMLOCK, "");
         let sc_np_commit = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
@@ -11901,6 +12025,282 @@ abc 乙
                 && !yue_label.contains("耶魯:"),
             "OneKey `cb without @CR: must show HK radicals AND Bopomofo fallback 注音:ㄩㄝˋ, got: {yue_label}"
         );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1019_numpad_selection_hkscs_filter_and_legacy_color_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "keykey_v1019_numpad_hkscs_color_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert(
+            "@C:sik".to_string(),
+            vec![
+                ("食".to_string(), -2.0, 0.0),
+                ("識".to_string(), -2.5, 0.0),
+                ("色".to_string(), -3.0, 0.0),
+                ("息".to_string(), -3.5, 0.0),
+                ("式".to_string(), -4.0, 0.0),
+                ("適".to_string(), -4.5, 0.0),
+                ("釋".to_string(), -5.0, 0.0),
+                ("飾".to_string(), -5.5, 0.0),
+                ("昔".to_string(), -6.0, 0.0),
+                ("惜".to_string(), -6.5, 0.0),
+                ("熄".to_string(), -7.0, 0.0),
+            ],
+        );
+        unigrams.insert(
+            "@CT:sik6".to_string(),
+            vec![("食".to_string(), -2.0, 0.0)],
+        );
+        unigrams.insert(
+            "@CT:sik1".to_string(),
+            vec![("識".to_string(), -2.0, 0.0)],
+        );
+        unigrams.insert("@C:faan".to_string(), vec![("飯".to_string(), -2.0, 0.0)]);
+        unigrams.insert("@CT:faan6".to_string(), vec![("飯".to_string(), -2.0, 0.0)]);
+
+        let cj5_cin = CinTable::parse_str(
+            "Generic-cj5-hk-cin",
+            "%gen_inp\n%ename Cangjie5HK\n%tcname 倉頡五代（香港）\n%selkey 1234567890\n%keyname begin\na 日\n%keyname end\n%chardef begin\naa 日\naa 邨\naa 啲\naa 着\naa 𨋢\naa \u{2D957}\naa \u{32EB4}\naa 昌\naa 晶\naa 昍\naa 暑\naa 間\n%chardef end\n",
+        )
+        .unwrap();
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.19-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![cj5_cin],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+        // Legacy Yahoo! KeyKey BackgroundColor / TextColor fallback keys (and explicit empty modern key override)
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>SmartCantonese</string><key>OneKeyTriggerKey</key><string>`</string><key>HighlightColor</key><string>#2563EB</string><key>BackgroundColor</key><string>#111827</string><key>TextColor</key><string>#F9FAFB</string></dict></plist>\n",
+        )
+        .unwrap();
+        // Enable AllowNumericToneInput so we verify physical Numpad STILL selects candidates while top-row '1' enters tone 1!
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CantonesePhoneticScheme</key><string>Yale</string><key>AllowNumericToneInput</key><true/></dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        assert_eq!(rt.appearance.highlight_color, "#2563EB");
+        assert_eq!(rt.appearance.background_color, "#111827");
+        assert_eq!(rt.appearance.text_color, "#F9FAFB");
+
+        // Explicit empty CandidateWindowBackgroundColor / CandidateWindowTextColor authoritatively resets to Theme Default
+        // even if stale legacy BackgroundColor / TextColor keys remain in the plist.
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>SmartCantonese</string><key>OneKeyTriggerKey</key><string>`</string><key>HighlightColor</key><string>#2563EB</string><key>CandidateWindowBackgroundColor</key><string></string><key>CandidateWindowTextColor</key><string></string><key>BackgroundColor</key><string>#111827</string><key>TextColor</key><string>#F9FAFB</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        assert_eq!(rt.appearance.background_color, "");
+        assert_eq!(rt.appearance.text_color, "");
+
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 1. SmartCantonese with AllowNumericToneInput=true:
+        //    - Top-row '1' inputs tone 1 (`sik1` -> `識`);
+        //    - Physical Numpad '2' (`MOD_NUMLOCK`) selects candidate #2 immediately;
+        //    - Numpad '+' / '-' pages cleanly;
+        //    - Out-of-range Numpad digit on page 2 (only 1 item `熄`) beeps cleanly;
+        //    - `MOD_SHIFT | MOD_NUMLOCK` preserves exact `test_ov_key == handle_ov_key.handled` bijection.
+        for b in b"sik" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.test_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK));
+        let p2 = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        assert_eq!(p2.current_page, 1);
+        assert_eq!(p2.candidates, vec!["熄"]);
+        assert!(sess.test_ov_key(&mut rt, b'9' as u32, MOD_NUMLOCK));
+        let oor = sess.handle_ov_key(&mut rt, b'9' as u32, MOD_NUMLOCK, "");
+        assert!(oor.handled && oor.beep && oor.committed_text.is_empty());
+        let p1 = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        assert_eq!(p1.current_page, 0);
+        assert!(sess.test_ov_key(&mut rt, b'2' as u32, MOD_NUMLOCK));
+        let pick2 = sess.handle_ov_key(&mut rt, b'2' as u32, MOD_NUMLOCK, "");
+        assert_eq!(pick2.committed_text, "識");
+
+        // Verify Shift+Numpad bijection when live & focused
+        for b in b"sik" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let t_shift_np = sess.test_ov_key(&mut rt, b'3' as u32, MOD_SHIFT | MOD_NUMLOCK);
+        let h_shift_np = sess.handle_ov_key(&mut rt, b'3' as u32, MOD_SHIFT | MOD_NUMLOCK, "");
+        assert_eq!(t_shift_np, h_shift_np.handled);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 2. SmartCantonese with alphabetic `CandidateSelectionKeys = "asdfghjkl;"`:
+        //    Numpad digit falls through to inline literal insertion when unfocused.
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CantonesePhoneticScheme</key><string>Yale</string><key>CandidateSelectionKeys</key><string>asdfghjkl;</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"sik" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.test_ov_key(&mut rt, b'5' as u32, MOD_NUMLOCK));
+        let alpha_np = sess.handle_ov_key(&mut rt, b'5' as u32, MOD_NUMLOCK, "");
+        assert!(alpha_np.handled && alpha_np.committed_text.is_empty() && alpha_np.composing_text.ends_with('5'));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 3. Issue #16: Generic-cj5-hk-cin `UseCharactersSupportedByEncoding` = "" vs "BIG5-HKSCS" vs "BIG-5",
+        //    plus universal Numpad '+' / '-' paging in Generic open candidate panel.
+        assert!(rt.set_primary_input_method("Generic-cj5-hk-cin"));
+        // (a) Default "" -> all 12 items (incl. rare Ext-G/H `𭥗`, `𲺴`) and Numpad +/- paging works
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let open_all = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(open_all.all_candidates.len(), 12);
+        assert_eq!(open_all.page_count, 2);
+        let gen_p2 = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        assert_eq!(gen_p2.current_page, 1);
+        let gen_p1 = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        assert_eq!(gen_p1.current_page, 0);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // (b) "BIG5-HKSCS" -> keeps CP950 + HKSCS (`日`, `邨`, `啲`, `着`, `𨋢`, ... = 10 items), drops rare `𭥗`/`𲺴`
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseCharactersSupportedByEncoding</key><string>BIG5-HKSCS</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let open_hkscs = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(open_hkscs.all_candidates.contains(&"日".to_string()));
+        assert!(open_hkscs.all_candidates.contains(&"邨".to_string()));
+        assert!(open_hkscs.all_candidates.contains(&"啲".to_string()));
+        assert!(open_hkscs.all_candidates.contains(&"着".to_string()));
+        assert!(open_hkscs.all_candidates.contains(&"𨋢".to_string()));
+        assert!(!open_hkscs.all_candidates.contains(&"\u{2D957}".to_string()));
+        assert!(!open_hkscs.all_candidates.contains(&"\u{32EB4}".to_string()));
+        assert_eq!(open_hkscs.all_candidates.len(), 10);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // (c) "BIG-5" -> keeps strictly CP950 (`日`, `昌`, `晶`, `昍`, `暑`, `間` = 6 items), hides HKSCS & rare
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseCharactersSupportedByEncoding</key><string>BIG-5</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let open_big5 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(open_big5.all_candidates.contains(&"日".to_string()));
+        assert!(!open_big5.all_candidates.contains(&"邨".to_string()));
+        assert!(!open_big5.all_candidates.contains(&"啲".to_string()));
+        assert!(!open_big5.all_candidates.contains(&"𨋢".to_string()));
+        assert!(!open_big5.all_candidates.contains(&"\u{2D957}".to_string()));
+        assert_eq!(open_big5.all_candidates.len(), 6);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 4. Generic live-compose Numpad +/- paging locks the live candidate panel cleanly
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>ComposeWhileTyping</key><true/></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let live_np_p2 = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        assert_eq!(live_np_p2.current_page, 1);
+        assert!(live_np_p2.candidate_in_control);
+        let live_np_p1 = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        assert_eq!(live_np_p1.current_page, 0);
+        assert!(live_np_p1.candidate_in_control);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 5. OneKey Numpad +/- paging works on multi-page lists while preserving leading-`=` and direct arithmetic
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'c' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        let ok_step = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        assert!(ok_step.candidate_visible && ok_step.page_count >= 2);
+        assert!(sess.test_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK));
+        let ok_p2 = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        assert_eq!(ok_p2.current_page, 1);
+        assert_eq!(ok_p2.composing_text, "`caa");
+        let ok_p1 = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        assert_eq!(ok_p1.current_page, 0);
+        assert_eq!(ok_p1.composing_text, "`caa");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Leading-`=` arithmetic (`=1+2`) via physical Numpad
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'=' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        let calc_res = sess.handle_ov_key(&mut rt, b'2' as u32, MOD_NUMLOCK, "");
+        assert_eq!(calc_res.composing_text, "`=1+2");
+        assert!(calc_res.candidates.iter().any(|c| c.starts_with('3')));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Direct leading-`=`-free addition (`1+2` -> `3`, then `+3` -> `6`) via physical Numpad
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        let calc_12 = sess.handle_ov_key(&mut rt, b'2' as u32, MOD_NUMLOCK, "");
+        assert_eq!(calc_12.composing_text, "`1+2");
+        assert!(calc_12.candidates.iter().any(|c| c == "3"));
+        sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        let calc_123 = sess.handle_ov_key(&mut rt, b'3' as u32, MOD_NUMLOCK, "");
+        assert_eq!(calc_123.composing_text, "`1+2+3");
+        assert!(calc_123.candidates.iter().any(|c| c == "6"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Direct leading-`=`-free subtraction (`10-3` -> `7`) via physical Numpad
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'0' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        let calc_sub = sess.handle_ov_key(&mut rt, b'3' as u32, MOD_NUMLOCK, "");
+        assert_eq!(calc_sub.composing_text, "`10-3");
+        assert!(calc_sub.candidates.iter().any(|c| c == "7"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Negative-leading arithmetic (`-5+8` -> `3`) via physical Numpad
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'5' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        let calc_neg = sess.handle_ov_key(&mut rt, b'8' as u32, MOD_NUMLOCK, "");
+        assert_eq!(calc_neg.composing_text, "`-5+8");
+        assert!(calc_neg.candidates.iter().any(|c| c == "3"));
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         sess.deactivate(&mut rt);

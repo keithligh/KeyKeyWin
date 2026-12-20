@@ -111,13 +111,13 @@ namespace KeyKeyPreferences
         private CheckBox _chkCjClearOnError;
         private CheckBox _chkCjWildcard;
         private ComboBox _cmbCjPunctStyle;
-        private CheckBox _chkCjAllowNonBig5;
+        private ComboBox _cmbCjCharSet;
         private CheckBox _chkSimplexDynamicFreq;
         private CheckBox _chkSimplexSpaceFirst;
         private CheckBox _chkSimplexAutoCompose;
         private CheckBox _chkSimplexClearOnError;
         private ComboBox _cmbSimplexPunctStyle;
-        private CheckBox _chkSimplexAllowNonBig5;
+        private ComboBox _cmbSimplexCharSet;
         private bool _loadingCjSimplex;
 
         // Generic tab controls (Screenshot 2)
@@ -152,6 +152,16 @@ namespace KeyKeyPreferences
         private ComboBox _cmbHighlightColor;
         private ComboBox _cmbCandBgColor;
         private ComboBox _cmbCandTextColor;
+        private Panel _swatchHighlightColor;
+        private Panel _swatchCandBgColor;
+        private Panel _swatchCandTextColor;
+        private Button _btnHighlightCustomColor;
+        private Button _btnCandBgCustomColor;
+        private Button _btnCandTextCustomColor;
+        private bool _suppressColorDialog;
+        private string _prevHighlightColorKey = string.Empty;
+        private string _prevCandBgColorKey = string.Empty;
+        private string _prevCandTextColorKey = string.Empty;
         private CheckBox _chkShowFloatingBar;
         private CheckBox _chkTransparentBar;
         private CheckBox _chkFloatingInputBuffer;
@@ -1046,29 +1056,7 @@ namespace KeyKeyPreferences
 
             private static bool TryParseNamedColor(string name, out Color color)
             {
-                color = Color.Empty;
-                if (string.IsNullOrWhiteSpace(name)) return false;
-                string n = name.Trim();
-                if (n.StartsWith("#", StringComparison.Ordinal) && n.Length == 7)
-                {
-                    int rgb;
-                    if (int.TryParse(n.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb))
-                    {
-                        color = Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-                        return true;
-                    }
-                }
-                if (string.Equals(n, "Purple", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(128, 0, 128); return true; }
-                if (string.Equals(n, "Blue", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(37, 99, 235); return true; }
-                if (string.Equals(n, "Green", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(22, 163, 74); return true; }
-                if (string.Equals(n, "Red", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(220, 38, 38); return true; }
-                if (string.Equals(n, "Orange", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(234, 88, 12); return true; }
-                if (string.Equals(n, "Yellow", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(202, 138, 4); return true; }
-                if (string.Equals(n, "Black", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(24, 24, 28); return true; }
-                if (string.Equals(n, "DarkGray", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(51, 51, 58); return true; }
-                if (string.Equals(n, "LightGray", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(226, 232, 240); return true; }
-                if (string.Equals(n, "White", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(252, 252, 254); return true; }
-                return false;
+                return PreferencesForm.TryParseCandidateColorValue(name, out color);
             }
 
             private static bool IsWindowsAppDarkMode()
@@ -1377,7 +1365,8 @@ namespace KeyKeyPreferences
                 if (c == _txtNewPhrase || c == _txtNewReading || c == _txtPhraseFilter || c == _cmbPhraseReadingMode ||
                     c == _txtLiveSandbox || c == _txtNewSnippetCategory || c == _txtNewSnippetItem ||
                     c == _lstGenericModules || c == _lstSnippetCategories || c == _lstSnippetItems ||
-                    c == _cmbCjGeneration || c == _chkModules)
+                    c == _cmbCjGeneration || c == _chkModules ||
+                    c == _cmbHighlightColor || c == _cmbCandBgColor || c == _cmbCandTextColor)
                 {
                     continue;
                 }
@@ -1595,13 +1584,15 @@ namespace KeyKeyPreferences
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSelKeys, _dpiScale, 200, 340, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCjGeneration, _dpiScale, 260, 460, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCjPunctStyle, _dpiScale, 260, 440, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCjCharSet, _dpiScale, 280, 480, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexPunctStyle, _dpiScale, 260, 440, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexCharSet, _dpiScale, 280, 480, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbGenPunctStyle, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCandOrientation, _dpiScale, 240, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbTheme, _dpiScale, 240, 420, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbHighlightColor, _dpiScale, 130, 220, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandBgColor, _dpiScale, 130, 220, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandTextColor, _dpiScale, 130, 220, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbHighlightColor, _dpiScale, 140, 230, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandBgColor, _dpiScale, 140, 230, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandTextColor, _dpiScale, 140, 230, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPhraseReadingMode, _dpiScale, 96, 220, Font, g);
             }
             finally
@@ -2259,13 +2250,13 @@ namespace KeyKeyPreferences
             };
             AddRow(cjGrid, T("標點符號樣式：", "标点符号样式：", "Punctuation Style:"), _cmbCjPunctStyle);
 
-            _chkCjAllowNonBig5 = new CheckBox { Text = T("允許輸出非 Big5 字集文字", "允许输出非 Big5 字符集文字", "Allows non-Big5 characters."), AutoSize = true };
-            _chkCjAllowNonBig5.CheckedChanged += (s, e) =>
+            _cmbCjCharSet = CreateCharacterSetCombo(300);
+            _cmbCjCharSet.SelectedIndexChanged += (s, e) =>
             {
                 if (_loadingCjSimplex) return;
-                MirrorCangjieStringOption("UseCharactersSupportedByEncoding", _chkCjAllowNonBig5.Checked ? string.Empty : "BIG-5");
+                MirrorCangjieStringOption("UseCharactersSupportedByEncoding", EffectiveCharacterSetKey(_cmbCjCharSet));
             };
-            AddRow(cjGrid, null, _chkCjAllowNonBig5);
+            AddRow(cjGrid, T("輸出字元集範圍：", "输出字符集范围：", "Character Set:"), _cmbCjCharSet);
 
             _grpCj.Controls.Add(cjGrid);
             stack.Controls.Add(_grpCj, 0, 2);
@@ -2333,13 +2324,13 @@ namespace KeyKeyPreferences
             };
             AddRow(simGrid, T("標點符號樣式：", "标点符号样式：", "Punctuation Style:"), _cmbSimplexPunctStyle);
 
-            _chkSimplexAllowNonBig5 = new CheckBox { Text = T("允許輸出非 Big5 字集文字", "允许输出非 Big5 字符集文字", "Allows non-Big5 characters."), AutoSize = true };
-            _chkSimplexAllowNonBig5.CheckedChanged += (s, e) =>
+            _cmbSimplexCharSet = CreateCharacterSetCombo(300);
+            _cmbSimplexCharSet.SelectedIndexChanged += (s, e) =>
             {
                 if (_loadingCjSimplex) return;
-                MirrorSimplexStringOption("UseCharactersSupportedByEncoding", _chkSimplexAllowNonBig5.Checked ? string.Empty : "BIG-5");
+                MirrorSimplexStringOption("UseCharactersSupportedByEncoding", EffectiveCharacterSetKey(_cmbSimplexCharSet));
             };
-            AddRow(simGrid, null, _chkSimplexAllowNonBig5);
+            AddRow(simGrid, T("輸出字元集範圍：", "输出字符集范围：", "Character Set:"), _cmbSimplexCharSet);
 
             _grpSimplex.Controls.Add(simGrid);
             stack.Controls.Add(_grpSimplex, 0, 3);
@@ -2372,6 +2363,32 @@ namespace KeyKeyPreferences
             cmb.SelectedIndexChanged += (s, e) =>
             {
                 if (_suppressDirty || _loadingCjSimplex || _loadingGenericPane || cmb.SelectedIndex < 0) return;
+                cmb.Tag = null;
+            };
+            cmb.SizeChanged += (s, e) =>
+            {
+                for (Control p = cmb.Parent; p != null; p = p.Parent)
+                {
+                    p.PerformLayout();
+                    if (p is ScrollableControl && ((ScrollableControl)p).AutoScroll) break;
+                }
+            };
+            return cmb;
+        }
+
+        private ComboBox CreateCharacterSetCombo(int initialWidthBase = 300)
+        {
+            var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(initialWidthBase) };
+            cmb.Items.AddRange(new object[]
+            {
+                new KeyValuePair<string, string>("", T("全部 Unicode 字元（預設）", "全部 Unicode 字符（默认）", "All Unicode Characters (Default)")),
+                new KeyValuePair<string, string>("BIG5-HKSCS", T("常用字集（Big5 + 香港 HKSCS，隱藏生僻字）", "常用字符集（Big5 + 香港 HKSCS，隐藏生僻字）", "Big5 + Hong Kong HKSCS (Hide Rare Ext-A/B+)")),
+                new KeyValuePair<string, string>("BIG-5", T("僅傳統 Big5 字集", "仅传统 Big5 字符集", "Traditional Big5 Only"))
+            });
+            cmb.DisplayMember = "Value";
+            cmb.SelectedIndexChanged += (s, e) =>
+            {
+                if (_suppressDirty || _loadingCjSimplex || cmb.SelectedIndex < 0) return;
                 cmb.Tag = null;
             };
             cmb.SizeChanged += (s, e) =>
@@ -2760,6 +2777,88 @@ namespace KeyKeyPreferences
             return page;
         }
 
+        internal static bool TryParseCandidateColorValue(string raw, out Color color)
+        {
+            color = Color.Empty;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string trimmed = raw.Trim();
+
+            // Support legacy Yahoo! KeyKey 1.1.2528 serialized forms:
+            //   "Color <signed_or_unsigned_32bit_argb>" (e.g. "Color -16711936")
+            //   "Color <r> <g> <b>" (decimal 0..255 triplet)
+            string[] tokens = trimmed.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 2 && string.Equals(tokens[0], "Color", StringComparison.OrdinalIgnoreCase))
+            {
+                long argbSigned;
+                if (long.TryParse(tokens[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out argbSigned) &&
+                    argbSigned >= int.MinValue && argbSigned <= uint.MaxValue)
+                {
+                    uint argb = unchecked((uint)argbSigned);
+                    color = Color.FromArgb(255, (int)((argb >> 16) & 0xFF), (int)((argb >> 8) & 0xFF), (int)(argb & 0xFF));
+                    return true;
+                }
+            }
+            else if (tokens.Length == 4 && string.Equals(tokens[0], "Color", StringComparison.OrdinalIgnoreCase))
+            {
+                int r, g, b;
+                if (int.TryParse(tokens[1], NumberStyles.None, CultureInfo.InvariantCulture, out r) &&
+                    int.TryParse(tokens[2], NumberStyles.None, CultureInfo.InvariantCulture, out g) &&
+                    int.TryParse(tokens[3], NumberStyles.None, CultureInfo.InvariantCulture, out b) &&
+                    r <= 255 && g <= 255 && b <= 255)
+                {
+                    color = Color.FromArgb(255, r, g, b);
+                    return true;
+                }
+            }
+
+            string compact = trimmed.Replace(" ", string.Empty).Replace("\t", string.Empty);
+            if (compact.Length == 0 ||
+                string.Equals(compact, "default", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(compact, "auto", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(compact, "themedefault", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (compact.StartsWith("#", StringComparison.Ordinal) && compact.Length == 4)
+            {
+                int rgbShort;
+                if (int.TryParse(compact.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgbShort))
+                {
+                    int rNib = (rgbShort >> 8) & 0xF;
+                    int gNib = (rgbShort >> 4) & 0xF;
+                    int bNib = rgbShort & 0xF;
+                    color = Color.FromArgb(255, (rNib << 4) | rNib, (gNib << 4) | gNib, (bNib << 4) | bNib);
+                    return true;
+                }
+            }
+            if (compact.StartsWith("#", StringComparison.Ordinal) && compact.Length == 7)
+            {
+                int rgb;
+                if (int.TryParse(compact.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb))
+                {
+                    color = Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+                    return true;
+                }
+            }
+            if (string.Equals(compact, "Purple", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(128, 0, 128); return true; }
+            if (string.Equals(compact, "Blue", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(37, 99, 235); return true; }
+            if (string.Equals(compact, "Green", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(22, 163, 74); return true; }
+            if (string.Equals(compact, "Red", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(220, 38, 38); return true; }
+            if (string.Equals(compact, "Orange", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(234, 88, 12); return true; }
+            if (string.Equals(compact, "Yellow", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(202, 138, 4); return true; }
+            if (string.Equals(compact, "Black", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(24, 24, 28); return true; }
+            if (string.Equals(compact, "DarkGray", StringComparison.OrdinalIgnoreCase) || string.Equals(compact, "DarkGrey", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(51, 51, 58); return true; }
+            if (string.Equals(compact, "LightGray", StringComparison.OrdinalIgnoreCase) || string.Equals(compact, "LightGrey", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(226, 232, 240); return true; }
+            if (string.Equals(compact, "Gray", StringComparison.OrdinalIgnoreCase) || string.Equals(compact, "Grey", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(82, 84, 92); return true; }
+            if (string.Equals(compact, "White", StringComparison.OrdinalIgnoreCase)) { color = Color.FromArgb(252, 252, 254); return true; }
+            return false;
+        }
+
+        private static string FormatHexColor(Color c)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
+        }
+
         private ComboBox CreateCandidateColorCombo()
         {
             var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(160) };
@@ -2775,10 +2874,226 @@ namespace KeyKeyPreferences
                 new KeyValuePair<string, string>("Black", T("黑色 (Black)", "黑色 (Black)", "Black")),
                 new KeyValuePair<string, string>("DarkGray", T("深灰 (DarkGray)", "深灰 (DarkGray)", "Dark Gray")),
                 new KeyValuePair<string, string>("LightGray", T("淺灰 (LightGray)", "浅灰 (LightGray)", "Light Gray")),
-                new KeyValuePair<string, string>("White", T("白色 (White)", "白色 (White)", "White"))
+                new KeyValuePair<string, string>("White", T("白色 (White)", "白色 (White)", "White")),
+                new KeyValuePair<string, string>("__custom__", T("自訂色彩...", "自定义色彩...", "Custom Color..."))
             });
             cmb.DisplayMember = "Value";
+            cmb.SizeChanged += (s, e) =>
+            {
+                for (Control p = cmb.Parent; p != null; p = p.Parent)
+                {
+                    p.PerformLayout();
+                    if (p is ScrollableControl && ((ScrollableControl)p).AutoScroll) break;
+                }
+            };
             return cmb;
+        }
+
+        private FlowLayoutPanel CreateCandidateColorPickerRow(
+            ComboBox cmb,
+            out Panel swatch,
+            out Button pickBtn,
+            Func<string> getPrev,
+            Action<string> setPrev)
+        {
+            var row = SuspendBox(new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+
+            cmb.Anchor = AnchorStyles.Left;
+            cmb.Margin = SPad(0, 1, 6, 1);
+
+            var localSwatch = new Panel
+            {
+                Size = SSize(22, 22),
+                Cursor = Cursors.Hand,
+                Anchor = AnchorStyles.Left,
+                Margin = SPad(0, 2, 6, 1)
+            };
+            localSwatch.Paint += (s, e) =>
+            {
+                Rectangle rect = new Rectangle(0, 0, Math.Max(1, localSwatch.Width - 1), Math.Max(1, localSwatch.Height - 1));
+                Color parsed;
+                if (TryParseCandidateColorValue(EffectiveCandidateColorKey(cmb), out parsed))
+                {
+                    using (var br = new SolidBrush(parsed))
+                    {
+                        e.Graphics.FillRectangle(br, rect);
+                    }
+                }
+                else
+                {
+                    using (var brLight = new SolidBrush(Color.FromArgb(248, 250, 252)))
+                    using (var brDark = new SolidBrush(Color.FromArgb(71, 85, 105)))
+                    {
+                        e.Graphics.FillRectangle(brLight, rect);
+                        e.Graphics.FillPolygon(brDark, new[]
+                        {
+                            new Point(rect.Right, rect.Top),
+                            new Point(rect.Right, rect.Bottom),
+                            new Point(rect.Left, rect.Bottom)
+                        });
+                    }
+                }
+                using (var pen = new Pen(Color.FromArgb(148, 163, 184)))
+                {
+                    e.Graphics.DrawRectangle(pen, rect);
+                }
+            };
+
+            var localPickBtn = new Button
+            {
+                Text = T("調色盤...", "调色盘...", "Pick..."),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = SSize(72, 26),
+                Padding = SPad(6, 1, 6, 1),
+                UseMnemonic = false,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0)
+            };
+
+            cmb.SelectedIndexChanged += (s, e) =>
+            {
+                if (_suppressDirty || _suppressColorDialog)
+                {
+                    localSwatch.Invalidate();
+                    if (_previewPanel != null) _previewPanel.Invalidate();
+                    return;
+                }
+                string key = SelectedComboKey(cmb, string.Empty);
+                if (string.Equals(key, "__custom__", StringComparison.Ordinal))
+                {
+                    OpenCustomCandidateColorDialog(cmb, localSwatch, getPrev, setPrev);
+                }
+                else
+                {
+                    bool changed = !string.Equals(getPrev(), key, StringComparison.OrdinalIgnoreCase);
+                    cmb.Tag = null;
+                    setPrev(key);
+                    localSwatch.Invalidate();
+                    if (_previewPanel != null) _previewPanel.Invalidate();
+                    if (changed) MarkDirty();
+                }
+            };
+            localSwatch.Click += (s, e) => OpenCustomCandidateColorDialog(cmb, localSwatch, getPrev, setPrev);
+            localPickBtn.Click += (s, e) => OpenCustomCandidateColorDialog(cmb, localSwatch, getPrev, setPrev);
+
+            row.Controls.Add(cmb);
+            row.Controls.Add(localSwatch);
+            row.Controls.Add(localPickBtn);
+            swatch = localSwatch;
+            pickBtn = localPickBtn;
+            return row;
+        }
+
+        private void OpenCustomCandidateColorDialog(
+            ComboBox cmb,
+            Panel swatch,
+            Func<string> getPrev,
+            Action<string> setPrev)
+        {
+            if (_suppressDirty || _suppressColorDialog) return;
+            Color initial;
+            if (!TryParseCandidateColorValue(EffectiveCandidateColorKey(cmb), out initial) &&
+                !TryParseCandidateColorValue(getPrev(), out initial))
+            {
+                initial = Color.FromArgb(128, 0, 128);
+            }
+            using (var dlg = new ColorDialog
+            {
+                FullOpen = true,
+                AnyColor = true,
+                Color = initial
+            })
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    string hex = FormatHexColor(dlg.Color);
+                    bool changed = !string.Equals(getPrev(), hex, StringComparison.OrdinalIgnoreCase);
+                    SelectCandidateColorCombo(cmb, swatch, hex, setPrev);
+                    if (_previewPanel != null) _previewPanel.Invalidate();
+                    if (changed) MarkDirty();
+                }
+                else
+                {
+                    SelectCandidateColorCombo(cmb, swatch, getPrev(), setPrev);
+                    if (_previewPanel != null) _previewPanel.Invalidate();
+                }
+            }
+        }
+
+        private void SelectCandidateColorCombo(ComboBox cmb, Panel swatch, string raw, Action<string> setPrev)
+        {
+            if (cmb == null) return;
+            bool prevSuppress = _suppressColorDialog;
+            _suppressColorDialog = true;
+            try
+            {
+                string trimmed = (raw ?? string.Empty).Trim();
+                if (trimmed.Length == 0 ||
+                    string.Equals(trimmed, "default", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(trimmed, "themedefault", StringComparison.OrdinalIgnoreCase))
+                {
+                    cmb.Tag = null;
+                    SelectComboByKey(cmb, string.Empty);
+                    if (setPrev != null) setPrev(string.Empty);
+                    return;
+                }
+
+                for (int i = 0; i < cmb.Items.Count; ++i)
+                {
+                    if (cmb.Items[i] is KeyValuePair<string, string>)
+                    {
+                        var kv = (KeyValuePair<string, string>)cmb.Items[i];
+                        if (!string.Equals(kv.Key, "__custom__", StringComparison.Ordinal) &&
+                            string.Equals(kv.Key, trimmed, StringComparison.OrdinalIgnoreCase))
+                        {
+                            cmb.Tag = null;
+                            cmb.SelectedIndex = i;
+                            if (setPrev != null) setPrev(kv.Key);
+                            return;
+                        }
+                    }
+                }
+
+                Color parsed;
+                if (TryParseCandidateColorValue(trimmed, out parsed))
+                {
+                    string hex = FormatHexColor(parsed);
+                    cmb.Tag = hex;
+                    SelectComboByKey(cmb, "__custom__");
+                    if (setPrev != null) setPrev(hex);
+                    return;
+                }
+
+                cmb.Tag = null;
+                SelectComboByKey(cmb, string.Empty);
+                if (setPrev != null) setPrev(string.Empty);
+            }
+            finally
+            {
+                _suppressColorDialog = prevSuppress;
+                if (swatch != null) swatch.Invalidate();
+            }
+        }
+
+        private static string EffectiveCandidateColorKey(ComboBox cmb)
+        {
+            if (cmb == null) return string.Empty;
+            string key = SelectedComboKey(cmb, string.Empty);
+            if (string.Equals(key, "__custom__", StringComparison.Ordinal))
+            {
+                return (cmb.Tag as string) ?? string.Empty;
+            }
+            return key;
         }
 
         private Panel BuildAppearanceTab()
@@ -2842,13 +3157,37 @@ namespace KeyKeyPreferences
             AddRow(grid, T("候選字體大小 (pt)：", "候选字体大小 (pt)：", "Candidate Font Size (pt):"), _numFontSize);
 
             _cmbHighlightColor = CreateCandidateColorCombo();
-            AddRow(grid, T("選取反白色彩：", "选中高亮色彩：", "Text Highlight:"), _cmbHighlightColor);
+            AddRow(
+                grid,
+                T("選取反白色彩：", "选中高亮色彩：", "Text Highlight:"),
+                CreateCandidateColorPickerRow(
+                    _cmbHighlightColor,
+                    out _swatchHighlightColor,
+                    out _btnHighlightCustomColor,
+                    () => _prevHighlightColorKey,
+                    v => _prevHighlightColorKey = v));
 
             _cmbCandBgColor = CreateCandidateColorCombo();
-            AddRow(grid, T("候選窗背景色彩：", "候选窗背景色彩：", "Background:"), _cmbCandBgColor);
+            AddRow(
+                grid,
+                T("候選窗背景色彩：", "候选窗背景色彩：", "Background:"),
+                CreateCandidateColorPickerRow(
+                    _cmbCandBgColor,
+                    out _swatchCandBgColor,
+                    out _btnCandBgCustomColor,
+                    () => _prevCandBgColorKey,
+                    v => _prevCandBgColorKey = v));
 
             _cmbCandTextColor = CreateCandidateColorCombo();
-            AddRow(grid, T("候選字文字色彩：", "候选字文字色彩：", "Text Color:"), _cmbCandTextColor);
+            AddRow(
+                grid,
+                T("候選字文字色彩：", "候选字文字色彩：", "Text Color:"),
+                CreateCandidateColorPickerRow(
+                    _cmbCandTextColor,
+                    out _swatchCandTextColor,
+                    out _btnCandTextCustomColor,
+                    () => _prevCandTextColorKey,
+                    v => _prevCandTextColorKey = v));
 
             _chkShowFloatingBar = new CheckBox
             {
@@ -2903,16 +3242,13 @@ namespace KeyKeyPreferences
                 GetHorizontal = () => string.Equals(SelectedComboKey(_cmbCandOrientation, "vertical"), "horizontal", StringComparison.Ordinal),
                 GetFontSize = () => (int)_numFontSize.Value,
                 GetDpiScale = () => _dpiScale,
-                GetHighlightColor = () => SelectedComboKey(_cmbHighlightColor, ""),
-                GetBackgroundColor = () => SelectedComboKey(_cmbCandBgColor, ""),
-                GetTextColor = () => SelectedComboKey(_cmbCandTextColor, "")
+                GetHighlightColor = () => EffectiveCandidateColorKey(_cmbHighlightColor),
+                GetBackgroundColor = () => EffectiveCandidateColorKey(_cmbCandBgColor),
+                GetTextColor = () => EffectiveCandidateColorKey(_cmbCandTextColor)
             };
             _cmbCandOrientation.SelectedIndexChanged += (s, e) => _previewPanel.Invalidate();
             _cmbTheme.SelectedIndexChanged += (s, e) => _previewPanel.Invalidate();
             _numFontSize.ValueChanged += (s, e) => _previewPanel.Invalidate();
-            _cmbHighlightColor.SelectedIndexChanged += (s, e) => _previewPanel.Invalidate();
-            _cmbCandBgColor.SelectedIndexChanged += (s, e) => _previewPanel.Invalidate();
-            _cmbCandTextColor.SelectedIndexChanged += (s, e) => _previewPanel.Invalidate();
             grpPreview.Controls.Add(_previewPanel);
             stack.Controls.Add(grpPreview, 0, 2);
 
@@ -4035,7 +4371,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.18",
+                Text = "KeyKey  1.0.19",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -4836,6 +5172,50 @@ namespace KeyKeyPreferences
             return SelectedComboKey(cmb, string.Empty);
         }
 
+        private static void SelectCharacterSetCombo(ComboBox cmb, string key)
+        {
+            if (cmb == null) return;
+            string raw = (key ?? string.Empty).Trim();
+            string norm = raw;
+            if (string.Equals(raw, "BIG5-HKSCS", StringComparison.OrdinalIgnoreCase))
+            {
+                norm = "BIG5-HKSCS";
+            }
+            else if (string.Equals(raw, "BIG-5", StringComparison.OrdinalIgnoreCase))
+            {
+                norm = "BIG-5";
+            }
+            for (int i = 0; i < cmb.Items.Count; ++i)
+            {
+                if (cmb.Items[i] is KeyValuePair<string, string>)
+                {
+                    var kv = (KeyValuePair<string, string>)cmb.Items[i];
+                    if (string.Equals(kv.Key, norm, StringComparison.Ordinal))
+                    {
+                        cmb.Tag = null;
+                        cmb.SelectedIndex = i;
+                        return;
+                    }
+                }
+            }
+            // Preserve custom non-preset UseCharactersSupportedByEncoding values in Tag without mutating ComboBox.Items.
+            cmb.Tag = raw;
+            cmb.SelectedIndex = -1;
+        }
+
+        private static string EffectiveCharacterSetKey(ComboBox cmb)
+        {
+            if (cmb != null)
+            {
+                string custom = cmb.Tag as string;
+                if (!string.IsNullOrEmpty(custom))
+                {
+                    return custom;
+                }
+            }
+            return SelectedComboKey(cmb, string.Empty);
+        }
+
         private List<ModuleListItem> BuildAllModuleItems()
         {
             var list = new List<ModuleListItem>();
@@ -5329,8 +5709,7 @@ namespace KeyKeyPreferences
                     string cjMatchOne = _cjDoc.GetString("MatchOneChar", "?");
                     _chkCjWildcard.Checked = !string.IsNullOrEmpty(cjMatchZero) || !string.IsNullOrEmpty(cjMatchOne);
                     SelectPunctuationStyleCombo(_cmbCjPunctStyle, _cjDoc.GetString("UseOverrideTable", string.Empty));
-                    string cjEnc = _cjDoc.GetString("UseCharactersSupportedByEncoding", string.Empty);
-                    _chkCjAllowNonBig5.Checked = !string.Equals(cjEnc, "BIG-5", StringComparison.OrdinalIgnoreCase);
+                    SelectCharacterSetCombo(_cmbCjCharSet, _cjDoc.GetString("UseCharactersSupportedByEncoding", string.Empty));
                 }
                 if (_simplexDoc != null)
                 {
@@ -5347,8 +5726,7 @@ namespace KeyKeyPreferences
                     _chkSimplexAutoCompose.Checked = simAuto;
                     _chkSimplexClearOnError.Checked = simClear;
                     SelectPunctuationStyleCombo(_cmbSimplexPunctStyle, _simplexDoc.GetString("UseOverrideTable", string.Empty));
-                    string simEnc = _simplexDoc.GetString("UseCharactersSupportedByEncoding", string.Empty);
-                    _chkSimplexAllowNonBig5.Checked = !string.Equals(simEnc, "BIG-5", StringComparison.OrdinalIgnoreCase);
+                    SelectCharacterSetCombo(_cmbSimplexCharSet, _simplexDoc.GetString("UseCharactersSupportedByEncoding", string.Empty));
                 }
             }
             finally
@@ -5476,9 +5854,16 @@ namespace KeyKeyPreferences
             SelectComboByKey(_cmbTheme, _generalDoc.GetString("Win11ThemeMode", "Auto"));
             int fontSz = _generalDoc.GetInt("CandidateListFontSize", 14);
             _numFontSize.Value = Math.Max(_numFontSize.Minimum, Math.Min(_numFontSize.Maximum, fontSz));
-            SelectComboByKey(_cmbHighlightColor, _generalDoc.GetString("HighlightColor", ""));
-            SelectComboByKey(_cmbCandBgColor, _generalDoc.GetString("CandidateWindowBackgroundColor", ""));
-            SelectComboByKey(_cmbCandTextColor, _generalDoc.GetString("CandidateWindowTextColor", ""));
+            string rawHighlightColor = _generalDoc.GetString("HighlightColor", "");
+            string rawCandBgColor = _generalDoc.Strings.ContainsKey("CandidateWindowBackgroundColor")
+                ? _generalDoc.GetString("CandidateWindowBackgroundColor", "")
+                : _generalDoc.GetString("BackgroundColor", "");
+            string rawCandTextColor = _generalDoc.Strings.ContainsKey("CandidateWindowTextColor")
+                ? _generalDoc.GetString("CandidateWindowTextColor", "")
+                : _generalDoc.GetString("TextColor", "");
+            SelectCandidateColorCombo(_cmbHighlightColor, _swatchHighlightColor, rawHighlightColor, v => _prevHighlightColorKey = v);
+            SelectCandidateColorCombo(_cmbCandBgColor, _swatchCandBgColor, rawCandBgColor, v => _prevCandBgColorKey = v);
+            SelectCandidateColorCombo(_cmbCandTextColor, _swatchCandTextColor, rawCandTextColor, v => _prevCandTextColorKey = v);
             bool defaultFloatBar = _generalDoc.Strings.ContainsKey("ShouldShowFloatingBar")
                 ? _generalDoc.GetBool("ShouldShowFloatingBar", true)
                 : !_generalDoc.GetBool("ShouldUseSystemTray", false);
@@ -5567,9 +5952,11 @@ namespace KeyKeyPreferences
             _generalDoc.SetString("OneDimensionalCandidatePanelStyle", SelectedComboKey(_cmbCandOrientation, "vertical"));
             _generalDoc.SetString("Win11ThemeMode", SelectedComboKey(_cmbTheme, "Auto"));
             _generalDoc.SetString("CandidateListFontSize", ((int)_numFontSize.Value).ToString());
-            _generalDoc.SetString("HighlightColor", SelectedComboKey(_cmbHighlightColor, ""));
-            _generalDoc.SetString("CandidateWindowBackgroundColor", SelectedComboKey(_cmbCandBgColor, ""));
-            _generalDoc.SetString("CandidateWindowTextColor", SelectedComboKey(_cmbCandTextColor, ""));
+            _generalDoc.SetString("HighlightColor", EffectiveCandidateColorKey(_cmbHighlightColor));
+            _generalDoc.SetString("CandidateWindowBackgroundColor", EffectiveCandidateColorKey(_cmbCandBgColor));
+            _generalDoc.SetString("CandidateWindowTextColor", EffectiveCandidateColorKey(_cmbCandTextColor));
+            _generalDoc.Strings.Remove("BackgroundColor");
+            _generalDoc.Strings.Remove("TextColor");
             _generalDoc.SetBool("ShouldShowFloatingBar", _chkShowFloatingBar.Checked);
             _generalDoc.SetBool("ShouldUseTransparentStatusBar", _chkTransparentBar.Checked);
             _generalDoc.SetBool("ShouldUseFloatingInputBuffer", _chkFloatingInputBuffer.Checked);
@@ -6502,42 +6889,51 @@ namespace KeyKeyPreferences
             SelectComboByKey(_cmbCjGeneration, "5");
             string origPunct5 = SelectedComboKey(_cmbCjPunctStyle, "");
             string origSimPunct5 = SelectedComboKey(_cmbSimplexPunctStyle, "");
-            bool origCjBig5 = _chkCjAllowNonBig5.Checked;
-            bool origSimBig5 = _chkSimplexAllowNonBig5.Checked;
+            string origCj5Enc = EffectiveCharacterSetKey(_cmbCjCharSet);
+            string origSim5Enc = EffectiveCharacterSetKey(_cmbSimplexCharSet);
             string origPunct3 = _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "");
             string origSimPunct3 = _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "");
             string origCj3Enc = _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "");
             string origSim3Enc = _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "");
             SelectComboByKey(_cmbCjPunctStyle, "Punctuations-cj-mixedwidth-cin");
             SelectComboByKey(_cmbSimplexPunctStyle, "Punctuations-cj-halfwidth-cin");
-            _chkCjAllowNonBig5.Checked = false;
-            _chkSimplexAllowNonBig5.Checked = false;
+            SelectCharacterSetCombo(_cmbCjCharSet, "BIG5-HKSCS");
+            SelectCharacterSetCombo(_cmbSimplexCharSet, "BIG-5");
             bool gen5Isolated =
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-mixedwidth-cin" &&
                 _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "") == origPunct3 &&
                 _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
                 _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "") == origSimPunct3 &&
-                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG-5" &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG5-HKSCS" &&
                 _genericDocs["Generic-simplex5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG-5" &&
                 _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "") == origCj3Enc &&
                 _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "") == origSim3Enc;
+            // Verify custom non-preset UseCharactersSupportedByEncoding preservation via Tag without mutating Items
+            SelectCharacterSetCombo(_cmbCjCharSet, "CUSTOM-ENC");
+            bool customEncPreserved =
+                _cmbCjCharSet.SelectedIndex == -1 &&
+                string.Equals(EffectiveCharacterSetKey(_cmbCjCharSet), "CUSTOM-ENC", StringComparison.Ordinal);
             SelectComboByKey(_cmbCjPunctStyle, origPunct5);
             SelectComboByKey(_cmbSimplexPunctStyle, origSimPunct5);
-            _chkCjAllowNonBig5.Checked = origCjBig5;
-            _chkSimplexAllowNonBig5.Checked = origSimBig5;
-            if (!gen5Isolated) return false;
+            SelectCharacterSetCombo(_cmbCjCharSet, origCj5Enc);
+            SelectCharacterSetCombo(_cmbSimplexCharSet, origSim5Enc);
+            if (!gen5Isolated || !customEncPreserved) return false;
 
             SelectComboByKey(_cmbCjGeneration, "3");
             if (_chkSimplexDynamicFreq.Checked) return false; // Classic Quick 3 defaults to fixed order
             SelectComboByKey(_cmbCjPunctStyle, "Punctuations-cj-halfwidth-cin");
             SelectComboByKey(_cmbSimplexPunctStyle, "Punctuations-cj-mixedwidth-cin");
+            SelectCharacterSetCombo(_cmbCjCharSet, "BIG5-HKSCS");
             bool gen3UpdatedOnlyGen3 =
                 _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "") == origPunct5 &&
                 _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-mixedwidth-cin" &&
-                _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "") == origSimPunct5;
+                _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "") == origSimPunct5 &&
+                _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG5-HKSCS" &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == origCj5Enc;
             SelectComboByKey(_cmbCjPunctStyle, origPunct3);
             SelectComboByKey(_cmbSimplexPunctStyle, origSimPunct3);
+            SelectCharacterSetCombo(_cmbCjCharSet, origCj3Enc);
             SelectComboByKey(_cmbCjGeneration, "5");
             if (!gen3UpdatedOnlyGen3) return false;
 
@@ -6588,9 +6984,27 @@ namespace KeyKeyPreferences
             _chkTransparentBar.Checked = true;
             _chkFloatingInputBuffer.Checked = true;
             _chkKeyboardFollowCursor.Checked = false;
-            SelectComboByKey(_cmbHighlightColor, "Blue");
-            SelectComboByKey(_cmbCandBgColor, "Black");
-            SelectComboByKey(_cmbCandTextColor, "White");
+            // Verify custom #RRGGBB, #RGB, and legacy Yahoo! KeyKey "Color <argb>" / "Color <r> <g> <b>" handling without popping ColorDialog
+            SelectCandidateColorCombo(_cmbHighlightColor, _swatchHighlightColor, "#10B981", v => _prevHighlightColorKey = v);
+            SelectCandidateColorCombo(_cmbCandBgColor, _swatchCandBgColor, "Color -16711936", v => _prevCandBgColorKey = v);
+            SelectCandidateColorCombo(_cmbCandTextColor, _swatchCandTextColor, "#f80", v => _prevCandTextColorKey = v);
+            Color parsedTriplet;
+            bool customColorOk =
+                EffectiveCandidateColorKey(_cmbHighlightColor) == "#10B981" &&
+                SelectedComboKey(_cmbHighlightColor, "") == "__custom__" &&
+                EffectiveCandidateColorKey(_cmbCandBgColor) == "#00FF00" &&
+                SelectedComboKey(_cmbCandBgColor, "") == "__custom__" &&
+                EffectiveCandidateColorKey(_cmbCandTextColor) == "#FF8800" &&
+                SelectedComboKey(_cmbCandTextColor, "") == "__custom__" &&
+                TryParseCandidateColorValue("Color 16 185 129", out parsedTriplet) &&
+                parsedTriplet.R == 16 && parsedTriplet.G == 185 && parsedTriplet.B == 129;
+            if (!customColorOk) return false;
+            // Seed legacy BackgroundColor/TextColor keys so SaveSettings() proves they are retired cleanly on save.
+            _generalDoc.SetString("BackgroundColor", "#111827");
+            _generalDoc.SetString("TextColor", "#F9FAFB");
+            SelectCandidateColorCombo(_cmbHighlightColor, _swatchHighlightColor, "Blue", v => _prevHighlightColorKey = v);
+            SelectCandidateColorCombo(_cmbCandBgColor, _swatchCandBgColor, "Black", v => _prevCandBgColorKey = v);
+            SelectCandidateColorCombo(_cmbCandTextColor, _swatchCandTextColor, "White", v => _prevCandTextColorKey = v);
 
             // 4. EditPhraseDialog creation & polyphone ComboBox population
             using (Form editDlg = CreateEditPhraseDialog(new PhraseRowKey("\u597D\u884C", "\u7CB5:hou,haang")))
