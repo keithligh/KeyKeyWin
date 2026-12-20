@@ -4371,7 +4371,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.20",
+                Text = "KeyKey  1.0.21",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,

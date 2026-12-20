@@ -18,7 +18,25 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$installDisplayVersion = "1.0.20"
+# Re-execute in 64-bit PowerShell when launched from WOW64 so x64 KeyKeyUninstall.exe assembly loads cleanly.
+if ([IntPtr]::Size -eq 4) {
+    $sysNativePs = Join-Path $env:SystemRoot "Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    if (Test-Path -LiteralPath $sysNativePs) {
+        $reExecArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath)
+        foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+            if ($kv.Value -is [switch]) {
+                if ($kv.Value.IsPresent) { $reExecArgs += "-$($kv.Key)" }
+            } elseif (-not [string]::IsNullOrEmpty([string]$kv.Value)) {
+                $reExecArgs += "-$($kv.Key)"
+                $reExecArgs += [string]$kv.Value
+            }
+        }
+        & $sysNativePs @reExecArgs
+        exit $LASTEXITCODE
+    }
+}
+
+$installDisplayVersion = "1.0.21"
 $tipClsid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C101}"
 $tipProfileGuid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}"
 $tipId = "0404:$tipClsid$tipProfileGuid"
@@ -36,17 +54,23 @@ function Invoke-KeyKeyAddType {
     }
 }
 
-$tsfInteropCs = Join-Path $PSScriptRoot "TsfHotSwapInterop.cs"
-if (-not (Test-Path -LiteralPath $tsfInteropCs)) {
-    $repoInteropCand = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\WindowsModern\Installer\TsfHotSwapInterop.cs"))
-    if (Test-Path -LiteralPath $repoInteropCand) {
-        $tsfInteropCs = $repoInteropCand
+if (-not ("KeyKeyWinNative.TsfHotSwapInterop" -as [type])) {
+    $uninstExeCand = Join-Path $PSScriptRoot "KeyKeyUninstall.exe"
+    if (([IntPtr]::Size -eq 8) -and (Test-Path -LiteralPath $uninstExeCand)) {
+        [void][System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($uninstExeCand))
     }
 }
-if (-not (Test-Path -LiteralPath $tsfInteropCs)) {
-    throw "Missing required TsfHotSwapInterop.cs alongside Install-KeyKeyWin.ps1 ('$PSScriptRoot')."
-}
 if (-not ("KeyKeyWinNative.TsfHotSwapInterop" -as [type])) {
+    $tsfInteropCs = Join-Path $PSScriptRoot "TsfHotSwapInterop.cs"
+    if (-not (Test-Path -LiteralPath $tsfInteropCs)) {
+        $repoInteropCand = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\WindowsModern\Installer\TsfHotSwapInterop.cs"))
+        if (Test-Path -LiteralPath $repoInteropCand) {
+            $tsfInteropCs = $repoInteropCand
+        }
+    }
+    if (-not (Test-Path -LiteralPath $tsfInteropCs)) {
+        throw "Missing required KeyKeyUninstall.exe or TsfHotSwapInterop.cs alongside Install-KeyKeyWin.ps1 ('$PSScriptRoot')."
+    }
     Invoke-KeyKeyAddType { Add-Type -Path $tsfInteropCs }
 }
 
@@ -358,7 +382,6 @@ if (-not $isAdmin) {
     $TargetUserSid,
     $TargetUserAppData,
     [bool]$SkipLanguageListUpdate,
-    [System.Action[string]]{ param($dir) Ensure-SmartCantonesePlistDefaults -UserDataDir $dir },
-    $tsfInteropCs)
+    [System.Action[string]]{ param($dir) Ensure-SmartCantonesePlistDefaults -UserDataDir $dir })
 
 Write-Host "[Install-KeyKeyWin] Installed successfully. Please reboot Windows for KeyKeyWin to operate properly, then press Win+Space to select 'KeyKey'."

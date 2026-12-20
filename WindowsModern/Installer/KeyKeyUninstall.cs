@@ -1,12 +1,14 @@
 //
 // KeyKeyUninstall.cs
 // Native Per-Monitor-DPI-V2 Windows 11 GUI Uninstaller for KeyKeyWin.
-// Delegates canonical COM/TSF/ACL unregistration to Uninstall-KeyKeyWin.ps1 with CreateNoWindow=true
-// (zero console windows), relocating via an Admin-ACL-restricted ProgramData staging directory so
+// Executes canonical COM/TSF/ACL unregistration directly in compiled C# via
+// TsfHotSwapInterop.UninstallMachinePackage (zero scripting engines, zero console child processes),
+// relocating via an Admin-ACL-restricted ProgramData staging directory so
 // C:\Program Files\KeyKeyWin is never locked by the running uninstaller executable.
 //
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -18,6 +20,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -30,9 +33,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.20.0")]
-[assembly: AssemblyFileVersion("1.0.20.0")]
-[assembly: AssemblyInformationalVersion("1.0.20-win11-2026")]
+[assembly: AssemblyVersion("1.0.21.0")]
+[assembly: AssemblyFileVersion("1.0.21.0")]
+[assembly: AssemblyInformationalVersion("1.0.21-win11-2026")]
 
 namespace KeyKeyInstaller
 {
@@ -43,6 +46,28 @@ namespace KeyKeyInstaller
         [STAThread]
         private static int Main(string[] args)
         {
+            for (int i = 0; i < args.Length; ++i)
+            {
+                if (string.Equals(args[i], "--cleanup-worker", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RunCleanupWorkerFromEnv();
+                }
+                if (string.Equals(args[i], "--stamp-pe-checksum", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    try
+                    {
+                        uint stamped = TsfHotSwapInterop.StampPeHeaderCheckSum(args[i + 1]);
+                        Console.WriteLine("0x" + stamped.ToString("X8", CultureInfo.InvariantCulture));
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine("StampPeHeaderCheckSum failed: " + ex.Message);
+                        return 1;
+                    }
+                }
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -50,6 +75,7 @@ namespace KeyKeyInstaller
             bool removeUserData = false;
             bool elevatedStage = false;
             bool elevatedRun = false;
+            bool explicitInstallDir = false;
             string installDir = ResolveInstalledDir();
             string targetSid = "";
             string targetAppData = "";
@@ -68,7 +94,10 @@ namespace KeyKeyInstaller
                 else if (string.Equals(a, "--elevated-run", StringComparison.OrdinalIgnoreCase))
                     elevatedRun = true;
                 else if (string.Equals(a, "--install-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
                     installDir = args[++i];
+                    explicitInstallDir = true;
+                }
                 else if (string.Equals(a, "--target-sid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     targetSid = args[++i];
                 else if (string.Equals(a, "--target-appdata", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
@@ -100,11 +129,11 @@ namespace KeyKeyInstaller
 
             if (elevatedStage)
             {
-                return RunElevatedStageAndRelocate(installDir, targetSid, targetAppData, removeUserData, quiet, lang);
+                return RunElevatedStageAndRelocate(installDir, explicitInstallDir, targetSid, targetAppData, removeUserData, quiet, lang);
             }
             if (elevatedRun)
             {
-                return RunElevatedUninstallWorker(stageDir, installDir, targetSid, targetAppData, removeUserData, quiet, lang);
+                return RunElevatedUninstallWorker(stageDir, installDir, explicitInstallDir, targetSid, targetAppData, removeUserData, quiet, lang);
             }
 
             if (!quiet)
@@ -135,10 +164,10 @@ namespace KeyKeyInstaller
             // staging happens only after Administrator elevation into an Admin-only ProgramData folder.
             // Wait synchronously in BOTH interactive and --quiet modes so Revo Uninstaller, Windows 11
             // Settings ("Installed Apps"), and automation receive true completion and real exit codes.
-            // Uninstall-KeyKeyWin.ps1 quarantines our running KeyKeyUninstall.exe onto the same NTFS
-            // volume so C:\Program Files\KeyKeyWin is deleted immediately before Process 1 even exits.
+            // TsfHotSwapInterop.UninstallMachinePackage quarantines our running KeyKeyUninstall.exe onto
+            // the same NTFS volume so C:\Program Files\KeyKeyWin is deleted immediately before Process 1 exits.
             string selfExe = Assembly.GetExecutingAssembly().Location;
-            string workerArgs = BuildWorkerArgs("--elevated-stage", "", installDir, targetSid, targetAppData, removeUserData, quiet);
+            string workerArgs = BuildWorkerArgs("--elevated-stage", "", explicitInstallDir ? installDir : "", targetSid, targetAppData, removeUserData, quiet);
             try
             {
                 var psi = new ProcessStartInfo
@@ -208,7 +237,7 @@ namespace KeyKeyInstaller
         }
 
         private static int RunElevatedStageAndRelocate(
-            string installDir, string targetSid, string targetAppData, bool removeUserData, bool quiet, string lang)
+            string installDir, bool explicitInstallDir, string targetSid, string targetAppData, bool removeUserData, bool quiet, string lang)
         {
             if (!IsAdministrator())
             {
@@ -216,23 +245,6 @@ namespace KeyKeyInstaller
             }
 
             string srcExe = Assembly.GetExecutingAssembly().Location;
-            string srcDir = Path.GetDirectoryName(srcExe);
-            string psScript = Path.Combine(srcDir, "Uninstall-KeyKeyWin.ps1");
-            if (!File.Exists(psScript) && !string.IsNullOrEmpty(installDir))
-            {
-                psScript = Path.Combine(installDir, "Uninstall-KeyKeyWin.ps1");
-            }
-            if (!File.Exists(psScript))
-            {
-                if (!quiet)
-                {
-                    MessageBox.Show(
-                        T(lang, "找不到 Uninstall-KeyKeyWin.ps1，無法繼續解除安裝。", "找不到 Uninstall-KeyKeyWin.ps1，无法继续卸载。", "Uninstall-KeyKeyWin.ps1 was not found."),
-                        "KeyKey", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
-                return 2;
-            }
-
             // Create an Admin-only staging directory under ProgramData so non-admin processes cannot tamper.
             string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
             string stageDir = Path.Combine(progData, "KeyKeyWin-Uninst-" + Guid.NewGuid().ToString("N"));
@@ -241,28 +253,9 @@ namespace KeyKeyInstaller
                 CreateAdminOnlyDirectory(stageDir);
 
                 string stagedExe = Path.Combine(stageDir, "KeyKeyUninstall.exe");
-                string stagedPs1 = Path.Combine(stageDir, "Uninstall-KeyKeyWin.ps1");
                 File.Copy(srcExe, stagedExe, true);
-                File.Copy(psScript, stagedPs1, true);
 
-                string psDir = Path.GetDirectoryName(psScript) ?? srcDir;
-                string srcInterop = Path.Combine(psDir, "TsfHotSwapInterop.cs");
-                if (!File.Exists(srcInterop) && !string.IsNullOrEmpty(installDir))
-                {
-                    srcInterop = Path.Combine(installDir, "TsfHotSwapInterop.cs");
-                }
-                if (!File.Exists(srcInterop))
-                {
-                    string repoCand = Path.GetFullPath(Path.Combine(psDir, @"..\..\WindowsModern\Installer\TsfHotSwapInterop.cs"));
-                    if (File.Exists(repoCand)) srcInterop = repoCand;
-                }
-                if (!File.Exists(srcInterop))
-                {
-                    throw new FileNotFoundException("TsfHotSwapInterop.cs was not found alongside Uninstall-KeyKeyWin.ps1.", srcInterop);
-                }
-                File.Copy(srcInterop, Path.Combine(stageDir, "TsfHotSwapInterop.cs"), true);
-
-                string runArgs = BuildWorkerArgs("--elevated-run", stageDir, installDir, targetSid, targetAppData, removeUserData, quiet);
+                string runArgs = BuildWorkerArgs("--elevated-run", stageDir, explicitInstallDir ? installDir : "", targetSid, targetAppData, removeUserData, quiet);
                 var psi = new ProcessStartInfo
                 {
                     FileName = stagedExe,
@@ -298,7 +291,7 @@ namespace KeyKeyInstaller
         }
 
         private static int RunElevatedUninstallWorker(
-            string stageDir, string installDir, string targetSid, string targetAppData, bool removeUserData, bool quiet, string lang)
+            string stageDir, string installDir, bool explicitInstallDir, string targetSid, string targetAppData, bool removeUserData, bool quiet, string lang)
         {
             if (!IsAdministrator()) return 5;
 
@@ -309,59 +302,53 @@ namespace KeyKeyInstaller
             string quarantineDirPath = null;
             try
             {
-                string scriptPath = Path.Combine(stageDir, "Uninstall-KeyKeyWin.ps1");
-                if (!File.Exists(scriptPath))
+                string effectiveDir = explicitInstallDir ? installDir : ResolveInstalledDir();
+                if (!string.IsNullOrWhiteSpace(effectiveDir))
                 {
-                    exitCode = 2;
-                    return exitCode;
-                }
-
-                if (!string.IsNullOrWhiteSpace(installDir))
-                {
-                    string candidateSelfExe = Path.Combine(installDir, "KeyKeyUninstall.exe");
+                    string candidateSelfExe = Path.Combine(effectiveDir, "KeyKeyUninstall.exe");
                     if (File.Exists(candidateSelfExe))
                     {
                         string hashHex = ComputeFileSha256Hex(candidateSelfExe);
                         if (!string.IsNullOrEmpty(hashHex))
                         {
                             callerSelfExePath = candidateSelfExe;
-                            callerInstallDirPath = installDir;
+                            callerInstallDirPath = effectiveDir;
                             callerSelfExeSha256 = hashHex;
                         }
                     }
                 }
 
-                var psArgs = new StringBuilder();
-                psArgs.Append("-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
-                psArgs.Append(QuoteArg(scriptPath));
-                psArgs.Append(" -NoElevate");
-                if (!string.IsNullOrWhiteSpace(installDir))
-                {
-                    psArgs.Append(" -InstallDir ").Append(QuoteArg(installDir));
-                }
-                if (!string.IsNullOrWhiteSpace(targetSid))
-                {
-                    psArgs.Append(" -TargetUserSid ").Append(QuoteArg(targetSid));
-                }
-                if (!string.IsNullOrWhiteSpace(targetAppData))
-                {
-                    psArgs.Append(" -TargetUserAppData ").Append(QuoteArg(targetAppData));
-                }
-                if (removeUserData)
-                {
-                    psArgs.Append(" -RemoveUserData");
-                }
-                if (!string.IsNullOrEmpty(callerSelfExePath))
-                {
-                    psArgs.Append(" -QuietSelfExe ").Append(QuoteArg(callerSelfExePath));
-                }
-
-                string stdoutText = "";
                 string errorText = "";
+                Func<int> runUninstall = () =>
+                {
+                    try
+                    {
+                        UninstallMachineResult res = TsfHotSwapInterop.UninstallMachinePackage(
+                            effectiveDir,
+                            explicitInstallDir,
+                            targetSid,
+                            targetAppData,
+                            false,
+                            removeUserData,
+                            callerSelfExePath ?? "",
+                            "",
+                            stageDir ?? "",
+                            null);
+                        quarantineDirPath = (res != null && !string.IsNullOrWhiteSpace(res.QuarantineDir))
+                            ? res.QuarantineDir
+                            : null;
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        errorText = ex.Message;
+                        return 1;
+                    }
+                };
 
                 if (quiet)
                 {
-                    exitCode = RunHiddenPowerShell(psArgs.ToString(), out stdoutText, out errorText);
+                    exitCode = runUninstall();
                 }
                 else
                 {
@@ -369,19 +356,12 @@ namespace KeyKeyInstaller
                     {
                         prog.Shown += async (s, e) =>
                         {
-                            string stdOut = "";
-                            string errOut = "";
-                            int rc = await Task.Run(() => RunHiddenPowerShell(psArgs.ToString(), out stdOut, out errOut));
-                            exitCode = rc;
-                            stdoutText = stdOut;
-                            errorText = errOut;
+                            exitCode = await Task.Run(runUninstall);
                             prog.Close();
                         };
                         Application.Run(prog);
                     }
                 }
-
-                quarantineDirPath = ExtractQuarantineDirFromOutput(stdoutText);
 
                 if (!quiet)
                 {
@@ -394,8 +374,7 @@ namespace KeyKeyInstaller
                     }
                     else
                     {
-                        string cleanErr = FormatCleanPowerShellError(errorText);
-                        string failMsg = T(lang, "解除安裝過程中發生錯誤：", "卸载过程中发生错误：", "An error occurred during uninstallation:") + "\n\n" + cleanErr;
+                        string failMsg = T(lang, "解除安裝過程中發生錯誤：", "卸载过程中发生错误：", "An error occurred during uninstallation:") + "\n\n" + errorText;
                         MessageBox.Show(failMsg, T(lang, "解除安裝失敗", "卸载失败", "Uninstall Failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 }
@@ -404,91 +383,20 @@ namespace KeyKeyInstaller
             }
             finally
             {
-                ScheduleSelfCleanup(
+                string ignoredSweeperDir;
+                string ignoredSweeperExe;
+                using (Process sweepProc = ScheduleSelfCleanupCore(
                     stageDir,
                     (exitCode == 0) ? callerSelfExePath : null,
                     (exitCode == 0) ? callerInstallDirPath : null,
                     (exitCode == 0) ? callerSelfExeSha256 : null,
-                    (exitCode == 0) ? quarantineDirPath : null);
-            }
-        }
-
-        private static string ExtractQuarantineDirFromOutput(string stdoutText)
-        {
-            if (string.IsNullOrWhiteSpace(stdoutText)) return null;
-            const string marker = "[KEYKEY_QUARANTINE_DIR]";
-            string[] lines = stdoutText.Replace("\r\n", "\n").Split('\n');
-            for (int i = lines.Length - 1; i >= 0; --i)
-            {
-                string trimmed = lines[i].Trim();
-                if (trimmed.StartsWith(marker, StringComparison.Ordinal))
+                    (exitCode == 0) ? quarantineDirPath : null,
+                    true,
+                    true,
+                    out ignoredSweeperDir,
+                    out ignoredSweeperExe))
                 {
-                    string candidate = trimmed.Substring(marker.Length).Trim();
-                    if (!string.IsNullOrEmpty(candidate)) return candidate;
                 }
-            }
-            return null;
-        }
-
-        internal static string FormatCleanPowerShellError(string raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return "";
-            var kept = new System.Collections.Generic.List<string>();
-            string[] lines = raw.Replace("\r\n", "\n").Split('\n');
-            foreach (string line in lines)
-            {
-                string t = line.Trim();
-                if (t.Length == 0) continue;
-                if ((t.StartsWith("At ", StringComparison.Ordinal) && t.IndexOf(" char:", StringComparison.Ordinal) > 0) ||
-                    (t.StartsWith("位於 ", StringComparison.Ordinal) && t.IndexOf(" 字元:", StringComparison.Ordinal) > 0) ||
-                    (t.StartsWith("所在位置 ", StringComparison.Ordinal) && t.IndexOf(" 字符:", StringComparison.Ordinal) > 0) ||
-                    System.Text.RegularExpressions.Regex.IsMatch(t, @"\.ps1:\d+", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                    break;
-                if (t.StartsWith("+ ", StringComparison.Ordinal) ||
-                    t.StartsWith("+~", StringComparison.Ordinal))
-                    break;
-                if (t.Replace("~", "").Replace("+", "").Trim().Length == 0)
-                    continue;
-                kept.Add(t);
-            }
-            string cleaned = string.Join(Environment.NewLine, kept).Trim();
-            return string.IsNullOrEmpty(cleaned) ? raw.Trim() : cleaned;
-        }
-
-        private static int RunHiddenPowerShell(string arguments, out string stderrOut)
-        {
-            string ignoredStdout;
-            return RunHiddenPowerShell(arguments, out ignoredStdout, out stderrOut);
-        }
-
-        private static int RunHiddenPowerShell(string arguments, out string stdoutOut, out string stderrOut)
-        {
-            stdoutOut = "";
-            stderrOut = "";
-            string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-            if (!File.Exists(psExe)) psExe = "powershell.exe";
-            var psi = new ProcessStartInfo
-            {
-                FileName = psExe,
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System)
-            };
-            // Never propagate a corrupted %LIB% (e.g. unexpanded literal '%LIB%') into child PowerShell Add-Type/csc.exe (CS1668).
-            psi.EnvironmentVariables.Remove("LIB");
-            using (Process p = Process.Start(psi))
-            {
-                if (p == null) return 1;
-                Task<string> stderrTask = p.StandardError.ReadToEndAsync();
-                string stdout = p.StandardOutput.ReadToEnd();
-                p.WaitForExit();
-                string stderr = stderrTask.GetAwaiter().GetResult();
-                stdoutOut = (stdout ?? "").Trim();
-                stderrOut = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : stdoutOut;
-                return p.ExitCode;
             }
         }
 
@@ -564,9 +472,261 @@ namespace KeyKeyInstaller
             return true;
         }
 
-        private static void ScheduleSelfCleanup(
-            string stageDir, string quietSelfExe = null, string quietInstallDir = null, string quietSelfSha256 = null, string quarantineDir = null, bool requireQuarantineAdminAcl = true)
+        private static bool TestTrustedQuarantineDirForCleanup(string dirPath, long expectedTicks, bool requireAdmin)
         {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(dirPath) || !Directory.Exists(dirPath)) return false;
+                const FileAttributes dirOrReparse = FileAttributes.Directory | FileAttributes.ReparsePoint;
+                if ((File.GetAttributes(dirPath) & dirOrReparse) != FileAttributes.Directory) return false;
+                if (expectedTicks <= 0 || Directory.GetCreationTimeUtc(dirPath).Ticks != expectedTicks) return false;
+                if (requireAdmin)
+                {
+                    string reason;
+                    if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(dirPath, out reason)) return false;
+                    if ((File.GetAttributes(dirPath) & FileAttributes.ReparsePoint) != 0) return false;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static int RunCleanupWorkerFromEnv()
+        {
+            string s = Environment.GetEnvironmentVariable("KK_CLEANUP_STAGE") ?? "";
+            string qe = Environment.GetEnvironmentVariable("KK_CLEANUP_QUIET_EXE") ?? "";
+            string qd = Environment.GetEnvironmentVariable("KK_CLEANUP_QUIET_DIR") ?? "";
+            string qh = Environment.GetEnvironmentVariable("KK_CLEANUP_QUIET_SHA256") ?? "";
+            string qr = Environment.GetEnvironmentVariable("KK_CLEANUP_QUARANTINE_DIR") ?? "";
+            string qp = Environment.GetEnvironmentVariable("KK_CLEANUP_QPARENT_DIR") ?? "";
+            bool qAdm = string.Equals(Environment.GetEnvironmentVariable("KK_CLEANUP_REQUIRE_QADMIN"), "1", StringComparison.Ordinal);
+            bool sAdm = string.Equals(Environment.GetEnvironmentVariable("KK_CLEANUP_REQUIRE_SADMIN"), "1", StringComparison.Ordinal);
+
+            long qrTk = 0;
+            string rawQrTk = Environment.GetEnvironmentVariable("KK_CLEANUP_QUARANTINE_TICKS");
+            if (!string.IsNullOrWhiteSpace(rawQrTk)) long.TryParse(rawQrTk, NumberStyles.Integer, CultureInfo.InvariantCulture, out qrTk);
+
+            long qpTk = 0;
+            string rawQpTk = Environment.GetEnvironmentVariable("KK_CLEANUP_QPARENT_TICKS");
+            if (!string.IsNullOrWhiteSpace(rawQpTk)) long.TryParse(rawQpTk, NumberStyles.Integer, CultureInfo.InvariantCulture, out qpTk);
+
+            bool qdAllowed = !string.IsNullOrWhiteSpace(qd) && !string.IsNullOrWhiteSpace(qe) && !string.IsNullOrWhiteSpace(qh);
+
+            for (int i = 0; i < 40; ++i)
+            {
+                Thread.Sleep(250);
+                bool reinstalled = false;
+                if (!string.IsNullOrWhiteSpace(qd))
+                {
+                    try
+                    {
+                        using (RegistryKey rk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                        using (RegistryKey uk = rk.OpenSubKey(UninstallRegPath, false))
+                        {
+                            if (uk != null)
+                            {
+                                string loc = uk.GetValue("InstallLocation") as string;
+                                if (!string.IsNullOrWhiteSpace(loc) &&
+                                    string.Equals(loc.TrimEnd('\\', '/'), qd.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    reinstalled = true;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                if (!string.IsNullOrWhiteSpace(qe) && !string.IsNullOrWhiteSpace(qh) && File.Exists(qe))
+                {
+                    if (reinstalled)
+                    {
+                        qe = "";
+                        qdAllowed = false;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            string cur = ComputeFileSha256Hex(qe);
+                            if (string.Equals(cur, qh, StringComparison.OrdinalIgnoreCase))
+                            {
+                                try { File.SetAttributes(qe, FileAttributes.Normal); } catch { }
+                                File.Delete(qe);
+                            }
+                            else
+                            {
+                                qe = "";
+                                qdAllowed = false;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                if (qdAllowed && !string.IsNullOrWhiteSpace(qd) &&
+                    (string.IsNullOrWhiteSpace(qe) || !File.Exists(qe)) &&
+                    Directory.Exists(qd))
+                {
+                    if (reinstalled)
+                    {
+                        qdAllowed = false;
+                    }
+                    else
+                    {
+                        try { Directory.Delete(qd, false); } catch { }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(qr) && Directory.Exists(qr))
+                {
+                    try
+                    {
+                        if (!TestTrustedQuarantineDirForCleanup(qr, qrTk, qAdm))
+                        {
+                            qr = "";
+                            qp = "";
+                        }
+                        else
+                        {
+                            string[] files = Directory.GetFiles(qr, "*", SearchOption.TopDirectoryOnly);
+                            for (int fi = 0; fi < files.Length; ++fi)
+                            {
+                                try
+                                {
+                                    if ((File.GetAttributes(files[fi]) & FileAttributes.ReparsePoint) == 0)
+                                    {
+                                        try { File.SetAttributes(files[fi], FileAttributes.Normal); } catch { }
+                                        File.Delete(files[fi]);
+                                    }
+                                }
+                                catch { }
+                            }
+                            if ((File.GetAttributes(qr) & FileAttributes.ReparsePoint) == 0 &&
+                                Directory.GetFileSystemEntries(qr).Length == 0)
+                            {
+                                Directory.Delete(qr, false);
+                            }
+                            if (!Directory.Exists(qr)) qr = "";
+                        }
+                    }
+                    catch { }
+                }
+
+                bool qpDone = true;
+                if (!string.IsNullOrWhiteSpace(qp))
+                {
+                    if (!string.IsNullOrWhiteSpace(qr) && Directory.Exists(qr))
+                    {
+                        qpDone = false;
+                    }
+                    else if (!Directory.Exists(qp))
+                    {
+                        qp = "";
+                        qpDone = true;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (!TestTrustedQuarantineDirForCleanup(qp, qpTk, qAdm))
+                            {
+                                qp = "";
+                                qpDone = true;
+                            }
+                            else if (Directory.GetFileSystemEntries(qp).Length > 0)
+                            {
+                                qp = "";
+                                qpDone = true;
+                            }
+                            else
+                            {
+                                try { Directory.Delete(qp, false); } catch { }
+                                qpDone = !Directory.Exists(qp);
+                                if (qpDone) qp = "";
+                            }
+                        }
+                        catch
+                        {
+                            qpDone = !Directory.Exists(qp);
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(s) && Directory.Exists(s))
+                {
+                    try
+                    {
+                        string sNorm = Path.GetFullPath(s).TrimEnd('\\', '/');
+                        string sLeaf = Path.GetFileName(sNorm);
+                        const FileAttributes dirOrReparse = FileAttributes.Directory | FileAttributes.ReparsePoint;
+                        bool sTrusted = !string.IsNullOrEmpty(sLeaf) &&
+                                        sLeaf.StartsWith("KeyKeyWin-Uninst-", StringComparison.OrdinalIgnoreCase) &&
+                                        (File.GetAttributes(sNorm) & dirOrReparse) == FileAttributes.Directory;
+                        if (sTrusted && sAdm)
+                        {
+                            string sReason;
+                            sTrusted = TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(sNorm, out sReason) &&
+                                       (File.GetAttributes(sNorm) & FileAttributes.ReparsePoint) == 0;
+                        }
+                        if (!sTrusted)
+                        {
+                            s = "";
+                        }
+                        else
+                        {
+                            string[] stageFiles = Directory.GetFiles(sNorm, "*", SearchOption.TopDirectoryOnly);
+                            for (int sf = 0; sf < stageFiles.Length; ++sf)
+                            {
+                                try
+                                {
+                                    if ((File.GetAttributes(stageFiles[sf]) & FileAttributes.ReparsePoint) == 0)
+                                    {
+                                        try { File.SetAttributes(stageFiles[sf], FileAttributes.Normal); } catch { }
+                                        File.Delete(stageFiles[sf]);
+                                    }
+                                }
+                                catch { }
+                            }
+                            if ((File.GetAttributes(sNorm) & FileAttributes.ReparsePoint) == 0 &&
+                                Directory.GetFileSystemEntries(sNorm).Length == 0)
+                            {
+                                Directory.Delete(sNorm, false);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                bool sDone = string.IsNullOrWhiteSpace(s) || !Directory.Exists(s);
+                bool qDone = string.IsNullOrWhiteSpace(qe) || !File.Exists(qe);
+                bool qdDone = !qdAllowed || string.IsNullOrWhiteSpace(qd) || !Directory.Exists(qd);
+                bool qrDone = (string.IsNullOrWhiteSpace(qr) || !Directory.Exists(qr)) && qpDone;
+                if (sDone && qDone && qdDone && qrDone)
+                {
+                    break;
+                }
+            }
+
+            return 0;
+        }
+
+        private static Process ScheduleSelfCleanupCore(
+            string stageDir,
+            string quietSelfExe,
+            string quietInstallDir,
+            string quietSelfSha256,
+            string quarantineDir,
+            bool requireQuarantineAdminAcl,
+            bool requireStageAdminAcl,
+            out string sweeperDirPath,
+            out string sweeperExePath)
+        {
+            sweeperDirPath = null;
+            sweeperExePath = null;
             try
             {
                 string fullStage;
@@ -579,7 +739,7 @@ namespace KeyKeyInstaller
                     out fullStage, out fullQuietExe, out fullQuietDir, out validSha256,
                     quarantineDir, out fullQuarantineDir))
                 {
-                    return;
+                    return null;
                 }
 
                 string qrTicksStr = "";
@@ -631,120 +791,44 @@ namespace KeyKeyInstaller
                     }
                 }
 
-                // Launch powershell.exe directly (no cmd.exe / no AutoRun) using 100% pure .NET BCL calls
-                // and an empty PSModulePath so Windows PowerShell 5.1 never stalls on first-use module discovery
-                // across preinstalled runner modules; pass all paths via EnvironmentVariables so '&' works natively,
-                // quiet/caller EXE deletion remains bound to this uninstall's SHA-256 and Uninstall registry guard,
-                // and quarantine deletion enforces owner/protected-DACL + creation-time identity on every tick.
-                string psScript =
-                    "function Test-KkQDir([string]$p,[long]$tk,[bool]$adm){" +
-                    "  try{" +
-                    "    if((-not $p) -or (-not [IO.Directory]::Exists($p))){return $false}" +
-                    "    $da=[IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint;" +
-                    "    if(([IO.File]::GetAttributes($p) -band $da) -ne [IO.FileAttributes]::Directory){return $false}" +
-                    "    if(($tk -le 0) -or ([IO.Directory]::GetCreationTimeUtc($p).Ticks -ne $tk)){return $false}" +
-                    "    if($adm){" +
-                    "      $ba=New-Object Security.Principal.SecurityIdentifier([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid,$null);" +
-                    "      $sy=New-Object Security.Principal.SecurityIdentifier([Security.Principal.WellKnownSidType]::LocalSystemSid,$null);" +
-                    "      $sec=[IO.Directory]::GetAccessControl($p,[Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access);" +
-                    "      $ow=$sec.GetOwner([Security.Principal.SecurityIdentifier]);" +
-                    "      if(($null -eq $ow) -or ((-not $ow.Equals($ba)) -and (-not $ow.Equals($sy)))){return $false}" +
-                    "      if(-not $sec.AreAccessRulesProtected){return $false}" +
-                    "      $ha=$false; $hs=$false;" +
-                    "      foreach($rr in $sec.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){" +
-                    "        $r=$rr -as [Security.AccessControl.FileSystemAccessRule];" +
-                    "        $sid=if($null -ne $rr){$rr.IdentityReference -as [Security.Principal.SecurityIdentifier]}else{$null};" +
-                    "        if(($null -eq $r) -or ($null -eq $sid) -or ($r.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) -or ((-not $sid.Equals($ba)) -and (-not $sid.Equals($sy)))){return $false}" +
-                    "        if((($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and (($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)){" +
-                    "          if($sid.Equals($ba)){$ha=$true}" +
-                    "          if($sid.Equals($sy)){$hs=$true}" +
-                    "        }" +
-                    "      }" +
-                    "      if((-not $ha) -or (-not $hs)){return $false}" +
-                    "      if(([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return $false}" +
-                    "    }" +
-                    "    return $true" +
-                    "  }catch{return $false}" +
-                    "}" +
-                    "$s=$env:KK_CLEANUP_STAGE; $qe=$env:KK_CLEANUP_QUIET_EXE; $qd=$env:KK_CLEANUP_QUIET_DIR; $qh=$env:KK_CLEANUP_QUIET_SHA256; $qr=$env:KK_CLEANUP_QUARANTINE_DIR; $qp=$env:KK_CLEANUP_QPARENT_DIR; $qAdm=($env:KK_CLEANUP_REQUIRE_QADMIN -eq '1'); $qrTk=[long]0; if($env:KK_CLEANUP_QUARANTINE_TICKS){[void][long]::TryParse($env:KK_CLEANUP_QUARANTINE_TICKS,[ref]$qrTk)}; $qpTk=[long]0; if($env:KK_CLEANUP_QPARENT_TICKS){[void][long]::TryParse($env:KK_CLEANUP_QPARENT_TICKS,[ref]$qpTk)}; $qdAllowed=[bool]($qd -and $qe -and $qh);" +
-                    "for($i=0;$i -lt 40;$i++){" +
-                    "  [Threading.Thread]::Sleep(250);" +
-                    "  $reinstalled=$false;" +
-                    "  if($qd){" +
-                    "    try{" +
-                    "      $rk=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64);" +
-                    "      try{" +
-                    "        $uk=$rk.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KeyKeyWin');" +
-                    "        if($uk){try{$loc=$uk.GetValue('InstallLocation'); if($loc -and [string]::Equals(([string]$loc).TrimEnd('\\','/'),$qd.TrimEnd('\\','/'),[StringComparison]::OrdinalIgnoreCase)){$reinstalled=$true}}finally{$uk.Dispose()}}" +
-                    "      }finally{$rk.Dispose()}" +
-                    "    }catch{}" +
-                    "  }" +
-                    "  if($qe -and $qh -and [IO.File]::Exists($qe)){" +
-                    "    if($reinstalled){$qe='';$qdAllowed=$false}" +
-                    "    else{" +
-                    "      try{" +
-                    "        $sha=[Security.Cryptography.SHA256]::Create();" +
-                    "        try{" +
-                    "          $fs=[IO.File]::Open($qe,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete);" +
-                    "          try{$cur=[BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-','')}finally{$fs.Dispose()}" +
-                    "        }finally{$sha.Dispose()}" +
-                    "        if([string]::Equals($cur,$qh,[StringComparison]::OrdinalIgnoreCase)){" +
-                    "          try{[IO.File]::SetAttributes($qe,[IO.FileAttributes]::Normal)}catch{}" +
-                    "          [IO.File]::Delete($qe)" +
-                    "        }else{$qe='';$qdAllowed=$false}" +
-                    "      }catch{}" +
-                    "    }" +
-                    "  }" +
-                    "  if($qdAllowed -and $qd -and (-not ($qe -and [IO.File]::Exists($qe))) -and [IO.Directory]::Exists($qd)){" +
-                    "    if($reinstalled){$qdAllowed=$false}" +
-                    "    else{try{[IO.Directory]::Delete($qd,$false)}catch{}}" +
-                    "  }" +
-                    "  if($qr -and [IO.Directory]::Exists($qr)){" +
-                    "    try{" +
-                    "      if(-not (Test-KkQDir $qr $qrTk $qAdm)){$qr='';$qp=''}" +
-                    "      else{" +
-                    "        foreach($f in [IO.Directory]::GetFiles($qr,'*',[IO.SearchOption]::TopDirectoryOnly)){if((([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint) -eq 0)){try{[IO.File]::SetAttributes($f,[IO.FileAttributes]::Normal)}catch{}; try{[IO.File]::Delete($f)}catch{}}}" +
-                    "        if((([IO.File]::GetAttributes($qr) -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and ([IO.Directory]::GetFileSystemEntries($qr).Length -eq 0)){[IO.Directory]::Delete($qr,$false)}" +
-                    "        if(-not [IO.Directory]::Exists($qr)){$qr=''}" +
-                    "      }" +
-                    "    }catch{}" +
-                    "  }" +
-                    "  $qpDone=$true;" +
-                    "  if($qp){" +
-                    "    if($qr -and [IO.Directory]::Exists($qr)){$qpDone=$false}" +
-                    "    elseif(-not [IO.Directory]::Exists($qp)){$qp='';$qpDone=$true}" +
-                    "    else{" +
-                    "      try{" +
-                    "        if(-not (Test-KkQDir $qp $qpTk $qAdm)){$qp='';$qpDone=$true}" +
-                    "        elseif([IO.Directory]::GetFileSystemEntries($qp).Length -gt 0){$qp='';$qpDone=$true}" +
-                    "        else{try{[IO.Directory]::Delete($qp,$false)}catch{}; $qpDone=(-not [IO.Directory]::Exists($qp)); if($qpDone){$qp=''}}" +
-                    "      }catch{$qpDone=(-not [IO.Directory]::Exists($qp))}" +
-                    "    }" +
-                    "  }" +
-                    "  if($s -and [IO.Directory]::Exists($s)){" +
-                    "    try{" +
-                    "      foreach($f in [IO.Directory]::GetFiles($s,'*',[IO.SearchOption]::AllDirectories)){try{[IO.File]::SetAttributes($f,[IO.FileAttributes]::Normal)}catch{}}" +
-                    "      [IO.Directory]::Delete($s,$true)" +
-                    "    }catch{}" +
-                    "  }" +
-                    "  $sDone=(-not $s) -or (-not [IO.Directory]::Exists($s));" +
-                    "  $qDone=(-not $qe) -or (-not [IO.File]::Exists($qe));" +
-                    "  $qdDone=(-not $qdAllowed) -or (-not [IO.Directory]::Exists($qd));" +
-                    "  $qrDone=((-not $qr) -or (-not [IO.Directory]::Exists($qr))) -and $qpDone;" +
-                    "  if($sDone -and $qDone -and $qdDone -and $qrDone){break}" +
-                    "}";
-                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
-                string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                if (!File.Exists(psExe)) psExe = "powershell.exe";
+                // Launch a compiled C# --cleanup-worker copy from an ACL-isolated unique directory outside stageDir
+                // (Admin+SYSTEM-only %ProgramData%\KeyKeyWin-Sweep-<guid> when elevated, preventing CWE-427 DLL
+                // planting in world-writable C:\Windows\Temp; current-user-only protected directory in non-elevated
+                // self-tests). Register MOVEFILE_DELAY_UNTIL_REBOOT child-first then dir when elevated.
+                string selfExe = Assembly.GetExecutingAssembly().Location;
+                bool elevated = IsAdministrator();
+                if (elevated)
+                {
+                    string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                    sweeperDirPath = Path.Combine(progData, "KeyKeyWin-Sweep-" + Guid.NewGuid().ToString("N"));
+                    TsfHotSwapInterop.CreateAdminOnlyDirectory(sweeperDirPath);
+                }
+                else
+                {
+                    sweeperDirPath = Path.Combine(Path.GetTempPath(), "KeyKeyWin-Sweep-" + Guid.NewGuid().ToString("N"));
+                    var curSid = WindowsIdentity.GetCurrent().User;
+                    var userSec = new DirectorySecurity();
+                    userSec.SetAccessRuleProtection(true, false);
+                    userSec.AddAccessRule(new FileSystemAccessRule(
+                        curSid,
+                        FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None,
+                        AccessControlType.Allow));
+                    TsfHotSwapInterop.CreateNewDirectoryWithSecurity(sweeperDirPath, userSec);
+                }
+
+                sweeperExePath = Path.Combine(sweeperDirPath, "KeyKeyUninstSweep.exe");
+                File.Copy(selfExe, sweeperExePath, true);
+
                 var psi = new ProcessStartInfo
                 {
-                    FileName = psExe,
-                    Arguments = "-NoProfile -NonInteractive -EncodedCommand " + encoded,
+                    FileName = sweeperExePath,
+                    Arguments = "--cleanup-worker",
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System)
                 };
-                psi.EnvironmentVariables["PSModulePath"] = "";
                 psi.EnvironmentVariables["KK_CLEANUP_STAGE"] = fullStage;
                 psi.EnvironmentVariables["KK_CLEANUP_QUIET_EXE"] = fullQuietExe ?? "";
                 psi.EnvironmentVariables["KK_CLEANUP_QUIET_DIR"] = fullQuietDir ?? "";
@@ -754,12 +838,30 @@ namespace KeyKeyInstaller
                 psi.EnvironmentVariables["KK_CLEANUP_QPARENT_DIR"] = qpDir;
                 psi.EnvironmentVariables["KK_CLEANUP_QPARENT_TICKS"] = qpTicksStr;
                 psi.EnvironmentVariables["KK_CLEANUP_REQUIRE_QADMIN"] = requireQuarantineAdminAcl ? "1" : "0";
-                using (Process p = Process.Start(psi))
+                psi.EnvironmentVariables["KK_CLEANUP_REQUIRE_SADMIN"] = requireStageAdminAcl ? "1" : "0";
+                Process started = Process.Start(psi);
+                if (started == null)
                 {
+                    try { if (!string.IsNullOrEmpty(sweeperExePath) && File.Exists(sweeperExePath)) File.Delete(sweeperExePath); } catch { }
+                    try { if (!string.IsNullOrEmpty(sweeperDirPath)) TsfHotSwapInterop.TryDeleteEmptyNonReparseDirectory(sweeperDirPath); } catch { }
+                    sweeperExePath = null;
+                    sweeperDirPath = null;
+                    return null;
                 }
+                if (elevated)
+                {
+                    try { PendingFileOps.MoveFileExDeleteOnReboot(sweeperExePath, IntPtr.Zero, 0x4); } catch { }
+                    try { PendingFileOps.MoveFileExDeleteOnReboot(sweeperDirPath, IntPtr.Zero, 0x4); } catch { }
+                }
+                return started;
             }
             catch
             {
+                try { if (!string.IsNullOrEmpty(sweeperExePath) && File.Exists(sweeperExePath)) File.Delete(sweeperExePath); } catch { }
+                try { if (!string.IsNullOrEmpty(sweeperDirPath)) TsfHotSwapInterop.TryDeleteEmptyNonReparseDirectory(sweeperDirPath); } catch { }
+                sweeperExePath = null;
+                sweeperDirPath = null;
+                return null;
             }
         }
 
@@ -898,7 +1000,7 @@ namespace KeyKeyInstaller
                     throw new Exception("DetectUiLanguage(targetAppData) did not honor target user UiLanguage.");
 
                 // Verify ValidateSelfCleanupPaths safety guard, '&' install-dir handling, quarantine cleanup,
-                // PowerShell error sanitization, and SHA-256 identity binding.
+                // and SHA-256 identity binding using the compiled --cleanup-worker sweeper.
                 string dummyS, dummyE, dummyD, dummyH, dummyQ;
                 if (ValidateSelfCleanupPaths(Path.Combine(isolatedDir, "NotAStageDir"), null, null, null, out dummyS, out dummyE, out dummyD, out dummyH, null, out dummyQ))
                     throw new Exception("ValidateSelfCleanupPaths accepted non-KeyKeyWin-Uninst- stage directory.");
@@ -908,908 +1010,965 @@ namespace KeyKeyInstaller
                         Path.Combine(isolatedDir, "NotQuarantine"), out dummyQ) || dummyQ != null)
                     throw new Exception("ValidateSelfCleanupPaths accepted non-KeyKeyWin-PendingDelete- quarantine directory.");
 
-                string sampleRawPsErr =
-                    "[Uninstall-KeyKeyWin] Sample error detail.\r\n" +
-                    "At C:\\ProgramData\\KeyKeyWin-Uninst-abc\\Uninstall-KeyKeyWin.ps1:1068 char:17\r\n" +
-                    "+                 throw \"[Uninstall-KeyKeyWin] Sample error detail.\"\r\n" +
-                    "+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n" +
-                    "    + CategoryInfo          : OperationStopped: (Sample:String) [], RuntimeException\r\n" +
-                    "    + FullyQualifiedErrorId : Sample";
-                string sanitizedErr = FormatCleanPowerShellError(sampleRawPsErr);
-                if (sanitizedErr != "[Uninstall-KeyKeyWin] Sample error detail.")
-                    throw new Exception("FormatCleanPowerShellError did not strip PowerShell stack trace cleanly: " + sanitizedErr);
-
-                string sampleZhRawPsErr =
-                    "[Uninstall-KeyKeyWin] 中文錯誤訊息。\r\n" +
-                    "位於 C:\\ProgramData\\KeyKeyWin-Uninst-abc\\Uninstall-KeyKeyWin.ps1:1068 字元:17\r\n" +
-                    "+                 throw \"[Uninstall-KeyKeyWin] 中文錯誤訊息。\"\r\n" +
-                    "+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n" +
-                    "    + CategoryInfo          : OperationStopped: (Sample:String) [], RuntimeException";
-                string sanitizedZhErr = FormatCleanPowerShellError(sampleZhRawPsErr);
-                if (sanitizedZhErr != "[Uninstall-KeyKeyWin] 中文錯誤訊息。")
-                    throw new Exception("FormatCleanPowerShellError did not strip localized zh-TW PowerShell stack trace cleanly: " + sanitizedZhErr);
-
-                bool isElevSelfTest = IsAdministrator();
-                string testStageDir = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-selftest");
-                string testQuietInstall = Path.Combine(isolatedDir, "Quiet & Install Sim");
-                string testQuietExe = Path.Combine(testQuietInstall, "KeyKeyUninstall.exe");
-                string testQuarantineOuter = Path.Combine(isolatedDir, "KeyKeyWin-PendingDelete");
-                string testQuarantineDir = Path.Combine(testQuarantineOuter, "KeyKeyWin-PendingDelete-selftest");
-                Directory.CreateDirectory(testStageDir);
-                Directory.CreateDirectory(testQuietInstall);
-                if (isElevSelfTest)
+                var tempSweeperDirsToClean = new List<string>();
+                Action<Process, string, string> finishSweeper = (proc, sweeperDir, sweeperExe) =>
                 {
-                    TsfHotSwapInterop.EnsureTrustedDedicatedQuarantineContainer(testQuarantineOuter);
-                    TsfHotSwapInterop.CreateAdminOnlyDirectory(testQuarantineDir);
-                }
-                else
-                {
-                    Directory.CreateDirectory(testQuarantineDir);
-                }
-                File.WriteAllText(Path.Combine(testStageDir, "dummy.txt"), "stage", new UTF8Encoding(false));
-                File.WriteAllText(testQuietExe, "exe-v1", new UTF8Encoding(false));
-                File.WriteAllText(Path.Combine(testQuarantineDir, "locked-0-KeyKeyUninstall.exe.pending"), "pending", new UTF8Encoding(false));
-                string exeHash = ComputeFileSha256Hex(testQuietExe);
-                if (string.IsNullOrEmpty(exeHash))
-                    throw new Exception("ComputeFileSha256Hex returned empty for testQuietExe.");
-                // Hold a directory handle without FILE_SHARE_DELETE on testQuarantineOuter until testQuarantineDir
-                // is removed, deterministically proving ScheduleSelfCleanup retries empty outer-container removal
-                // after a transient failure once the child directory is already gone.
-                IntPtr hOuterLock = SelfTestNative.CreateFileW(
-                    testQuarantineOuter,
-                    0x00100001u /*FILE_LIST_DIRECTORY | SYNCHRONIZE*/,
-                    0x00000003u /*FILE_SHARE_READ | FILE_SHARE_WRITE (no FILE_SHARE_DELETE)*/,
-                    IntPtr.Zero,
-                    3u /*OPEN_EXISTING*/,
-                    0x02000000u /*FILE_FLAG_BACKUP_SEMANTICS*/,
-                    IntPtr.Zero);
-                if (hOuterLock == IntPtr.Zero || hOuterLock == new IntPtr(-1))
-                    throw new Exception("Failed to open directory lock handle on testQuarantineOuter (Win32 " + Marshal.GetLastWin32Error() + ").");
+                    if (proc != null)
+                    {
+                        try { proc.WaitForExit(15000); } catch { }
+                        proc.Dispose();
+                    }
+                    if (!string.IsNullOrEmpty(sweeperExe))
+                    {
+                        try { if (File.Exists(sweeperExe)) File.Delete(sweeperExe); } catch { }
+                    }
+                    if (!string.IsNullOrEmpty(sweeperDir))
+                    {
+                        tempSweeperDirsToClean.Add(sweeperDir);
+                    }
+                };
+
                 try
                 {
-                    ScheduleSelfCleanup(testStageDir, testQuietExe, testQuietInstall, exeHash, testQuarantineDir, isElevSelfTest);
-                    var childSw = Stopwatch.StartNew();
-                    while (childSw.ElapsedMilliseconds < 15000 && Directory.Exists(testQuarantineDir))
+                    bool isElevSelfTest = IsAdministrator();
+                    string testStageDir = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-selftest");
+                    string testQuietInstall = Path.Combine(isolatedDir, "Quiet & Install Sim");
+                    string testQuietExe = Path.Combine(testQuietInstall, "KeyKeyUninstall.exe");
+                    string testQuarantineOuter = Path.Combine(isolatedDir, "KeyKeyWin-PendingDelete");
+                    string testQuarantineDir = Path.Combine(testQuarantineOuter, "KeyKeyWin-PendingDelete-selftest");
+                    Directory.CreateDirectory(testQuietInstall);
+                    if (isElevSelfTest)
                     {
-                        Thread.Sleep(100);
+                        TsfHotSwapInterop.CreateAdminOnlyDirectory(testStageDir);
+                        TsfHotSwapInterop.EnsureTrustedDedicatedQuarantineContainer(testQuarantineOuter);
+                        TsfHotSwapInterop.CreateAdminOnlyDirectory(testQuarantineDir);
                     }
-                    if (Directory.Exists(testQuarantineDir))
-                        throw new Exception("ScheduleSelfCleanup did not remove testQuarantineDir within 15s while outer parent handle was held.");
-                    if (!Directory.Exists(testQuarantineOuter))
-                        throw new Exception("Expected testQuarantineOuter to remain locked while held without FILE_SHARE_DELETE.");
-                    Thread.Sleep(350);
+                    else
+                    {
+                        Directory.CreateDirectory(testStageDir);
+                        Directory.CreateDirectory(testQuarantineDir);
+                    }
+                    File.WriteAllText(Path.Combine(testStageDir, "dummy.txt"), "stage", new UTF8Encoding(false));
+                    File.WriteAllText(testQuietExe, "exe-v1", new UTF8Encoding(false));
+                    File.WriteAllText(Path.Combine(testQuarantineDir, "locked-0-KeyKeyUninstall.exe.pending"), "pending", new UTF8Encoding(false));
+                    string exeHash = ComputeFileSha256Hex(testQuietExe);
+                    if (string.IsNullOrEmpty(exeHash))
+                        throw new Exception("ComputeFileSha256Hex returned empty for testQuietExe.");
+                    // Hold a directory handle without FILE_SHARE_DELETE on testQuarantineOuter until testQuarantineDir
+                    // is removed, deterministically proving the cleanup worker retries empty outer-container removal
+                    // after a transient failure once the child directory is already gone.
+                    IntPtr hOuterLock = SelfTestNative.CreateFileW(
+                        testQuarantineOuter,
+                        0x00100001u /*FILE_LIST_DIRECTORY | SYNCHRONIZE*/,
+                        0x00000003u /*FILE_SHARE_READ | FILE_SHARE_WRITE (no FILE_SHARE_DELETE)*/,
+                        IntPtr.Zero,
+                        3u /*OPEN_EXISTING*/,
+                        0x02000000u /*FILE_FLAG_BACKUP_SEMANTICS*/,
+                        IntPtr.Zero);
+                    if (hOuterLock == IntPtr.Zero || hOuterLock == new IntPtr(-1))
+                        throw new Exception("Failed to open directory lock handle on testQuarantineOuter (Win32 " + Marshal.GetLastWin32Error() + ").");
+                    Process sweeper1 = null;
+                    string sweeper1Dir = null;
+                    string sweeper1Path = null;
+                    try
+                    {
+                        sweeper1 = ScheduleSelfCleanupCore(testStageDir, testQuietExe, testQuietInstall, exeHash, testQuarantineDir, isElevSelfTest, isElevSelfTest, out sweeper1Dir, out sweeper1Path);
+                        if (string.IsNullOrEmpty(sweeper1Dir) || !Path.GetFileName(sweeper1Dir).StartsWith("KeyKeyWin-Sweep-", StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("ScheduleSelfCleanupCore did not isolate sweeper EXE inside a KeyKeyWin-Sweep-<guid> directory.");
+                        var childSw = Stopwatch.StartNew();
+                        while (childSw.ElapsedMilliseconds < 15000 && Directory.Exists(testQuarantineDir))
+                        {
+                            Thread.Sleep(100);
+                        }
+                        if (Directory.Exists(testQuarantineDir))
+                            throw new Exception("ScheduleSelfCleanupCore did not remove testQuarantineDir within 15s while outer parent handle was held.");
+                        if (!Directory.Exists(testQuarantineOuter))
+                            throw new Exception("Expected testQuarantineOuter to remain locked while held without FILE_SHARE_DELETE.");
+                        Thread.Sleep(350);
+                    }
+                    finally
+                    {
+                        SelfTestNative.CloseHandle(hOuterLock);
+                    }
+                    var cleanupSw = Stopwatch.StartNew();
+                    while (cleanupSw.ElapsedMilliseconds < 25000 && (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter)))
+                    {
+                        Thread.Sleep(150);
+                    }
+                    finishSweeper(sweeper1, sweeper1Dir, sweeper1Path);
+                    if (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter))
+                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir, '&'-containing empty testQuietInstall, unlocked testQuarantineDir, and retried empty outer KeyKeyWin-PendingDelete within 25s (stageExists=" + Directory.Exists(testStageDir) + ", quietInstallExists=" + Directory.Exists(testQuietInstall) + ", quietExeExists=" + File.Exists(testQuietExe) + ", quarantineExists=" + Directory.Exists(testQuarantineDir) + ", quarantineOuterExists=" + Directory.Exists(testQuarantineOuter) + ").");
+
+                    // Verify ScheduleSelfCleanupCore with requireQuarantineAdminAcl=true refuses to delete an untrusted inherited-ACL quarantine dir.
+                    string testStageDir3 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-untrustedq");
+                    string untrustedQOuter = Path.Combine(isolatedDir, "UntrustedQParent", "KeyKeyWin-PendingDelete");
+                    string untrustedQChild = Path.Combine(untrustedQOuter, "KeyKeyWin-PendingDelete-untrusted");
+                    string untrustedQFile = Path.Combine(untrustedQChild, "keep.txt");
+                    if (isElevSelfTest) TsfHotSwapInterop.CreateAdminOnlyDirectory(testStageDir3); else Directory.CreateDirectory(testStageDir3);
+                    Directory.CreateDirectory(untrustedQChild);
+                    File.WriteAllText(untrustedQFile, "keep", new UTF8Encoding(false));
+                    string sweeper3Dir, sweeper3Path;
+                    Process sweeper3 = ScheduleSelfCleanupCore(testStageDir3, null, null, null, untrustedQChild, true, isElevSelfTest, out sweeper3Dir, out sweeper3Path);
+                    var untrustedSw = Stopwatch.StartNew();
+                    while (untrustedSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir3))
+                    {
+                        Thread.Sleep(150);
+                    }
+                    finishSweeper(sweeper3, sweeper3Dir, sweeper3Path);
+                    if (Directory.Exists(testStageDir3))
+                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir3 within 25s.");
+                    if (!File.Exists(untrustedQFile) || !Directory.Exists(untrustedQChild))
+                        throw new Exception("ScheduleSelfCleanupCore erroneously deleted an untrusted inherited-ACL quarantine directory when requireQuarantineAdminAcl=true.");
+
+                    // Verify RunCleanupWorkerFromEnv with requireStageAdminAcl=true refuses to delete an untrusted inherited-ACL stage dir.
+                    string untrustedStageDir = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-untrustedstage");
+                    string untrustedStageFile = Path.Combine(untrustedStageDir, "keep_stage.txt");
+                    Directory.CreateDirectory(untrustedStageDir);
+                    File.WriteAllText(untrustedStageFile, "keep-stage", new UTF8Encoding(false));
+                    string sweeper4Dir, sweeper4Path;
+                    Process sweeper4 = ScheduleSelfCleanupCore(untrustedStageDir, null, null, null, null, true, true, out sweeper4Dir, out sweeper4Path);
+                    finishSweeper(sweeper4, sweeper4Dir, sweeper4Path);
+                    if (!File.Exists(untrustedStageFile) || !Directory.Exists(untrustedStageDir))
+                        throw new Exception("RunCleanupWorkerFromEnv erroneously deleted an untrusted inherited-ACL stage directory when requireStageAdminAcl=true.");
+
+                    // Verify SHA-256 identity guard refuses to delete a newly reinstalled replacement KeyKeyUninstall.exe.
+                    string testStageDir2 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-reinstallguard");
+                    string testReinstallDir = Path.Combine(isolatedDir, "ReinstallGuardSim");
+                    string testReinstallExe = Path.Combine(testReinstallDir, "KeyKeyUninstall.exe");
+                    if (isElevSelfTest) TsfHotSwapInterop.CreateAdminOnlyDirectory(testStageDir2); else Directory.CreateDirectory(testStageDir2);
+                    Directory.CreateDirectory(testReinstallDir);
+                    File.WriteAllText(testReinstallExe, "exe-new-reinstall-v2", new UTF8Encoding(false));
+                    string sweeper2Dir, sweeper2Path;
+                    Process sweeper2 = ScheduleSelfCleanupCore(testStageDir2, testReinstallExe, testReinstallDir, exeHash, null, true, isElevSelfTest, out sweeper2Dir, out sweeper2Path);
+                    var guardSw = Stopwatch.StartNew();
+                    while (guardSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir2))
+                    {
+                        Thread.Sleep(150);
+                    }
+                    finishSweeper(sweeper2, sweeper2Dir, sweeper2Path);
+                    if (Directory.Exists(testStageDir2))
+                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir2 within 25s.");
+                    if (!File.Exists(testReinstallExe))
+                        throw new Exception("ScheduleSelfCleanupCore erroneously deleted a replacement KeyKeyUninstall.exe whose SHA-256 did not match!");
+
+                    // Verify unified TsfHotSwapInterop atomic CreateDirectoryW rejects pre-existing dirs (TOCTOU guard)
+                    // and cross-session eviction event ACL includes Authenticated Users (OTS UAC) + S-1-15-2-1.
+                    string atomicDir = Path.Combine(isolatedDir, "atomic_uninst_check");
+                    var curUserSid = WindowsIdentity.GetCurrent().User;
+                    var testDirSec = new DirectorySecurity();
+                    testDirSec.SetAccessRuleProtection(true, false);
+                    testDirSec.AddAccessRule(new FileSystemAccessRule(
+                        curUserSid,
+                        FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None,
+                        AccessControlType.Allow));
+                    TsfHotSwapInterop.CreateNewDirectoryWithSecurity(atomicDir, testDirSec);
+                    bool rejectedDup = false;
+                    try { TsfHotSwapInterop.CreateNewDirectoryWithSecurity(atomicDir, testDirSec); }
+                    catch (IOException) { rejectedDup = true; }
+                    if (!rejectedDup)
+                        throw new Exception("TsfHotSwapInterop.CreateNewDirectoryWithSecurity accepted an already-existing directory.");
+
+                    var adminsSidCheck = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                    var systemSidCheck = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                    DirectorySecurity daclOnlySec = TsfHotSwapInterop.BuildAdminOnlyDirectorySecurity();
+                    if (daclOnlySec.GetOwner(typeof(SecurityIdentifier)) != null)
+                        throw new Exception("Parameterless BuildAdminOnlyDirectorySecurity() must remain DACL-only for KeyKeySetup compatibility.");
+                    DirectorySecurity explicitOwnerSec = TsfHotSwapInterop.BuildAdminOnlyDirectorySecurity(true);
+                    string explicitSddl = explicitOwnerSec.GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+                    if (!explicitSddl.StartsWith("O:BAD:P", StringComparison.Ordinal) && !explicitSddl.StartsWith("O:SYD:P", StringComparison.Ordinal))
+                        throw new Exception("BuildAdminOnlyDirectorySecurity(true) missing explicit BA/SY owner or protected DACL: " + explicitSddl);
+                    string secReason;
+                    if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtectedSecurity(explicitOwnerSec, out secReason))
+                        throw new Exception("IsStrictlyAdminAndSystemOwnedAndProtectedSecurity rejected BuildAdminOnlyDirectorySecurity(true): " + secReason);
+
+                    var inheritOnlySec = new DirectorySecurity();
+                    inheritOnlySec.SetAccessRuleProtection(true, false);
+                    inheritOnlySec.SetOwner(adminsSidCheck);
+                    inheritOnlySec.AddAccessRule(new FileSystemAccessRule(
+                        systemSidCheck, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None, AccessControlType.Allow));
+                    inheritOnlySec.AddAccessRule(new FileSystemAccessRule(
+                        adminsSidCheck, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.InheritOnly, AccessControlType.Allow));
+                    if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtectedSecurity(inheritOnlySec, out secReason))
+                        throw new Exception("IsStrictlyAdminAndSystemOwnedAndProtectedSecurity accepted an InheritOnly Administrators FullControl rule.");
+
+                    var badOwnerSec = TsfHotSwapInterop.BuildAdminOnlyDirectorySecurity(false);
+                    badOwnerSec.SetOwner(new SecurityIdentifier("S-1-5-21-1-2-3-1001"));
+                    if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtectedSecurity(badOwnerSec, out secReason))
+                        throw new Exception("IsStrictlyAdminAndSystemOwnedAndProtectedSecurity accepted a non-admin owner SID.");
+
+                    string missingDedBase = Path.Combine(isolatedDir, "MissingDedParent", "KeyKeyWin-PendingDelete");
+                    string createdDedChild = TsfHotSwapInterop.CreateProtectedQuarantineChildDirectory(missingDedBase, false);
+                    if (!Directory.Exists(createdDedChild) || !Path.GetFileName(createdDedChild).StartsWith("KeyKeyWin-PendingDelete-", StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("CreateProtectedQuarantineChildDirectory failed to create missing base and child directory.");
+
+                    // Verify 3-arg pinned handle prevents concurrent SweepStaleQuarantineDirectories from deleting an empty quarantine dir before MoveFileExRename.
+                    string pinBase = Path.Combine(isolatedDir, "PinnedQParent", "KeyKeyWin-PendingDelete");
+                    IntPtr pinHandle = IntPtr.Zero;
+                    string pinnedChild = TsfHotSwapInterop.CreateProtectedQuarantineChildDirectory(pinBase, false, out pinHandle);
+                    try
+                    {
+                        if (pinHandle == IntPtr.Zero || pinHandle == new IntPtr(-1))
+                            throw new Exception("CreateProtectedQuarantineChildDirectory(out pinHandle) returned invalid handle.");
+                        TsfHotSwapInterop.SweepStaleQuarantineDirectories(pinBase, null, false);
+                        if (!Directory.Exists(pinnedChild))
+                            throw new Exception("SweepStaleQuarantineDirectories deleted a pinned empty quarantine directory while pin handle was held!");
+                    }
+                    finally
+                    {
+                        TsfHotSwapInterop.CloseNativeHandle(pinHandle);
+                    }
+                    TsfHotSwapInterop.SweepStaleQuarantineDirectories(pinBase, null, false);
+                    if (Directory.Exists(pinnedChild) || Directory.Exists(pinBase))
+                        throw new Exception("SweepStaleQuarantineDirectories did not remove empty quarantine directory and outer container after pin handle release.");
+
+                    string retireSimDir = Path.Combine(isolatedDir, "RetireFallbackSim", "Databases");
+                    Directory.CreateDirectory(retireSimDir);
+                    string retireTarget = Path.Combine(retireSimDir, "KeyKeyLexicon.klm");
+                    File.WriteAllText(retireTarget, "klm-data", new UTF8Encoding(false));
+                    string blockedBaseFile = Path.Combine(isolatedDir, "RetireFallbackSim", "KeyKeyWin-PendingDelete");
+                    File.WriteAllText(blockedBaseFile, "blocker", new UTF8Encoding(false));
+                    if (!TsfHotSwapInterop.TryRetireLockedFileOnVolume(retireTarget, blockedBaseFile, false, true) || File.Exists(retireTarget))
+                        throw new Exception("TryRetireLockedFileOnVolume failed to fall back to same-volume parent directory when dedicated container was blocked.");
+                    if (!File.Exists(blockedBaseFile) || Directory.GetDirectories(retireSimDir, "KeyKeyWin-PendingDelete-*").Length != 1)
+                        throw new Exception("TryRetireLockedFileOnVolume fallback did not preserve blocked base or create a single sibling quarantine dir.");
+
+                    string inhDir = Path.Combine(isolatedDir, "InheritedAclDir");
+                    Directory.CreateDirectory(inhDir);
+                    string inhReason;
+                    if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(inhDir, out inhReason))
+                        throw new Exception("TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected accepted a directory with inherited ACL.");
+                    if (isElevSelfTest)
+                    {
+                        string strictDir = Path.Combine(isolatedDir, "StrictAdminDir");
+                        TsfHotSwapInterop.CreateAdminOnlyDirectory(strictDir);
+                        IdentityReference strictOwner = Directory.GetAccessControl(strictDir, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                        if (strictOwner == null || (!strictOwner.Equals(adminsSidCheck) && !strictOwner.Equals(systemSidCheck)))
+                            throw new Exception("CreateAdminOnlyDirectory did not assign Administrators/SYSTEM owner on disk: " + (strictOwner != null ? strictOwner.Value : "null"));
+                        string strictReason;
+                        if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(strictDir, out strictReason))
+                            throw new Exception("TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected rejected CreateAdminOnlyDirectory: " + strictReason);
+
+                        string legacyOuter = Path.Combine(isolatedDir, "LegacyUpgrade", "KeyKeyWin-PendingDelete");
+                        Directory.CreateDirectory(legacyOuter);
+                        string legacyReason;
+                        if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(legacyOuter, out legacyReason))
+                            throw new Exception("Expected newly created inherited-ACL legacyOuter to fail strict check before upgrade.");
+                        TsfHotSwapInterop.EnsureTrustedDedicatedQuarantineContainer(legacyOuter);
+                        if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(legacyOuter, out legacyReason))
+                            throw new Exception("EnsureTrustedDedicatedQuarantineContainer did not atomically upgrade empty inherited-ACL legacyOuter: " + legacyReason);
+
+                        string legacyBusyOuter = Path.Combine(isolatedDir, "LegacyBusy", "KeyKeyWin-PendingDelete");
+                        Directory.CreateDirectory(legacyBusyOuter);
+                        string legacyStray = Path.Combine(legacyBusyOuter, "stray.txt");
+                        File.WriteAllText(legacyStray, "keep", new UTF8Encoding(false));
+                        string legacyBusyDb = Path.Combine(isolatedDir, "LegacyBusy", "Databases");
+                        Directory.CreateDirectory(legacyBusyDb);
+                        string legacyBusyKlm = Path.Combine(legacyBusyDb, "KeyKeyLexicon.klm");
+                        File.WriteAllText(legacyBusyKlm, "klm", new UTF8Encoding(false));
+                        if (!TsfHotSwapInterop.TryRetireLockedFileOnVolume(legacyBusyKlm, legacyBusyOuter, true, true) || File.Exists(legacyBusyKlm))
+                            throw new Exception("TryRetireLockedFileOnVolume failed elevated fallback when legacy dedicated container was non-empty.");
+                        if (!File.Exists(legacyStray))
+                            throw new Exception("TryRetireLockedFileOnVolume disturbed non-empty legacy dedicated container during fallback.");
+                        string[] fallbackDirs = Directory.GetDirectories(legacyBusyDb, "KeyKeyWin-PendingDelete-*");
+                        if (fallbackDirs.Length != 1 || !TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(fallbackDirs[0], out legacyReason) ||
+                            !File.Exists(Path.Combine(fallbackDirs[0], "locked-KeyKeyLexicon.klm.pending")))
+                            throw new Exception("TryRetireLockedFileOnVolume elevated fallback did not create strict admin-only sibling quarantine directory.");
+                    }
+
+                    EventWaitHandleSecurity evSec = TsfHotSwapInterop.BuildCrossSessionEvictEventSecurity();
+                    var authUsersSid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+                    var appPkgSid = new SecurityIdentifier("S-1-15-2-1");
+                    bool sawAuthUsers = false;
+                    bool sawAppPkg = false;
+                    foreach (EventWaitHandleAccessRule r in evSec.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                    {
+                        if (r.IdentityReference.Equals(authUsersSid) &&
+                            (r.EventWaitHandleRights & (EventWaitHandleRights.Synchronize | EventWaitHandleRights.Modify)) == (EventWaitHandleRights.Synchronize | EventWaitHandleRights.Modify))
+                        {
+                            sawAuthUsers = true;
+                        }
+                        if (r.IdentityReference.Equals(appPkgSid) &&
+                            (r.EventWaitHandleRights & EventWaitHandleRights.Synchronize) != 0)
+                        {
+                            sawAppPkg = true;
+                        }
+                    }
+                    if (!sawAuthUsers || !sawAppPkg)
+                        throw new Exception("TsfHotSwapInterop.BuildCrossSessionEvictEventSecurity missing Authenticated Users or S-1-15-2-1 ACE.");
+
+                    // 1. Compiled C# locale-independent SDDL Install -> Uninstall (Preserve) -> Reinstall round-trip.
+                    // Use %TEMP% (where the user holds Full Control / WRITE_OWNER, matching %APPDATA%\KeyKey) so non-elevated CTest on D:\ can set Low-IL.
+                    string ilBase = Path.Combine(Path.GetTempPath(), "kk_uninst_il_" + Guid.NewGuid().ToString("N"));
+                    string ilUser = Path.Combine(ilBase, "KeyKey");
+                    string ilMand = Path.Combine(ilUser, "OVIMMandarinPackage");
+                    string ilDtGen = Path.Combine(ilUser, @"DataTables\Generic");
+                    try
+                    {
+                        Directory.CreateDirectory(ilMand);
+                        Directory.CreateDirectory(ilDtGen);
+                        string plistF = Path.Combine(ilUser, "com.keykeywin.KeyKey.plist");
+                        string dbF = Path.Combine(ilMand, "SmartMandarinUserData.db");
+                        string cinF = Path.Combine(ilDtGen, "custom.cin");
+                        File.WriteAllText(plistF, "<plist/>", new UTF8Encoding(false));
+                        File.WriteAllText(dbF, "db", new UTF8Encoding(false));
+                        File.WriteAllText(cinF, "%gen_inp", new UTF8Encoding(false));
+
+                        // Phase A: Install sets Low-IL + S-1-15-2-1 on plist & SmartMandarinUserData.db, Medium-IL on DataTables\Generic\custom.cin
+                        TsfHotSwapInterop.InitializeUserDataPermissions(ilUser, "", "");
+                        foreach (string f in new[] { plistF, dbF })
+                        {
+                            string daclBefore = TsfHotSwapInterop.ReadSddl(f, 4u);
+                            string lblBefore = TsfHotSwapInterop.ReadSddl(f, 16u);
+                            if (!Regex.IsMatch(daclBefore, @"(;AC\)|S-1-15-2-1)") || !Regex.IsMatch(lblBefore, @"LW|S-1-16-4096"))
+                            {
+                                throw new Exception("Install missing expected S-1-15-2-1/Low-IL on " + f + ": dacl=" + daclBefore + " lbl=" + lblBefore);
+                            }
+                        }
+                        string cinLblInst = TsfHotSwapInterop.ReadSddl(cinF, 16u);
+                        if (Regex.IsMatch(cinLblInst, @"LW|S-1-16-4096") || !Regex.IsMatch(cinLblInst, @"ME|S-1-16-8192"))
+                        {
+                            throw new Exception("Install did not enforce Medium-IL on DataTables file " + cinF + ": lbl=" + cinLblInst);
+                        }
+
+                        // Phase B: Uninstall (Preserve) removes S-1-15-2-1 and raises all preserved files explicitly to Medium-IL
+                        TsfHotSwapInterop.ResetUserDataPermissions(ilUser);
+                        foreach (string f in new[] { plistF, dbF, cinF })
+                        {
+                            string daclAfter = TsfHotSwapInterop.ReadSddl(f, 4u);
+                            string lblAfter = TsfHotSwapInterop.ReadSddl(f, 16u);
+                            if (Regex.IsMatch(daclAfter, @"(;AC\)|S-1-15-2-1)") || Regex.IsMatch(lblAfter, @"LW|S-1-16-4096") || !Regex.IsMatch(lblAfter, @"ME|S-1-16-8192"))
+                            {
+                                throw new Exception("Post-uninstall SDDL mismatch on " + f + ": dacl=" + daclAfter + " lbl=" + lblAfter);
+                            }
+                        }
+
+                        // Phase C: Reinstall over preserved Medium-IL files must lower plist AND SmartMandarinUserData.db back to Low-IL while keeping custom.cin Medium-IL
+                        TsfHotSwapInterop.InitializeUserDataPermissions(ilUser, "", "");
+                        foreach (string f in new[] { plistF, dbF })
+                        {
+                            string daclRe = TsfHotSwapInterop.ReadSddl(f, 4u);
+                            string lblRe = TsfHotSwapInterop.ReadSddl(f, 16u);
+                            if (!Regex.IsMatch(daclRe, @"(;AC\)|S-1-15-2-1)") || !Regex.IsMatch(lblRe, @"LW|S-1-16-4096"))
+                            {
+                                throw new Exception("Reinstall failed to restore S-1-15-2-1/Low-IL on preserved file " + f + ": dacl=" + daclRe + " lbl=" + lblRe);
+                            }
+                        }
+                        string cinLblRe = TsfHotSwapInterop.ReadSddl(cinF, 16u);
+                        if (Regex.IsMatch(cinLblRe, @"LW|S-1-16-4096") || !Regex.IsMatch(cinLblRe, @"ME|S-1-16-8192"))
+                        {
+                            throw new Exception("Reinstall failed to keep Medium-IL on DataTables file " + cinF + ": lbl=" + cinLblRe);
+                        }
+                    }
+                    finally
+                    {
+                        try { if (Directory.Exists(ilBase)) Directory.Delete(ilBase, true); } catch { }
+                    }
+
+                    // 2, 3, 4. Hermetic compiled C# registry symmetry tests under isolated HKCU key
+                    string regTestKeyName = @"Software\KeyKeyWin_UninstSelfTest_" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+                    RegistryKey hkcu = Registry.CurrentUser;
+                    try { hkcu.DeleteSubKeyTree(regTestKeyName, false); } catch { }
+                    try
+                    {
+                        const RegistryValueOptions noExp = RegistryValueOptions.DoNotExpandEnvironmentNames;
+
+                        // 2a. Pre-existing LegacyCustomCinProgId with NO Content Type + REG_EXPAND_SZ PerceivedType -> exact restore
+                        using (RegistryKey clsExisting = hkcu.CreateSubKey(regTestKeyName + @"\ClassesExisting"))
+                        {
+                            using (RegistryKey seed = clsExisting.CreateSubKey(".cin"))
+                            {
+                                seed.SetValue("", "LegacyCustomCinProgId");
+                                seed.SetValue("PerceivedType", @"%SystemRoot%\custom", RegistryValueKind.ExpandString);
+                            }
+                            CinAssociationSnapshot snapA = TsfHotSwapInterop.RegisterCinAssociation(clsExisting, @"C:\Program Files\KeyKeyWin\runtime-1\KeyKeyPreferences.exe", null, null);
+                            CinAssociationSnapshot snapA2 = TsfHotSwapInterop.RegisterCinAssociation(clsExisting, @"C:\Program Files\KeyKeyWin\runtime-2\KeyKeyPreferences.exe", snapA, null);
+                            TsfHotSwapInterop.RestoreCinAssociation(clsExisting, snapA2);
+                            if (clsExisting.OpenSubKey("KeyKeyWin.CinFile", false) != null)
+                                throw new Exception("KeyKeyWin.CinFile survived restore (case A).");
+                            using (RegistryKey afterA = clsExisting.OpenSubKey(".cin", false))
+                            {
+                                if (afterA == null) throw new Exception("Pre-existing .cin key was erroneously deleted (case A).");
+                                if (Convert.ToString(afterA.GetValue("", ""), CultureInfo.InvariantCulture) != "LegacyCustomCinProgId")
+                                    throw new Exception("Default ProgId not restored to LegacyCustomCinProgId.");
+                                if (afterA.GetValue("Content Type", null) != null)
+                                    throw new Exception("Captured-absent Content Type was not removed (case A).");
+                                if (Convert.ToString(afterA.GetValue("PerceivedType", "", noExp), CultureInfo.InvariantCulture) != @"%SystemRoot%\custom")
+                                    throw new Exception("REG_EXPAND_SZ PerceivedType data not preserved verbatim.");
+                                if (afterA.GetValueKind("PerceivedType") != RegistryValueKind.ExpandString)
+                                    throw new Exception("REG_EXPAND_SZ kind not preserved.");
+                                if (afterA.OpenSubKey("OpenWithProgids", false) != null)
+                                    throw new Exception("Residual empty OpenWithProgids left on pre-existing .cin.");
+                            }
+                        }
+
+                        // 2b. Newer third-party edit to PerceivedType after install is preserved on uninstall
+                        using (RegistryKey clsEdited = hkcu.CreateSubKey(regTestKeyName + @"\ClassesEdited"))
+                        {
+                            CinAssociationSnapshot snapE = TsfHotSwapInterop.RegisterCinAssociation(clsEdited, @"C:\Program Files\KeyKeyWin\runtime-1\KeyKeyPreferences.exe", null, null);
+                            using (RegistryKey editK = clsEdited.OpenSubKey(".cin", true))
+                            {
+                                editK.SetValue("PerceivedType", "document");
+                            }
+                            TsfHotSwapInterop.RestoreCinAssociation(clsEdited, snapE);
+                            using (RegistryKey afterE = clsEdited.OpenSubKey(".cin", false))
+                            {
+                                if (afterE == null || Convert.ToString(afterE.GetValue("PerceivedType", ""), CultureInfo.InvariantCulture) != "document")
+                                    throw new Exception("Newer third-party PerceivedType edit was overwritten.");
+                            }
+                        }
+
+                        // 2c. Clean-PC .cin restoration (entire .cin key deleted cleanly)
+                        using (RegistryKey clsClean = hkcu.CreateSubKey(regTestKeyName + @"\ClassesClean"))
+                        {
+                            CinAssociationSnapshot snapB = TsfHotSwapInterop.RegisterCinAssociation(clsClean, @"C:\Program Files\KeyKeyWin\runtime-1\KeyKeyPreferences.exe", null, null);
+                            TsfHotSwapInterop.RestoreCinAssociation(clsClean, snapB);
+                            if (clsClean.OpenSubKey("KeyKeyWin.CinFile", false) != null)
+                                throw new Exception("KeyKeyWin.CinFile survived restore (case C).");
+                            if (clsClean.OpenSubKey(".cin", false) != null)
+                                throw new Exception("Clean-PC .cin key was not deleted (case C).");
+                        }
+
+                        // 2d. KeyKeyUIHost Run autorun registration and uninstall symmetry (unrelated Run entries preserved)
+                        using (RegistryKey runSym = hkcu.CreateSubKey(regTestKeyName + @"\UiHostRunSymmetry"))
+                        {
+                            using (RegistryKey seedRun = runSym.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"))
+                            {
+                                seedRun.SetValue("UnrelatedApp", "\"C:\\Other\\app.exe\"");
+                            }
+                            TsfHotSwapInterop.RegisterUiHostAutorun(runSym, @"C:\Program Files\KeyKeyWin\runtime-1\KeyKeyUIHost.exe");
+                            using (RegistryKey checkRun = runSym.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false))
+                            {
+                                if (Convert.ToString(checkRun.GetValue("KeyKeyUIHost", ""), CultureInfo.InvariantCulture) != "\"C:\\Program Files\\KeyKeyWin\\runtime-1\\KeyKeyUIHost.exe\" --background")
+                                    throw new Exception("RegisterUiHostAutorun did not write expected Run entry.");
+                            }
+                            TsfHotSwapInterop.RemoveUiHostAutorun(runSym);
+                            using (RegistryKey afterRun = runSym.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false))
+                            {
+                                if (afterRun.GetValue("KeyKeyUIHost", null) != null)
+                                    throw new Exception("KeyKeyUIHost Run value survived RemoveUiHostAutorun.");
+                                if (Convert.ToString(afterRun.GetValue("UnrelatedApp", ""), CultureInfo.InvariantCulture) != "\"C:\\Other\\app.exe\"")
+                                    throw new Exception("Unrelated Run value was disturbed by RemoveUiHostAutorun.");
+                            }
+                        }
+
+                        // 3 & 4. Explorer FileExts\.cin cache + Cross-SID User Profile Languages, InputMethodOverride & Sole-Language Fallback
+                        const string tipClsid = TsfHotSwapInterop.TipClsidStr;
+                        const string msQuick = TsfHotSwapInterop.MsQuickHkTipId;
+                        const string msBopo = TsfHotSwapInterop.MsBopomofoTwTipId;
+
+                        using (RegistryKey uHive = hkcu.CreateSubKey(regTestKeyName + @"\UserHive"))
+                        {
+                            using (RegistryKey feOw = uHive.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.cin\OpenWithProgids"))
+                            {
+                                feOw.SetValue("KeyKeyWin.CinFile", new byte[0]);
+                                feOw.SetValue("LegacyCustomCinProgId", new byte[0]);
+                            }
+                            using (RegistryKey feOwl = uHive.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.cin\OpenWithList"))
+                            {
+                                feOwl.SetValue("a", "CinInstaller.exe");
+                                feOwl.SetValue("b", "KeyKeyPreferences.exe");
+                                feOwl.SetValue("MRUList", "ba");
+                            }
+                            using (RegistryKey feUc = uHive.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.cin\UserChoice"))
+                            {
+                                feUc.SetValue("ProgId", "KeyKeyWin.CinFile");
+                            }
+                            TsfHotSwapInterop.ClearUserExplorerCinCache(uHive);
+                            using (RegistryKey feCheck = uHive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.cin", false))
+                            {
+                                if (feCheck.OpenSubKey("UserChoice", false) != null)
+                                    throw new Exception("Stale KeyKeyWin.CinFile UserChoice not removed.");
+                                using (RegistryKey owC = feCheck.OpenSubKey("OpenWithProgids", false))
+                                {
+                                    if (owC.GetValue("KeyKeyWin.CinFile", null) != null || owC.GetValue("LegacyCustomCinProgId", null) == null)
+                                        throw new Exception("FileExts OpenWithProgids cleanup failed.");
+                                }
+                                using (RegistryKey owlC = feCheck.OpenSubKey("OpenWithList", false))
+                                {
+                                    if (owlC.GetValue("b", null) != null || Convert.ToString(owlC.GetValue("MRUList", ""), CultureInfo.InvariantCulture) != "a")
+                                        throw new Exception("FileExts OpenWithList cleanup failed.");
+                                }
+                            }
+
+                            using (RegistryKey uTip = uHive.CreateSubKey(@"Software\Microsoft\CTF\TIP\" + tipClsid)) { }
+                            using (RegistryKey up = uHive.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                up.SetValue("Languages", new[] { "en-US", "zh-Hant-HK" }, RegistryValueKind.MultiString);
+                                up.SetValue("InputMethodOverride", "0C04:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}");
+                                using (RegistryKey enS = up.CreateSubKey("en-US")) { enS.SetValue("0409:00000409", 1); }
+                                using (RegistryKey hkS = up.CreateSubKey("zh-Hant-HK")) { hkS.SetValue("0C04:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1); }
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(uHive, tipClsid, 1, 0, msQuick);
+                            if (uHive.OpenSubKey(@"Software\Microsoft\CTF\TIP\" + tipClsid, false) != null)
+                                throw new Exception("Per-user CTF TIP key survived cleanup.");
+                            using (RegistryKey upAfter = uHive.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                if (upAfter.GetValue("InputMethodOverride", null) != null)
+                                    throw new Exception("Dangling InputMethodOverride survived cleanup.");
+                                string[] langsAfter = upAfter.GetValue("Languages", null) as string[];
+                                if (langsAfter == null || langsAfter.Length != 1 || langsAfter[0] != "en-US")
+                                    throw new Exception("Expected Languages=['en-US'].");
+                                if (upAfter.OpenSubKey("zh-Hant-HK", false) != null)
+                                    throw new Exception("Added zh-Hant-HK subkey survived cleanup.");
+                            }
+                        }
+
+                        // 4b. Foreign-SID pre-removal sequence
+                        using (RegistryKey uSole = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveSoleHk"))
+                        {
+                            using (RegistryKey upS = uSole.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upS.SetValue("Languages", new[] { "zh-Hant-HK", "zh-TW" }, RegistryValueKind.MultiString);
+                                using (RegistryKey hkOnly = upS.CreateSubKey("zh-Hant-HK")) { hkOnly.SetValue("0C04:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1); }
+                                using (RegistryKey twEmpty = upS.CreateSubKey("zh-TW")) { }
+                            }
+                            string[] preOwned = TsfHotSwapInterop.GetKeyKeyOwnedUserProfileLangSubKeys(uSole, tipClsid);
+                            if (preOwned.Length != 1 || preOwned[0] != "zh-Hant-HK")
+                                throw new Exception("Expected preOwned=['zh-Hant-HK'], got " + string.Join(",", preOwned));
+                            using (RegistryKey hkDel = uSole.OpenSubKey(@"Control Panel\International\User Profile\zh-Hant-HK", true))
+                            {
+                                hkDel.DeleteValue("0C04:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", false);
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(uSole, tipClsid, 0, 0, msQuick, msBopo, "", preOwned);
+                            using (RegistryKey hkAfter = uSole.OpenSubKey(@"Control Panel\International\User Profile\zh-Hant-HK", false))
+                            {
+                                if (hkAfter == null || hkAfter.GetValue(msQuick, null) == null)
+                                    throw new Exception("Pre-removed zh-HK foreign user was not given Microsoft Quick fallback TIP.");
+                                if (Convert.ToInt32(hkAfter.GetValue("TransientLangId", 0), CultureInfo.InvariantCulture) != 0x0404)
+                                    throw new Exception("Pre-removed zh-HK fallback did not restore TransientLangId=0x0404.");
+                            }
+                            using (RegistryKey twAfter = uSole.OpenSubKey(@"Control Panel\International\User Profile\zh-TW", false))
+                            {
+                                if (twAfter != null && twAfter.GetValue(msBopo, null) != null)
+                                    throw new Exception("Unrelated empty zh-TW subkey erroneously received fallback TIP.");
+                            }
+                        }
+
+                        // 4c. Coexistence across uninstall: built-in MS Quick and modded XP Quick (Preload E0200404) survive untouched
+                        using (RegistryKey uCoexist = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveCoexist"))
+                        {
+                            using (RegistryKey upC = uCoexist.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upC.SetValue("Languages", new[] { "en-US", "zh-Hant-HK" }, RegistryValueKind.MultiString);
+                                using (RegistryKey hkC = upC.CreateSubKey("zh-Hant-HK"))
+                                {
+                                    hkC.SetValue("TransientLangId", 0x0404, RegistryValueKind.DWord);
+                                    hkC.SetValue(msQuick, 1, RegistryValueKind.DWord);
+                                    hkC.SetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 2, RegistryValueKind.DWord);
+                                }
+                            }
+                            using (RegistryKey plC = uCoexist.CreateSubKey(@"Keyboard Layout\Preload"))
+                            {
+                                plC.SetValue("1", "00000409");
+                                plC.SetValue("2", "E0200404");
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(uCoexist, tipClsid, 0, 0, msQuick, msBopo);
+                            using (RegistryKey hkCAfter = uCoexist.OpenSubKey(@"Control Panel\International\User Profile\zh-Hant-HK", false))
+                            {
+                                if (hkCAfter == null || hkCAfter.GetValue(msQuick, null) == null)
+                                    throw new Exception("MS Quick did not survive KeyKey uninstall.");
+                                if (hkCAfter.GetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", null) != null)
+                                    throw new Exception("KeyKey 0404 TIP survived uninstall.");
+                            }
+                            using (RegistryKey plCAfter = uCoexist.OpenSubKey(@"Keyboard Layout\Preload", false))
+                            {
+                                if (plCAfter == null || Convert.ToString(plCAfter.GetValue("2", ""), CultureInfo.InvariantCulture) != "E0200404")
+                                    throw new Exception("Modded XP Quick Preload E0200404 did not survive KeyKey uninstall.");
+                            }
+                        }
+
+                        // 4d. Modded XP Quick only in Preload (E0200404) with zero other TIPs under zh-Hant-HK
+                        using (RegistryKey uXpOnly = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveXpOnly"))
+                        {
+                            using (RegistryKey upX = uXpOnly.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upX.SetValue("Languages", new[] { "en-US", "zh-Hant-HK" }, RegistryValueKind.MultiString);
+                                using (RegistryKey hkX = upX.CreateSubKey("zh-Hant-HK"))
+                                {
+                                    hkX.SetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1, RegistryValueKind.DWord);
+                                }
+                            }
+                            using (RegistryKey plX = uXpOnly.CreateSubKey(@"Keyboard Layout\Preload"))
+                            {
+                                plX.SetValue("1", "00000409");
+                                plX.SetValue("2", "E0200404");
+                            }
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(uXpOnly, tipClsid, 1, 0, msQuick, msBopo);
+                            using (RegistryKey upXAfter = uXpOnly.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                string[] langsX = upXAfter.GetValue("Languages", null) as string[];
+                                bool hasHkX = false;
+                                if (langsX != null)
+                                {
+                                    for (int i = 0; i < langsX.Length; ++i)
+                                        if (string.Equals(langsX[i], "zh-Hant-HK", StringComparison.OrdinalIgnoreCase)) hasHkX = true;
+                                }
+                                if (!hasHkX) throw new Exception("zh-Hant-HK was dropped from Languages despite modded XP Quick E0200404 in Preload.");
+                            }
+                            using (RegistryKey hkXAfter = uXpOnly.OpenSubKey(@"Control Panel\International\User Profile\zh-Hant-HK", false))
+                            {
+                                if (hkXAfter == null) throw new Exception("zh-Hant-HK was pruned despite modded XP Quick E0200404 in Preload.");
+                                if (hkXAfter.GetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", null) != null)
+                                    throw new Exception("KeyKey 0404 TIP survived XP-only uninstall.");
+                                if (hkXAfter.GetValue(msQuick, null) != null)
+                                    throw new Exception("Unexpected MS Quick fallback added when modded XP Quick E0200404 already exists.");
+                            }
+                            using (RegistryKey plXAfter = uXpOnly.OpenSubKey(@"Keyboard Layout\Preload", false))
+                            {
+                                if (plXAfter == null || Convert.ToString(plXAfter.GetValue("2", ""), CultureInfo.InvariantCulture) != "E0200404")
+                                    throw new Exception("Modded XP Quick Preload E0200404 did not survive XP-only KeyKey uninstall.");
+                            }
+                        }
+
+                        // 4e. Rotated per-runtime KeyKey CLSID ({B87C6A12-3D49-4F52-...}) cleanly detected and removed
+                        const string rotClsid = "{B87C6A12-3D49-4F52-9A3D-1F8E7B42C605}";
+                        const string rotTipId = "0404:" + rotClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}";
+                        using (RegistryKey uRot = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveRotatedClsid"))
+                        {
+                            using (RegistryKey rotTipK = uRot.CreateSubKey(@"Software\Microsoft\CTF\TIP\" + rotClsid)) { }
+                            using (RegistryKey upR = uRot.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upR.SetValue("Languages", new[] { "en-US", "zh-Hant-HK" }, RegistryValueKind.MultiString);
+                                upR.SetValue("InputMethodOverride", rotTipId);
+                                using (RegistryKey hkR = upR.CreateSubKey("zh-Hant-HK"))
+                                {
+                                    hkR.SetValue("TransientLangId", 0x0404, RegistryValueKind.DWord);
+                                    hkR.SetValue(msQuick, 1, RegistryValueKind.DWord);
+                                    hkR.SetValue(rotTipId, 2, RegistryValueKind.DWord);
+                                }
+                            }
+                            using (RegistryKey plR = uRot.CreateSubKey(@"Keyboard Layout\Preload"))
+                            {
+                                plR.SetValue("1", "00000409");
+                                plR.SetValue("2", "E0200404");
+                            }
+                            string[] rotOwned = TsfHotSwapInterop.GetKeyKeyOwnedUserProfileLangSubKeys(uRot, tipClsid);
+                            if (rotOwned.Length != 1 || rotOwned[0] != "zh-Hant-HK")
+                                throw new Exception("Case 4e: Expected rotated CLSID owned=['zh-Hant-HK'], got " + string.Join(",", rotOwned));
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(uRot, tipClsid, 0, 0, msQuick, msBopo);
+                            if (uRot.OpenSubKey(@"Software\Microsoft\CTF\TIP\" + rotClsid, false) != null)
+                                throw new Exception("Case 4e: Rotated CTF TIP subkey survived uninstall.");
+                            using (RegistryKey upRAfter = uRot.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                if (upRAfter.GetValue("InputMethodOverride", null) != null)
+                                    throw new Exception("Case 4e: Rotated InputMethodOverride survived uninstall.");
+                                using (RegistryKey hkRAfter = upRAfter.OpenSubKey("zh-Hant-HK", false))
+                                {
+                                    if (hkRAfter == null || hkRAfter.GetValue(msQuick, null) == null)
+                                        throw new Exception("Case 4e: MS Quick did not survive rotated CLSID uninstall.");
+                                    if (hkRAfter.GetValue(rotTipId, null) != null)
+                                        throw new Exception("Case 4e: Rotated KeyKey TIP value survived uninstall.");
+                                }
+                            }
+                            using (RegistryKey plRAfter = uRot.OpenSubKey(@"Keyboard Layout\Preload", false))
+                            {
+                                if (plRAfter == null || Convert.ToString(plRAfter.GetValue("2", ""), CultureInfo.InvariantCulture) != "E0200404")
+                                    throw new Exception("Case 4e: XP Quick Preload E0200404 did not survive rotated CLSID uninstall.");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        try { hkcu.DeleteSubKeyTree(regTestKeyName, false); } catch { }
+                    }
+
+                    // 5 & 6. MoveFileExDeleteOnReboot IntPtr.Zero contract + live mapped DLL & running EXE immediate InstallDir removal
+                    string selfDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
+                    string helperDllPath = Path.Combine(selfDir, "KeyKeyPhraseHelper.dll");
+                    if (!File.Exists(helperDllPath))
+                        throw new Exception("KeyKeyPhraseHelper.dll not found next to KeyKeyUninstall.exe for locked-DLL uninstall regression test: " + helperDllPath);
+
+                    MethodInfo mDel = typeof(PendingFileOps).GetMethod("MoveFileExDeleteOnReboot");
+                    if (mDel == null || mDel.GetParameters()[1].ParameterType != typeof(IntPtr))
+                        throw new Exception("MoveFileExDeleteOnReboot parameter 1 must be System.IntPtr.");
+
+                    string lockBase = Path.Combine(Path.GetTempPath(), "kk_uninst_lock_" + Guid.NewGuid().ToString("N"));
+                    string simInstall = Path.Combine(lockBase, "KeyKeyWin");
+                    string simRt = Path.Combine(simInstall, "runtime-20261215-054207");
+                    string simQBase = Path.Combine(lockBase, "QuarantineBase");
+                    IntPtr hMod = IntPtr.Zero;
+                    Process waitProc = null;
+                    try
+                    {
+                        Directory.CreateDirectory(simRt);
+                        Directory.CreateDirectory(simQBase);
+                        string probeFile = Path.Combine(lockBase, "reboot_probe.tmp");
+                        File.WriteAllText(probeFile, "probe", new UTF8Encoding(false));
+                        if (!isElevSelfTest)
+                        {
+                            bool okProbe = PendingFileOps.MoveFileExDeleteOnReboot(probeFile, IntPtr.Zero, 0x4);
+                            int probeErr = Marshal.GetLastWin32Error();
+                            if (okProbe || probeErr == 3 || probeErr != 5)
+                            {
+                                throw new Exception("Expected non-admin MoveFileExDeleteOnReboot(IntPtr.Zero, 0x4) to reach Session Manager (Win32 error 5, never 3); got ok=" + okProbe + " err=" + probeErr);
+                            }
+                        }
+                        try { File.Delete(probeFile); } catch { }
+
+                        string simDll = Path.Combine(simRt, "KeyKeyTSF64.dll");
+                        string simExe = Path.Combine(simInstall, "KeyKeyUninstall.exe");
+                        string simKlm = Path.Combine(simRt, "KeyKeyLexicon.klm");
+                        File.Copy(helperDllPath, simDll, true);
+                        File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ping.exe"), simExe, true);
+                        File.WriteAllText(simKlm, "klm", new UTF8Encoding(false));
+
+                        hMod = SelfTestNative.LoadLibraryW(simDll);
+                        if (hMod == IntPtr.Zero)
+                            throw new Exception("LoadLibraryW failed on simulated DLL: Win32 " + Marshal.GetLastWin32Error());
+                        waitProc = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = simExe,
+                            Arguments = "127.0.0.1 -n 6",
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        });
+                        Thread.Sleep(250);
+                        if (waitProc == null || waitProc.HasExited)
+                            throw new Exception("Simulated running KeyKeyUninstall.exe exited prematurely before lock test.");
+
+                        RemoveInstallTreeResult treeRes = TsfHotSwapInterop.RemoveKeyKeyInstallTree(simInstall, simQBase, "", false, true);
+                        if (Directory.Exists(simInstall) || !treeRes.InstallDirRemoved)
+                            throw new Exception("RemoveKeyKeyInstallTree failed to delete InstallDir immediately while DLL was mapped and EXE was running.");
+                        if (string.IsNullOrWhiteSpace(treeRes.QuarantineDir) || !Directory.Exists(treeRes.QuarantineDir))
+                            throw new Exception("RemoveKeyKeyInstallTree did not return an existing QuarantineDir for locked binaries.");
+                        string[] qFiles = Directory.GetFiles(treeRes.QuarantineDir);
+                        if (qFiles.Length != 2)
+                            throw new Exception("Expected 2 quarantined locked binaries (DLL + EXE), got " + qFiles.Length);
+
+                        SelfTestNative.FreeLibrary(hMod);
+                        hMod = IntPtr.Zero;
+                        try { waitProc.Kill(); waitProc.WaitForExit(5000); } catch { }
+                        waitProc.Dispose();
+                        waitProc = null;
+
+                        TsfHotSwapInterop.SweepStaleQuarantineDirectories(simQBase, null, false);
+                        if (Directory.Exists(treeRes.QuarantineDir))
+                            throw new Exception("SweepStaleQuarantineDirectories failed to remove unlocked quarantine dir.");
+
+                        // 6b. Cross-drive quarantine root resolution, dedicated outer container cleanup & failure fallback
+                        string qSame = TsfHotSwapInterop.ResolveQuarantineBaseDir(@"C:\Program Files\KeyKeyWin", "", @"C:\Windows\Temp");
+                        if (!string.Equals(qSame, @"C:\Windows\Temp", StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("Expected same-volume quarantine 'C:\\Windows\\Temp', got '" + qSame + "'");
+                        string qCross = TsfHotSwapInterop.ResolveQuarantineBaseDir(@"C:\Apps\KeyKeyWin", "", @"Z:\Windows\Temp");
+                        if (!string.Equals(qCross, @"C:\KeyKeyWin-PendingDelete", StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("Expected cross-volume quarantine 'C:\\KeyKeyWin-PendingDelete', got '" + qCross + "'");
+                        string qExpl = TsfHotSwapInterop.ResolveQuarantineBaseDir(@"C:\Apps\KeyKeyWin", @"E:\CustomQ", @"Z:\Windows\Temp");
+                        if (!string.Equals(qExpl, @"E:\CustomQ", StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("Expected explicit quarantine 'E:\\CustomQ', got '" + qExpl + "'");
+                        string qUnc = TsfHotSwapInterop.ResolveQuarantineBaseDir(@"\\server\share\KeyKeyWin", "", @"C:\Windows\Temp");
+                        if (!string.Equals(qUnc, @"C:\Windows\Temp", StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("Expected UNC fallback quarantine 'C:\\Windows\\Temp', got '" + qUnc + "'");
+
+                        string simDedBase = Path.Combine(lockBase, "KeyKeyWin-PendingDelete");
+                        string simDedChild = TsfHotSwapInterop.CreateProtectedQuarantineChildDirectory(simDedBase, false);
+                        if (!Directory.Exists(simDedChild))
+                            throw new Exception("CreateProtectedQuarantineChildDirectory did not create dedicated child dir.");
+                        TsfHotSwapInterop.SweepStaleQuarantineDirectories(simDedBase, null, false);
+                        if (Directory.Exists(simDedChild) || Directory.Exists(simDedBase))
+                            throw new Exception("SweepStaleQuarantineDirectories failed to remove empty outer KeyKeyWin-PendingDelete container.");
+
+                        // 6c. Child directory junction skip (CWE-59, literal %USERNAME% path via FSCTL_SET_REPARSE_POINT) & untrusted pre-created owner rejection (CWE-282)
+                        string juncLitBase = Path.Combine(lockBase, "Junc%USERNAME%Lit");
+                        string victimDir = Path.Combine(juncLitBase, "JunctionVictim");
+                        Directory.CreateDirectory(victimDir);
+                        string victimFile = Path.Combine(victimDir, "keep.txt");
+                        File.WriteAllText(victimFile, "secret", new UTF8Encoding(false));
+                        string juncOuter = Path.Combine(juncLitBase, "KeyKeyWin-PendingDelete");
+                        Directory.CreateDirectory(juncOuter);
+                        string juncChild = Path.Combine(juncOuter, "KeyKeyWin-PendingDelete-junc");
+                        try
+                        {
+                            SelfTestNative.CreateJunction(juncChild, victimDir);
+                            if ((File.GetAttributes(juncChild) & FileAttributes.ReparsePoint) == 0 || !File.Exists(Path.Combine(juncChild, "keep.txt")))
+                                throw new Exception("Failed to create or resolve literal-path test directory junction via FSCTL_SET_REPARSE_POINT.");
+                            TsfHotSwapInterop.SweepStaleQuarantineDirectories(juncOuter, null, false);
+                            if (!File.Exists(victimFile))
+                                throw new Exception("SweepStaleQuarantineDirectories traversed child junction and deleted victim file!");
+                            if (!Directory.Exists(juncChild))
+                                throw new Exception("SweepStaleQuarantineDirectories did not skip child directory junction.");
+                        }
+                        finally
+                        {
+                            try { if (Directory.Exists(juncChild)) Directory.Delete(juncChild, false); } catch { }
+                            try { if (Directory.Exists(juncOuter)) Directory.Delete(juncOuter, false); } catch { }
+                        }
+
+                        if (!isElevSelfTest)
+                        {
+                            string untrustedOuter = Path.Combine(lockBase, "KeyKeyWin-PendingDelete");
+                            Directory.CreateDirectory(untrustedOuter);
+                            bool ownerRejected = false;
+                            try
+                            {
+                                TsfHotSwapInterop.CreateProtectedQuarantineChildDirectory(untrustedOuter, true);
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                ownerRejected = true;
+                            }
+                            finally
+                            {
+                                try { if (Directory.Exists(untrustedOuter)) Directory.Delete(untrustedOuter, false); } catch { }
+                            }
+                            if (!ownerRejected)
+                                throw new Exception("CreateProtectedQuarantineChildDirectory failed to reject pre-created non-admin-owned KeyKeyWin-PendingDelete.");
+
+                            string untrustedSweepOuter = Path.Combine(lockBase, "KeyKeyWin-PendingDelete");
+                            string untrustedSweepChild = Path.Combine(untrustedSweepOuter, "KeyKeyWin-PendingDelete-untrusted");
+                            string untrustedSweepFile = Path.Combine(untrustedSweepChild, "keep.txt");
+                            Directory.CreateDirectory(untrustedSweepChild);
+                            File.WriteAllText(untrustedSweepFile, "keep", new UTF8Encoding(false));
+                            try
+                            {
+                                TsfHotSwapInterop.SweepStaleQuarantineDirectories(untrustedSweepOuter, null, true);
+                                if (!File.Exists(untrustedSweepFile) || !Directory.Exists(untrustedSweepChild) || !Directory.Exists(untrustedSweepOuter))
+                                    throw new Exception("SweepStaleQuarantineDirectories modified or deleted untrusted non-admin-owned KeyKeyWin-PendingDelete tree.");
+                            }
+                            finally
+                            {
+                                try { if (Directory.Exists(untrustedSweepOuter)) Directory.Delete(untrustedSweepOuter, true); } catch { }
+                            }
+
+                            string sharedParent = Path.Combine(lockBase, "SharedTempSim");
+                            string untrustedSharedChild = Path.Combine(sharedParent, "KeyKeyWin-PendingDelete-untrusted");
+                            string untrustedSharedFile = Path.Combine(untrustedSharedChild, "keep2.txt");
+                            Directory.CreateDirectory(untrustedSharedChild);
+                            File.WriteAllText(untrustedSharedFile, "keep2", new UTF8Encoding(false));
+                            try
+                            {
+                                TsfHotSwapInterop.SweepStaleQuarantineDirectories(sharedParent, null, true);
+                                if (!File.Exists(untrustedSharedFile) || !Directory.Exists(untrustedSharedChild))
+                                    throw new Exception("SweepStaleQuarantineDirectories modified or deleted untrusted non-admin-owned child under shared temp parent.");
+                            }
+                            finally
+                            {
+                                try { if (Directory.Exists(sharedParent)) Directory.Delete(sharedParent, true); } catch { }
+                            }
+                        }
+
+                        string badQFile = Path.Combine(lockBase, "blocked_qbase.tmp");
+                        File.WriteAllText(badQFile, "x", new UTF8Encoding(false));
+                        string simInstallFail = Path.Combine(lockBase, "KeyKeyWinFailQ");
+                        Directory.CreateDirectory(simInstallFail);
+                        string lockedFile = Path.Combine(simInstallFail, "locked.bin");
+                        using (FileStream lockFs = File.Open(lockedFile, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                        {
+                            var qWarnings = new List<string>();
+                            RemoveInstallTreeResult failRes = TsfHotSwapInterop.RemoveKeyKeyInstallTree(
+                                simInstallFail, badQFile, "", false, true, w => qWarnings.Add(w));
+                            if (!string.IsNullOrWhiteSpace(failRes.QuarantineDir))
+                                throw new Exception("Expected empty QuarantineDir when quarantine base creation fails.");
+                            if (failRes.InstallDirRemoved || !Directory.Exists(simInstallFail))
+                                throw new Exception("Expected InstallDir to remain for Pass 3 reboot fallback when locked file cannot be quarantined.");
+                            if (qWarnings.Count < 1)
+                                throw new Exception("Expected warning when quarantine base creation falls back to Pass 3.");
+                        }
+                    }
+                    finally
+                    {
+                        if (hMod != IntPtr.Zero) SelfTestNative.FreeLibrary(hMod);
+                        if (waitProc != null)
+                        {
+                            try { if (!waitProc.HasExited) { waitProc.Kill(); waitProc.WaitForExit(5000); } } catch { }
+                            waitProc.Dispose();
+                        }
+                        try { if (Directory.Exists(lockBase)) Directory.Delete(lockBase, true); } catch { }
+                    }
+
+                    // 7. Verify SweepStaleUninstStagingAndSweeperFiles strict Admin ACL + non-recursive guard (CWE-282/CWE-367)
+                    //    and TryTransferTreeOwnerToSid SeRestorePrivilege ownership transfer helper.
+                    string sweepTestRoot = Path.Combine(isolatedDir, "SweepStageGuard");
+                    string untrustedUninst = Path.Combine(sweepTestRoot, "KeyKeyWin-Uninst-untrusted");
+                    string untrustedSweep = Path.Combine(sweepTestRoot, "KeyKeyWin-Sweep-untrusted");
+                    string staleSweepNonRec = Path.Combine(sweepTestRoot, "KeyKeyWin-Sweep-stale");
+                    string staleSweepNested = Path.Combine(staleSweepNonRec, "nested_keep");
+                    string staleSweepClean = Path.Combine(sweepTestRoot, "KeyKeyWin-Sweep-clean");
+                    Directory.CreateDirectory(untrustedUninst);
+                    Directory.CreateDirectory(untrustedSweep);
+                    Directory.CreateDirectory(staleSweepNested);
+                    Directory.CreateDirectory(staleSweepClean);
+                    string uuFile = Path.Combine(untrustedUninst, "keep.txt");
+                    string usFile = Path.Combine(untrustedSweep, "keep.txt");
+                    string nestedFile = Path.Combine(staleSweepNested, "keep_nested.txt");
+                    string cleanTopFile = Path.Combine(staleSweepClean, "KeyKeyUninstSweep.exe");
+                    File.WriteAllText(uuFile, "u", new UTF8Encoding(false));
+                    File.WriteAllText(usFile, "s", new UTF8Encoding(false));
+                    File.WriteAllText(nestedFile, "n", new UTF8Encoding(false));
+                    File.WriteAllText(cleanTopFile, "c", new UTF8Encoding(false));
+                    DateTime oldUtc = DateTime.UtcNow.AddMinutes(-20);
+                    foreach (string d in new[] { untrustedUninst, untrustedSweep, staleSweepNonRec, staleSweepClean })
+                    {
+                        Directory.SetLastWriteTimeUtc(d, oldUtc);
+                    }
+                    TsfHotSwapInterop.SweepStaleUninstStagingAndSweeperFiles("", sweepTestRoot, true);
+                    if (!File.Exists(uuFile) || !File.Exists(usFile) || !Directory.Exists(untrustedUninst) || !Directory.Exists(untrustedSweep))
+                        throw new Exception("SweepStaleUninstStagingAndSweeperFiles(requireAdminAcl=true) deleted untrusted inherited-ACL staging/sweeper directories!");
+                    TsfHotSwapInterop.SweepStaleUninstStagingAndSweeperFiles("", sweepTestRoot, false);
+                    if (Directory.Exists(staleSweepClean))
+                        throw new Exception("SweepStaleUninstStagingAndSweeperFiles(requireAdminAcl=false) failed to clean backdated flat KeyKeyWin-Sweep-clean directory.");
+                    if (!File.Exists(nestedFile) || !Directory.Exists(staleSweepNested))
+                        throw new Exception("SweepStaleUninstStagingAndSweeperFiles unexpectedly performed recursive deletion into nested subdirectory!");
+
+                    string testedPriv = TsfHotSwapInterop.VerifyProcessPrivilegeEnableAndRestoreRoundTrip();
+                    if (string.IsNullOrWhiteSpace(testedPriv))
+                        throw new Exception("VerifyProcessPrivilegeEnableAndRestoreRoundTrip returned an empty privilege name.");
+
+                    string ownerDir = Path.Combine(Path.GetTempPath(), "kk_owner_test_" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        Directory.CreateDirectory(ownerDir);
+                        string ownerFile = Path.Combine(ownerDir, "probe.txt");
+                        File.WriteAllText(ownerFile, "owner", new UTF8Encoding(false));
+                        bool preRestorePriv = TsfHotSwapInterop.IsCurrentProcessPrivilegeEnabled("SeRestorePrivilege");
+                        bool preTakeOwnPriv = TsfHotSwapInterop.IsCurrentProcessPrivilegeEnabled("SeTakeOwnershipPrivilege");
+                        TsfHotSwapInterop.TryTransferTreeOwnerToSid(ownerDir, curUserSid);
+                        if (isElevSelfTest)
+                        {
+                            TsfHotSwapInterop.TryTransferTreeOwnerToSid(ownerDir, adminsSidCheck);
+                            IdentityReference gotAdmin = File.GetAccessControl(ownerFile, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                            if (gotAdmin == null || !gotAdmin.Equals(adminsSidCheck))
+                                throw new Exception("TryTransferTreeOwnerToSid failed to assign BuiltinAdministratorsSid owner on elevated run.");
+                            TsfHotSwapInterop.TryTransferTreeOwnerToSid(ownerDir, curUserSid);
+                            IdentityReference gotUser = File.GetAccessControl(ownerFile, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                            if (gotUser == null || !gotUser.Equals(curUserSid))
+                                throw new Exception("TryTransferTreeOwnerToSid failed to restore current user owner via SeRestorePrivilege.");
+                        }
+                        if (TsfHotSwapInterop.IsCurrentProcessPrivilegeEnabled("SeRestorePrivilege") != preRestorePriv ||
+                            TsfHotSwapInterop.IsCurrentProcessPrivilegeEnabled("SeTakeOwnershipPrivilege") != preTakeOwnPriv)
+                        {
+                            throw new Exception("TryTransferTreeOwnerToSid leaked enabled SeRestorePrivilege/SeTakeOwnershipPrivilege on process token!");
+                        }
+                    }
+                    finally
+                    {
+                        try { if (Directory.Exists(ownerDir)) Directory.Delete(ownerDir, true); } catch { }
+                    }
+
+                    // 8. Verify PE header checksums on KeyKeyPhraseHelper.dll and KeyKeyUninstall.exe
+                    uint hSum, cSum;
+                    if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(helperDllPath, out hSum, out cSum))
+                        throw new Exception("PE checksum invalid for KeyKeyPhraseHelper.dll: header=0x" + hSum.ToString("X8") + " computed=0x" + cSum.ToString("X8"));
+                    string selfLocation = Assembly.GetExecutingAssembly().Location;
+                    uint uSum, ucSum;
+                    if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(selfLocation, out uSum, out ucSum))
+                        throw new Exception("PE checksum invalid for KeyKeyUninstall.exe: header=0x" + uSum.ToString("X8") + " computed=0x" + ucSum.ToString("X8"));
                 }
                 finally
                 {
-                    SelfTestNative.CloseHandle(hOuterLock);
-                }
-                var cleanupSw = Stopwatch.StartNew();
-                while (cleanupSw.ElapsedMilliseconds < 25000 && (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter)))
-                {
-                    Thread.Sleep(150);
-                }
-                if (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter))
-                    throw new Exception("ScheduleSelfCleanup did not remove testStageDir, '&'-containing empty testQuietInstall, unlocked testQuarantineDir, and retried empty outer KeyKeyWin-PendingDelete within 25s (stageExists=" + Directory.Exists(testStageDir) + ", quietInstallExists=" + Directory.Exists(testQuietInstall) + ", quietExeExists=" + File.Exists(testQuietExe) + ", quarantineExists=" + Directory.Exists(testQuarantineDir) + ", quarantineOuterExists=" + Directory.Exists(testQuarantineOuter) + ").");
-
-                // Verify ScheduleSelfCleanup with requireQuarantineAdminAcl=true refuses to delete an untrusted inherited-ACL quarantine dir.
-                string testStageDir3 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-untrustedq");
-                string untrustedQOuter = Path.Combine(isolatedDir, "UntrustedQParent", "KeyKeyWin-PendingDelete");
-                string untrustedQChild = Path.Combine(untrustedQOuter, "KeyKeyWin-PendingDelete-untrusted");
-                string untrustedQFile = Path.Combine(untrustedQChild, "keep.txt");
-                Directory.CreateDirectory(testStageDir3);
-                Directory.CreateDirectory(untrustedQChild);
-                File.WriteAllText(untrustedQFile, "keep", new UTF8Encoding(false));
-                ScheduleSelfCleanup(testStageDir3, null, null, null, untrustedQChild, true);
-                var untrustedSw = Stopwatch.StartNew();
-                while (untrustedSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir3))
-                {
-                    Thread.Sleep(150);
-                }
-                Thread.Sleep(400);
-                if (Directory.Exists(testStageDir3))
-                    throw new Exception("ScheduleSelfCleanup did not remove testStageDir3 within 25s.");
-                if (!File.Exists(untrustedQFile) || !Directory.Exists(untrustedQChild))
-                    throw new Exception("ScheduleSelfCleanup erroneously deleted an untrusted inherited-ACL quarantine directory when requireQuarantineAdminAcl=true.");
-
-                // Verify SHA-256 identity guard refuses to delete a newly reinstalled replacement KeyKeyUninstall.exe.
-                string testStageDir2 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-reinstallguard");
-                string testReinstallDir = Path.Combine(isolatedDir, "ReinstallGuardSim");
-                string testReinstallExe = Path.Combine(testReinstallDir, "KeyKeyUninstall.exe");
-                Directory.CreateDirectory(testStageDir2);
-                Directory.CreateDirectory(testReinstallDir);
-                File.WriteAllText(testReinstallExe, "exe-new-reinstall-v2", new UTF8Encoding(false));
-                ScheduleSelfCleanup(testStageDir2, testReinstallExe, testReinstallDir, exeHash);
-                var guardSw = Stopwatch.StartNew();
-                while (guardSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir2))
-                {
-                    Thread.Sleep(150);
-                }
-                Thread.Sleep(600);
-                if (Directory.Exists(testStageDir2))
-                    throw new Exception("ScheduleSelfCleanup did not remove testStageDir2 within 25s.");
-                if (!File.Exists(testReinstallExe))
-                    throw new Exception("ScheduleSelfCleanup erroneously deleted a replacement KeyKeyUninstall.exe whose SHA-256 did not match!");
-
-                // Verify unified TsfHotSwapInterop atomic CreateDirectoryW rejects pre-existing dirs (TOCTOU guard)
-                // and cross-session eviction event ACL includes Authenticated Users (OTS UAC) + S-1-15-2-1.
-                string atomicDir = Path.Combine(isolatedDir, "atomic_uninst_check");
-                var curUserSid = WindowsIdentity.GetCurrent().User;
-                var testDirSec = new DirectorySecurity();
-                testDirSec.SetAccessRuleProtection(true, false);
-                testDirSec.AddAccessRule(new FileSystemAccessRule(
-                    curUserSid,
-                    FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow));
-                TsfHotSwapInterop.CreateNewDirectoryWithSecurity(atomicDir, testDirSec);
-                bool rejectedDup = false;
-                try { TsfHotSwapInterop.CreateNewDirectoryWithSecurity(atomicDir, testDirSec); }
-                catch (IOException) { rejectedDup = true; }
-                if (!rejectedDup)
-                    throw new Exception("TsfHotSwapInterop.CreateNewDirectoryWithSecurity accepted an already-existing directory.");
-
-                var adminsSidCheck = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-                var systemSidCheck = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                DirectorySecurity daclOnlySec = TsfHotSwapInterop.BuildAdminOnlyDirectorySecurity();
-                if (daclOnlySec.GetOwner(typeof(SecurityIdentifier)) != null)
-                    throw new Exception("Parameterless BuildAdminOnlyDirectorySecurity() must remain DACL-only for KeyKeySetup compatibility.");
-                DirectorySecurity explicitOwnerSec = TsfHotSwapInterop.BuildAdminOnlyDirectorySecurity(true);
-                string explicitSddl = explicitOwnerSec.GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
-                if (!explicitSddl.StartsWith("O:BAD:P", StringComparison.Ordinal) && !explicitSddl.StartsWith("O:SYD:P", StringComparison.Ordinal))
-                    throw new Exception("BuildAdminOnlyDirectorySecurity(true) missing explicit BA/SY owner or protected DACL: " + explicitSddl);
-                string secReason;
-                if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtectedSecurity(explicitOwnerSec, out secReason))
-                    throw new Exception("IsStrictlyAdminAndSystemOwnedAndProtectedSecurity rejected BuildAdminOnlyDirectorySecurity(true): " + secReason);
-
-                var inheritOnlySec = new DirectorySecurity();
-                inheritOnlySec.SetAccessRuleProtection(true, false);
-                inheritOnlySec.SetOwner(adminsSidCheck);
-                inheritOnlySec.AddAccessRule(new FileSystemAccessRule(
-                    systemSidCheck, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None, AccessControlType.Allow));
-                inheritOnlySec.AddAccessRule(new FileSystemAccessRule(
-                    adminsSidCheck, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.InheritOnly, AccessControlType.Allow));
-                if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtectedSecurity(inheritOnlySec, out secReason))
-                    throw new Exception("IsStrictlyAdminAndSystemOwnedAndProtectedSecurity accepted an InheritOnly Administrators FullControl rule.");
-
-                var badOwnerSec = TsfHotSwapInterop.BuildAdminOnlyDirectorySecurity(false);
-                badOwnerSec.SetOwner(new SecurityIdentifier("S-1-5-21-1-2-3-1001"));
-                if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtectedSecurity(badOwnerSec, out secReason))
-                    throw new Exception("IsStrictlyAdminAndSystemOwnedAndProtectedSecurity accepted a non-admin owner SID.");
-
-                string missingDedBase = Path.Combine(isolatedDir, "MissingDedParent", "KeyKeyWin-PendingDelete");
-                string createdDedChild = TsfHotSwapInterop.CreateProtectedQuarantineChildDirectory(missingDedBase, false);
-                if (!Directory.Exists(createdDedChild) || !Path.GetFileName(createdDedChild).StartsWith("KeyKeyWin-PendingDelete-", StringComparison.OrdinalIgnoreCase))
-                    throw new Exception("CreateProtectedQuarantineChildDirectory failed to create missing base and child directory.");
-
-                string retireSimDir = Path.Combine(isolatedDir, "RetireFallbackSim", "Databases");
-                Directory.CreateDirectory(retireSimDir);
-                string retireTarget = Path.Combine(retireSimDir, "KeyKeyLexicon.klm");
-                File.WriteAllText(retireTarget, "klm-data", new UTF8Encoding(false));
-                string blockedBaseFile = Path.Combine(isolatedDir, "RetireFallbackSim", "KeyKeyWin-PendingDelete");
-                File.WriteAllText(blockedBaseFile, "blocker", new UTF8Encoding(false));
-                if (!TsfHotSwapInterop.TryRetireLockedFileOnVolume(retireTarget, blockedBaseFile, false, true) || File.Exists(retireTarget))
-                    throw new Exception("TryRetireLockedFileOnVolume failed to fall back to same-volume parent directory when dedicated container was blocked.");
-                if (!File.Exists(blockedBaseFile) || Directory.GetDirectories(retireSimDir, "KeyKeyWin-PendingDelete-*").Length != 1)
-                    throw new Exception("TryRetireLockedFileOnVolume fallback did not preserve blocked base or create a single sibling quarantine dir.");
-
-                string inhDir = Path.Combine(isolatedDir, "InheritedAclDir");
-                Directory.CreateDirectory(inhDir);
-                string inhReason;
-                if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(inhDir, out inhReason))
-                    throw new Exception("TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected accepted a directory with inherited ACL.");
-                if (isElevSelfTest)
-                {
-                    string strictDir = Path.Combine(isolatedDir, "StrictAdminDir");
-                    TsfHotSwapInterop.CreateAdminOnlyDirectory(strictDir);
-                    IdentityReference strictOwner = Directory.GetAccessControl(strictDir, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
-                    if (strictOwner == null || (!strictOwner.Equals(adminsSidCheck) && !strictOwner.Equals(systemSidCheck)))
-                        throw new Exception("CreateAdminOnlyDirectory did not assign Administrators/SYSTEM owner on disk: " + (strictOwner != null ? strictOwner.Value : "null"));
-                    string strictReason;
-                    if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(strictDir, out strictReason))
-                        throw new Exception("TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected rejected CreateAdminOnlyDirectory: " + strictReason);
-
-                    string legacyOuter = Path.Combine(isolatedDir, "LegacyUpgrade", "KeyKeyWin-PendingDelete");
-                    Directory.CreateDirectory(legacyOuter);
-                    string legacyReason;
-                    if (TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(legacyOuter, out legacyReason))
-                        throw new Exception("Expected newly created inherited-ACL legacyOuter to fail strict check before upgrade.");
-                    TsfHotSwapInterop.EnsureTrustedDedicatedQuarantineContainer(legacyOuter);
-                    if (!TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(legacyOuter, out legacyReason))
-                        throw new Exception("EnsureTrustedDedicatedQuarantineContainer did not atomically upgrade empty inherited-ACL legacyOuter: " + legacyReason);
-
-                    string legacyBusyOuter = Path.Combine(isolatedDir, "LegacyBusy", "KeyKeyWin-PendingDelete");
-                    Directory.CreateDirectory(legacyBusyOuter);
-                    string legacyStray = Path.Combine(legacyBusyOuter, "stray.txt");
-                    File.WriteAllText(legacyStray, "keep", new UTF8Encoding(false));
-                    string legacyBusyDb = Path.Combine(isolatedDir, "LegacyBusy", "Databases");
-                    Directory.CreateDirectory(legacyBusyDb);
-                    string legacyBusyKlm = Path.Combine(legacyBusyDb, "KeyKeyLexicon.klm");
-                    File.WriteAllText(legacyBusyKlm, "klm", new UTF8Encoding(false));
-                    if (!TsfHotSwapInterop.TryRetireLockedFileOnVolume(legacyBusyKlm, legacyBusyOuter, true, true) || File.Exists(legacyBusyKlm))
-                        throw new Exception("TryRetireLockedFileOnVolume failed elevated fallback when legacy dedicated container was non-empty.");
-                    if (!File.Exists(legacyStray))
-                        throw new Exception("TryRetireLockedFileOnVolume disturbed non-empty legacy dedicated container during fallback.");
-                    string[] fallbackDirs = Directory.GetDirectories(legacyBusyDb, "KeyKeyWin-PendingDelete-*");
-                    if (fallbackDirs.Length != 1 || !TsfHotSwapInterop.IsStrictlyAdminAndSystemOwnedAndProtected(fallbackDirs[0], out legacyReason) ||
-                        !File.Exists(Path.Combine(fallbackDirs[0], "locked-KeyKeyLexicon.klm.pending")))
-                        throw new Exception("TryRetireLockedFileOnVolume elevated fallback did not create strict admin-only sibling quarantine directory.");
-                }
-
-                EventWaitHandleSecurity evSec = TsfHotSwapInterop.BuildCrossSessionEvictEventSecurity();
-                var authUsersSid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
-                var appPkgSid = new SecurityIdentifier("S-1-15-2-1");
-                bool sawAuthUsers = false;
-                bool sawAppPkg = false;
-                foreach (EventWaitHandleAccessRule r in evSec.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-                {
-                    if (r.IdentityReference.Equals(authUsersSid) &&
-                        (r.EventWaitHandleRights & (EventWaitHandleRights.Synchronize | EventWaitHandleRights.Modify)) == (EventWaitHandleRights.Synchronize | EventWaitHandleRights.Modify))
+                    for (int i = 0; i < tempSweeperDirsToClean.Count; ++i)
                     {
-                        sawAuthUsers = true;
-                    }
-                    if (r.IdentityReference.Equals(appPkgSid) &&
-                        (r.EventWaitHandleRights & EventWaitHandleRights.Synchronize) != 0)
-                    {
-                        sawAppPkg = true;
-                    }
-                }
-                if (!sawAuthUsers || !sawAppPkg)
-                    throw new Exception("TsfHotSwapInterop.BuildCrossSessionEvictEventSecurity missing Authenticated Users or S-1-15-2-1 ACE.");
-
-                // Hermetically verify production PowerShell install/uninstall cleanup helpers against isolated directory & HKCU test key.
-                string selfDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
-                var searchDirs = new System.Collections.Generic.List<string>();
-                if (!string.IsNullOrEmpty(selfDir)) searchDirs.Add(selfDir);
-                DirectoryInfo walk = !string.IsNullOrEmpty(selfDir) ? new DirectoryInfo(selfDir) : null;
-                for (int up = 0; up < 3 && walk != null; ++up)
-                {
-                    searchDirs.Add(Path.Combine(walk.FullName, "Packaging", "Windows"));
-                    walk = walk.Parent;
-                }
-                string installPs1 = null;
-                string uninstallPs1 = null;
-                foreach (string d in searchDirs)
-                {
-                    if (string.IsNullOrEmpty(d)) continue;
-                    string iCand = Path.Combine(d, "Install-KeyKeyWin.ps1");
-                    string uCand = Path.Combine(d, "Uninstall-KeyKeyWin.ps1");
-                    if (File.Exists(iCand) && File.Exists(uCand))
-                    {
-                        installPs1 = iCand;
-                        uninstallPs1 = uCand;
-                        break;
-                    }
-                }
-                if (string.IsNullOrEmpty(installPs1) || string.IsNullOrEmpty(uninstallPs1))
-                    throw new Exception("Could not locate Install-KeyKeyWin.ps1 and Uninstall-KeyKeyWin.ps1 for uninstaller symmetry self-test.");
-                string interopCs = Path.Combine(Path.GetDirectoryName(uninstallPs1), "TsfHotSwapInterop.cs");
-                if (!File.Exists(interopCs))
-                {
-                    string repoInterop = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(uninstallPs1), "..", "..", "WindowsModern", "Installer", "TsfHotSwapInterop.cs"));
-                    if (File.Exists(repoInterop)) interopCs = repoInterop;
-                }
-                if (!File.Exists(interopCs))
-                    throw new Exception("Could not locate TsfHotSwapInterop.cs for uninstaller symmetry self-test.");
-
-                string psHarnessPath = Path.Combine(isolatedDir, "verify_uninstaller_symmetry.ps1");
-                string helperDllPath = Path.Combine(selfDir, "KeyKeyPhraseHelper.dll");
-                if (!File.Exists(helperDllPath))
-                    throw new Exception("KeyKeyPhraseHelper.dll not found next to KeyKeyUninstall.exe for locked-DLL uninstall regression test: " + helperDllPath);
-                string regTestKeyName = "Software\\KeyKeyWin_UninstSelfTest_" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
-                string psHarness =
-                    "param([string]$InstallPs1, [string]$UninstallPs1, [string]$InteropCs, [string]$IsoDir, [string]$RegSubKey, [string]$HelperDll)\r\n" +
-                    "$ErrorActionPreference = 'Stop'\r\n" +
-                    "if (-not ('KeyKeyWinNative.TsfHotSwapInterop' -as [type])) { Add-Type -Path $InteropCs }\r\n" +
-                    "Add-Type -Namespace 'KKSecTest' -Name 'SddlProbe' -MemberDefinition @\"\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"advapi32.dll\", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]\r\n" +
-                    "public static extern uint GetNamedSecurityInfoW(string name, int objType, uint secInfo, System.IntPtr owner, System.IntPtr grp, System.IntPtr dacl, System.IntPtr sacl, out System.IntPtr sd);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"advapi32.dll\", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]\r\n" +
-                    "public static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(System.IntPtr sd, uint rev, uint secInfo, out System.IntPtr strSd, System.IntPtr len);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\")]\r\n" +
-                    "public static extern System.IntPtr LocalFree(System.IntPtr hMem);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]\r\n" +
-                    "public static extern System.IntPtr LoadLibraryW(string lpLibFileName);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\", SetLastError = true)]\r\n" +
-                    "public static extern bool FreeLibrary(System.IntPtr hLibModule);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]\r\n" +
-                    "public static extern System.IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, System.IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, System.IntPtr hTemplateFile);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\", SetLastError = true)]\r\n" +
-                    "public static extern bool CloseHandle(System.IntPtr hObject);\r\n" +
-                    "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\", SetLastError = true)]\r\n" +
-                    "public static extern bool DeviceIoControl(System.IntPtr hDevice, uint dwIoControlCode, byte[] lpInBuffer, int nInBufferSize, System.IntPtr lpOutBuffer, int nOutBufferSize, out int lpBytesReturned, System.IntPtr lpOverlapped);\r\n" +
-                    "public static void CreateJunction(string junctionPath, string targetDir) {\r\n" +
-                    "  string printName = System.IO.Path.GetFullPath(targetDir).TrimEnd((char)92);\r\n" +
-                    "  if (printName.Length == 2 && printName[1] == ':') printName += (char)92;\r\n" +
-                    "  string subName = \"\\\\??\\\\\" + printName;\r\n" +
-                    "  byte[] subBytes = System.Text.Encoding.Unicode.GetBytes(subName);\r\n" +
-                    "  byte[] printBytes = System.Text.Encoding.Unicode.GetBytes(printName);\r\n" +
-                    "  int totalLen = 16 + subBytes.Length + 2 + printBytes.Length + 2;\r\n" +
-                    "  byte[] buf = new byte[totalLen];\r\n" +
-                    "  System.Array.Copy(System.BitConverter.GetBytes((uint)0xA0000003), 0, buf, 0, 4);\r\n" +
-                    "  System.Array.Copy(System.BitConverter.GetBytes((ushort)(totalLen - 8)), 0, buf, 4, 2);\r\n" +
-                    "  System.Array.Copy(System.BitConverter.GetBytes((ushort)0), 0, buf, 8, 2);\r\n" +
-                    "  System.Array.Copy(System.BitConverter.GetBytes((ushort)subBytes.Length), 0, buf, 10, 2);\r\n" +
-                    "  System.Array.Copy(System.BitConverter.GetBytes((ushort)(subBytes.Length + 2)), 0, buf, 12, 2);\r\n" +
-                    "  System.Array.Copy(System.BitConverter.GetBytes((ushort)printBytes.Length), 0, buf, 14, 2);\r\n" +
-                    "  System.Array.Copy(subBytes, 0, buf, 16, subBytes.Length);\r\n" +
-                    "  System.Array.Copy(printBytes, 0, buf, 16 + subBytes.Length + 2, printBytes.Length);\r\n" +
-                    "  System.IO.Directory.CreateDirectory(junctionPath);\r\n" +
-                    "  System.IntPtr hDir = CreateFileW(junctionPath, 0x40000000u, 0u, System.IntPtr.Zero, 3u, 0x02200000u, System.IntPtr.Zero);\r\n" +
-                    "  if (hDir == System.IntPtr.Zero || hDir == new System.IntPtr(-1)) {\r\n" +
-                    "    throw new System.IO.IOException(\"CreateFileW failed for junction '\" + junctionPath + \"' (Win32 \" + System.Runtime.InteropServices.Marshal.GetLastWin32Error() + \")\");\r\n" +
-                    "  }\r\n" +
-                    "  try {\r\n" +
-                    "    int returned;\r\n" +
-                    "    if (!DeviceIoControl(hDir, 0x000900A4u, buf, buf.Length, System.IntPtr.Zero, 0, out returned, System.IntPtr.Zero)) {\r\n" +
-                    "      throw new System.IO.IOException(\"FSCTL_SET_REPARSE_POINT failed for junction '\" + junctionPath + \"' (Win32 \" + System.Runtime.InteropServices.Marshal.GetLastWin32Error() + \")\");\r\n" +
-                    "    }\r\n" +
-                    "  } finally {\r\n" +
-                    "    CloseHandle(hDir);\r\n" +
-                    "  }\r\n" +
-                    "}\r\n" +
-                    "public static string ReadSddl(string path, uint secInfo) {\r\n" +
-                    "  System.IntPtr sd = System.IntPtr.Zero;\r\n" +
-                    "  if (GetNamedSecurityInfoW(path, 1, secInfo, System.IntPtr.Zero, System.IntPtr.Zero, System.IntPtr.Zero, System.IntPtr.Zero, out sd) != 0 || sd == System.IntPtr.Zero) return \"\";\r\n" +
-                    "  try {\r\n" +
-                    "    System.IntPtr pStr = System.IntPtr.Zero;\r\n" +
-                    "    if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, secInfo, out pStr, System.IntPtr.Zero) || pStr == System.IntPtr.Zero) return \"\";\r\n" +
-                    "    try { return System.Runtime.InteropServices.Marshal.PtrToStringUni(pStr) ?? \"\"; } finally { LocalFree(pStr); }\r\n" +
-                    "  } finally { LocalFree(sd); }\r\n" +
-                    "}\r\n" +
-                    "\"@\r\n" +
-                    "function Import-AstFuncs([string]$Path, [string[]]$Names) {\r\n" +
-                    "  $t=$null; $e=$null\r\n" +
-                    "  $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$t, [ref]$e)\r\n" +
-                    "  if ($e -and $e.Count -gt 0) { throw \"Parse error in $Path\" }\r\n" +
-                    "  $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($Names -contains $n.Name) }, $true)\r\n" +
-                    "  if ($defs.Count -ne $Names.Count) { throw \"Missing expected functions in $Path\" }\r\n" +
-                    "  return [scriptblock]::Create(($defs | ForEach-Object { $_.Extent.Text }) -join \"`n\")\r\n" +
-                    "}\r\n" +
-                    ". (Import-AstFuncs $InstallPs1 @('Initialize-KeyKeyUserDataPermissions','Register-KeyKeyCinAssociation','Register-KeyKeyUiHostAutorun'))\r\n" +
-                    ". (Import-AstFuncs $UninstallPs1 @('Get-KeyKeyOwnedUserProfileLangSubKeys','Reset-KeyKeyUserDataPermissions','Restore-KeyKeyCinAssociation','Clear-UserExplorerCinCache','Remove-KeyKeyUiHostAutorun','Repair-KeyKeyUserHiveLanguageState','Initialize-KeyKeyPendingFileOps','Resolve-KeyKeyQuarantineBaseDir','New-KeyKeyProtectedQuarantineDir','Clear-StaleKeyKeyPendingDeleteDirs','Remove-KeyKeyInstallTree'))\r\n" +
-                    "\r\n" +
-                    "# 1. Locale-independent SDDL Install -> Uninstall (Preserve) -> Reinstall round-trip\r\n" +
-                    "# Use %TEMP% (where the user holds Full Control / WRITE_OWNER, matching %APPDATA%\\KeyKey) so non-elevated CTest on D:\\ can set Low-IL.\r\n" +
-                    "$ilBase = Join-Path ([IO.Path]::GetTempPath()) ('kk_uninst_il_' + [Guid]::NewGuid().ToString('N'))\r\n" +
-                    "$ilUser = Join-Path $ilBase 'KeyKey'\r\n" +
-                    "$ilMand = Join-Path $ilUser 'OVIMMandarinPackage'\r\n" +
-                    "$ilDtGen = Join-Path $ilUser 'DataTables\\Generic'\r\n" +
-                    "try {\r\n" +
-                    "  New-Item -ItemType Directory -Path $ilMand -Force | Out-Null\r\n" +
-                    "  New-Item -ItemType Directory -Path $ilDtGen -Force | Out-Null\r\n" +
-                    "  $plistF = Join-Path $ilUser 'com.keykeywin.KeyKey.plist'\r\n" +
-                    "  $dbF = Join-Path $ilMand 'SmartMandarinUserData.db'\r\n" +
-                    "  $cinF = Join-Path $ilDtGen 'custom.cin'\r\n" +
-                    "  [IO.File]::WriteAllText($plistF, '<plist/>')\r\n" +
-                    "  [IO.File]::WriteAllText($dbF, 'db')\r\n" +
-                    "  [IO.File]::WriteAllText($cinF, '%gen_inp')\r\n" +
-                    "  # Phase A: Install sets Low-IL + S-1-15-2-1 on plist & SmartMandarinUserData.db, Medium-IL on DataTables\\Generic\\custom.cin\r\n" +
-                    "  Initialize-KeyKeyUserDataPermissions -UserDataDir $ilUser\r\n" +
-                    "  foreach ($f in @($plistF, $dbF)) {\r\n" +
-                    "    $daclBefore = [KKSecTest.SddlProbe]::ReadSddl($f, 4)\r\n" +
-                    "    $lblBefore = [KKSecTest.SddlProbe]::ReadSddl($f, 16)\r\n" +
-                    "    if (($daclBefore -notmatch '(;AC\\)|S-1-15-2-1)') -or ($lblBefore -notmatch 'LW|S-1-16-4096')) {\r\n" +
-                    "      throw \"Install missing expected S-1-15-2-1/Low-IL on $f`: dacl=$daclBefore lbl=$lblBefore\"\r\n" +
-                    "    }\r\n" +
-                    "  }\r\n" +
-                    "  $cinLblInst = [KKSecTest.SddlProbe]::ReadSddl($cinF, 16)\r\n" +
-                    "  if (($cinLblInst -match 'LW|S-1-16-4096') -or ($cinLblInst -notmatch 'ME|S-1-16-8192')) {\r\n" +
-                    "    throw \"Install did not enforce Medium-IL on DataTables file $cinF`: lbl=$cinLblInst\"\r\n" +
-                    "  }\r\n" +
-                    "  # Phase B: Uninstall (Preserve) removes S-1-15-2-1 and raises all preserved files explicitly to Medium-IL\r\n" +
-                    "  Reset-KeyKeyUserDataPermissions -UserDataDir $ilUser\r\n" +
-                    "  foreach ($f in @($plistF, $dbF, $cinF)) {\r\n" +
-                    "    $daclAfter = [KKSecTest.SddlProbe]::ReadSddl($f, 4)\r\n" +
-                    "    $lblAfter = [KKSecTest.SddlProbe]::ReadSddl($f, 16)\r\n" +
-                    "    if (($daclAfter -match '(;AC\\)|S-1-15-2-1)') -or ($lblAfter -match 'LW|S-1-16-4096') -or ($lblAfter -notmatch 'ME|S-1-16-8192')) {\r\n" +
-                    "      throw \"Post-uninstall SDDL mismatch on $f`: dacl=$daclAfter lbl=$lblAfter\"\r\n" +
-                    "    }\r\n" +
-                    "  }\r\n" +
-                    "  # Phase C: Reinstall over preserved Medium-IL files must lower plist AND SmartMandarinUserData.db back to Low-IL while keeping custom.cin Medium-IL\r\n" +
-                    "  Initialize-KeyKeyUserDataPermissions -UserDataDir $ilUser\r\n" +
-                    "  foreach ($f in @($plistF, $dbF)) {\r\n" +
-                    "    $daclRe = [KKSecTest.SddlProbe]::ReadSddl($f, 4)\r\n" +
-                    "    $lblRe = [KKSecTest.SddlProbe]::ReadSddl($f, 16)\r\n" +
-                    "    if (($daclRe -notmatch '(;AC\\)|S-1-15-2-1)') -or ($lblRe -notmatch 'LW|S-1-16-4096')) {\r\n" +
-                    "      throw \"Reinstall failed to restore S-1-15-2-1/Low-IL on preserved file $f`: dacl=$daclRe lbl=$lblRe\"\r\n" +
-                    "    }\r\n" +
-                    "  }\r\n" +
-                    "  $cinLblRe = [KKSecTest.SddlProbe]::ReadSddl($cinF, 16)\r\n" +
-                    "  if (($cinLblRe -match 'LW|S-1-16-4096') -or ($cinLblRe -notmatch 'ME|S-1-16-8192')) {\r\n" +
-                    "    throw \"Reinstall failed to keep Medium-IL on DataTables file $cinF`: lbl=$cinLblRe\"\r\n" +
-                    "  }\r\n" +
-                    "} finally {\r\n" +
-                    "  if (Test-Path -LiteralPath $ilBase) { Remove-Item -LiteralPath $ilBase -Recurse -Force -ErrorAction SilentlyContinue }\r\n" +
-                    "}\r\n" +
-                    "\r\n" +
-                    "$hkcu = [Microsoft.Win32.Registry]::CurrentUser\r\n" +
-                    "try { $hkcu.DeleteSubKeyTree($RegSubKey, $false) } catch { }\r\n" +
-                    "try {\r\n" +
-                    "  # 2a. Pre-existing LegacyCustomCinProgId with NO Content Type + REG_EXPAND_SZ PerceivedType -> exact restore\r\n" +
-                    "  $clsExisting = $hkcu.CreateSubKey(\"$RegSubKey\\ClassesExisting\")\r\n" +
-                    "  try {\r\n" +
-                    "    $seed = $clsExisting.CreateSubKey('.cin')\r\n" +
-                    "    try {\r\n" +
-                    "      $seed.SetValue('', 'LegacyCustomCinProgId')\r\n" +
-                    "      $seed.SetValue('PerceivedType', '%SystemRoot%\\custom', [Microsoft.Win32.RegistryValueKind]::ExpandString)\r\n" +
-                    "    } finally { $seed.Dispose() }\r\n" +
-                    "    $snapA = Register-KeyKeyCinAssociation -ClassesRoot $clsExisting -PrefExePath 'C:\\Program Files\\KeyKeyWin\\runtime-1\\KeyKeyPreferences.exe' -ExistingSnapshot @{}\r\n" +
-                    "    $snapA2 = Register-KeyKeyCinAssociation -ClassesRoot $clsExisting -PrefExePath 'C:\\Program Files\\KeyKeyWin\\runtime-2\\KeyKeyPreferences.exe' -ExistingSnapshot $snapA\r\n" +
-                    "    Restore-KeyKeyCinAssociation -ClassesRoot $clsExisting -Snapshot $snapA2\r\n" +
-                    "    if ($null -ne $clsExisting.OpenSubKey('KeyKeyWin.CinFile', $false)) { throw 'KeyKeyWin.CinFile survived restore (case A)' }\r\n" +
-                    "    $afterA = $clsExisting.OpenSubKey('.cin', $false)\r\n" +
-                    "    if ($null -eq $afterA) { throw 'Pre-existing .cin key was erroneously deleted (case A)' }\r\n" +
-                    "    try {\r\n" +
-                    "      $noExp = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames\r\n" +
-                    "      if ([string]$afterA.GetValue('', '') -ne 'LegacyCustomCinProgId') { throw 'Default ProgId not restored to LegacyCustomCinProgId' }\r\n" +
-                    "      if ($null -ne $afterA.GetValue('Content Type', $null)) { throw 'Captured-absent Content Type was not removed (case A)' }\r\n" +
-                    "      if ([string]$afterA.GetValue('PerceivedType', '', $noExp) -ne '%SystemRoot%\\custom') { throw 'REG_EXPAND_SZ PerceivedType data not preserved verbatim' }\r\n" +
-                    "      if ($afterA.GetValueKind('PerceivedType') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw 'REG_EXPAND_SZ kind not preserved' }\r\n" +
-                    "      if ($null -ne $afterA.OpenSubKey('OpenWithProgids', $false)) { throw 'Residual empty OpenWithProgids left on pre-existing .cin' }\r\n" +
-                    "    } finally { $afterA.Dispose() }\r\n" +
-                    "  } finally { $clsExisting.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 2b. Newer third-party edit to PerceivedType after install is preserved on uninstall\r\n" +
-                    "  $clsEdited = $hkcu.CreateSubKey(\"$RegSubKey\\ClassesEdited\")\r\n" +
-                    "  try {\r\n" +
-                    "    $snapE = Register-KeyKeyCinAssociation -ClassesRoot $clsEdited -PrefExePath 'C:\\Program Files\\KeyKeyWin\\runtime-1\\KeyKeyPreferences.exe' -ExistingSnapshot @{}\r\n" +
-                    "    $editK = $clsEdited.OpenSubKey('.cin', $true); try { $editK.SetValue('PerceivedType', 'document') } finally { $editK.Dispose() }\r\n" +
-                    "    Restore-KeyKeyCinAssociation -ClassesRoot $clsEdited -Snapshot $snapE\r\n" +
-                    "    $afterE = $clsEdited.OpenSubKey('.cin', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $afterE -or [string]$afterE.GetValue('PerceivedType', '') -ne 'document') { throw 'Newer third-party PerceivedType edit was overwritten' }\r\n" +
-                    "    } finally { if ($afterE) { $afterE.Dispose() } }\r\n" +
-                    "  } finally { $clsEdited.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 2c. Clean-PC .cin restoration (entire .cin key deleted cleanly)\r\n" +
-                    "  $clsClean = $hkcu.CreateSubKey(\"$RegSubKey\\ClassesClean\")\r\n" +
-                    "  try {\r\n" +
-                    "    $snapB = Register-KeyKeyCinAssociation -ClassesRoot $clsClean -PrefExePath 'C:\\Program Files\\KeyKeyWin\\runtime-1\\KeyKeyPreferences.exe' -ExistingSnapshot @{}\r\n" +
-                    "    Restore-KeyKeyCinAssociation -ClassesRoot $clsClean -Snapshot $snapB\r\n" +
-                    "    if ($null -ne $clsClean.OpenSubKey('KeyKeyWin.CinFile', $false)) { throw 'KeyKeyWin.CinFile survived restore (case C)' }\r\n" +
-                    "    if ($null -ne $clsClean.OpenSubKey('.cin', $false)) { throw 'Clean-PC .cin key was not deleted (case C)' }\r\n" +
-                    "  } finally { $clsClean.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 2d. KeyKeyUIHost Run autorun registration and uninstall symmetry (unrelated Run entries preserved)\r\n" +
-                    "  $runSym = $hkcu.CreateSubKey(\"$RegSubKey\\UiHostRunSymmetry\")\r\n" +
-                    "  try {\r\n" +
-                    "    $seedRun = $runSym.CreateSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run')\r\n" +
-                    "    try { $seedRun.SetValue('UnrelatedApp', '\"C:\\Other\\app.exe\"') } finally { $seedRun.Dispose() }\r\n" +
-                    "    Register-KeyKeyUiHostAutorun -BaseRoot $runSym -UiHostExePath 'C:\\Program Files\\KeyKeyWin\\runtime-1\\KeyKeyUIHost.exe'\r\n" +
-                    "    $checkRun = $runSym.OpenSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ([string]$checkRun.GetValue('KeyKeyUIHost', '') -ne '\"C:\\Program Files\\KeyKeyWin\\runtime-1\\KeyKeyUIHost.exe\" --background') {\r\n" +
-                    "        throw 'Register-KeyKeyUiHostAutorun did not write expected Run entry'\r\n" +
-                    "      }\r\n" +
-                    "    } finally { $checkRun.Dispose() }\r\n" +
-                    "    Remove-KeyKeyUiHostAutorun -BaseRoots @($runSym)\r\n" +
-                    "    $afterRun = $runSym.OpenSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -ne $afterRun.GetValue('KeyKeyUIHost', $null)) { throw 'KeyKeyUIHost Run value survived Remove-KeyKeyUiHostAutorun' }\r\n" +
-                    "      if ([string]$afterRun.GetValue('UnrelatedApp', '') -ne '\"C:\\Other\\app.exe\"') { throw 'Unrelated Run value was disturbed by Remove-KeyKeyUiHostAutorun' }\r\n" +
-                    "    } finally { $afterRun.Dispose() }\r\n" +
-                    "  } finally { $runSym.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 3 & 4. Explorer FileExts\\.cin cache + Cross-SID User Profile Languages, InputMethodOverride & Sole-Language Fallback\r\n" +
-                    "  $tipClsid = '{B87C6A12-3D49-4B7E-9A51-7F2B4E91C101}'\r\n" +
-                    "  $msQuick = '0404:{531FDEBF-9B4C-4A43-A2AA-960E8FCDC732}{6024B45F-5C54-11D4-B921-0080C882687E}'\r\n" +
-                    "  $uHive = $hkcu.CreateSubKey(\"$RegSubKey\\UserHive\")\r\n" +
-                    "  try {\r\n" +
-                    "    $feOw = $uHive.CreateSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.cin\\OpenWithProgids')\r\n" +
-                    "    try { $feOw.SetValue('KeyKeyWin.CinFile', [byte[]]@()); $feOw.SetValue('LegacyCustomCinProgId', [byte[]]@()) } finally { $feOw.Dispose() }\r\n" +
-                    "    $feOwl = $uHive.CreateSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.cin\\OpenWithList')\r\n" +
-                    "    try { $feOwl.SetValue('a', 'CinInstaller.exe'); $feOwl.SetValue('b', 'KeyKeyPreferences.exe'); $feOwl.SetValue('MRUList', 'ba') } finally { $feOwl.Dispose() }\r\n" +
-                    "    $feUc = $uHive.CreateSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.cin\\UserChoice')\r\n" +
-                    "    try { $feUc.SetValue('ProgId', 'KeyKeyWin.CinFile') } finally { $feUc.Dispose() }\r\n" +
-                    "    Clear-UserExplorerCinCache -UserHiveRoot $uHive\r\n" +
-                    "    $feCheck = $uHive.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.cin', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -ne $feCheck.OpenSubKey('UserChoice', $false)) { throw 'Stale KeyKeyWin.CinFile UserChoice not removed' }\r\n" +
-                    "      $owC = $feCheck.OpenSubKey('OpenWithProgids', $false)\r\n" +
-                    "      try { if ($null -ne $owC.GetValue('KeyKeyWin.CinFile', $null) -or $null -eq $owC.GetValue('LegacyCustomCinProgId', $null)) { throw 'FileExts OpenWithProgids cleanup failed' } } finally { $owC.Dispose() }\r\n" +
-                    "      $owlC = $feCheck.OpenSubKey('OpenWithList', $false)\r\n" +
-                    "      try { if ($null -ne $owlC.GetValue('b', $null) -or [string]$owlC.GetValue('MRUList', '') -ne 'a') { throw 'FileExts OpenWithList cleanup failed' } } finally { $owlC.Dispose() }\r\n" +
-                    "    } finally { $feCheck.Dispose() }\r\n" +
-                    "\r\n" +
-                    "    $uTip = $uHive.CreateSubKey(\"Software\\Microsoft\\CTF\\TIP\\$tipClsid\")\r\n" +
-                    "    $uTip.Dispose()\r\n" +
-                    "    $up = $uHive.CreateSubKey('Control Panel\\International\\User Profile')\r\n" +
-                    "    try {\r\n" +
-                    "      $up.SetValue('Languages', [string[]]@('en-US', 'zh-Hant-HK'), [Microsoft.Win32.RegistryValueKind]::MultiString)\r\n" +
-                    "      $up.SetValue('InputMethodOverride', \"0C04:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\")\r\n" +
-                    "      $enS = $up.CreateSubKey('en-US'); try { $enS.SetValue('0409:00000409', 1) } finally { $enS.Dispose() }\r\n" +
-                    "      $hkS = $up.CreateSubKey('zh-Hant-HK'); try { $hkS.SetValue(\"0C04:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", 1) } finally { $hkS.Dispose() }\r\n" +
-                    "    } finally { $up.Dispose() }\r\n" +
-                    "    Repair-KeyKeyUserHiveLanguageState -UserHiveRoot $uHive -TipClsid $tipClsid -AddedZhHk 1 -AddedZhTw 0 -FallbackHkTip $msQuick\r\n" +
-                    "    if ($null -ne $uHive.OpenSubKey(\"Software\\Microsoft\\CTF\\TIP\\$tipClsid\", $false)) { throw 'Per-user CTF TIP key survived cleanup' }\r\n" +
-                    "    $upAfter = $uHive.OpenSubKey('Control Panel\\International\\User Profile', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -ne $upAfter.GetValue('InputMethodOverride', $null)) { throw 'Dangling InputMethodOverride survived cleanup' }\r\n" +
-                    "      $langsAfter = @($upAfter.GetValue('Languages'))\r\n" +
-                    "      if ($langsAfter.Count -ne 1 -or $langsAfter[0] -ne 'en-US') { throw \"Expected Languages=@('en-US'), got $($langsAfter -join ',')\" }\r\n" +
-                    "      if ($null -ne $upAfter.OpenSubKey('zh-Hant-HK', $false)) { throw 'Added zh-Hant-HK subkey survived cleanup' }\r\n" +
-                    "    } finally { $upAfter.Dispose() }\r\n" +
-                    "  } finally { $uHive.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 4b. Foreign-SID pre-removal sequence: InstallLayoutOrTipUserReg deletes KeyKey TIP BEFORE Repair-KeyKeyUserHiveLanguageState\r\n" +
-                    "  # Kept zh-Hant-HK must receive Microsoft Quick fallback while unrelated empty zh-TW stays untouched.\r\n" +
-                    "  $msBopo = '0404:{B115690A-EA02-48D5-A231-E3578D2FDF80}{B2F9C502-1742-11D4-9790-0080C882687E}'\r\n" +
-                    "  $uSole = $hkcu.CreateSubKey(\"$RegSubKey\\UserHiveSoleHk\")\r\n" +
-                    "  try {\r\n" +
-                    "    $upS = $uSole.CreateSubKey('Control Panel\\International\\User Profile')\r\n" +
-                    "    try {\r\n" +
-                    "      $upS.SetValue('Languages', [string[]]@('zh-Hant-HK', 'zh-TW'), [Microsoft.Win32.RegistryValueKind]::MultiString)\r\n" +
-                    "      $hkOnly = $upS.CreateSubKey('zh-Hant-HK'); try { $hkOnly.SetValue(\"0C04:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", 1) } finally { $hkOnly.Dispose() }\r\n" +
-                    "      $twEmpty = $upS.CreateSubKey('zh-TW'); $twEmpty.Dispose()\r\n" +
-                    "    } finally { $upS.Dispose() }\r\n" +
-                    "    $preOwned = @(Get-KeyKeyOwnedUserProfileLangSubKeys -UserHiveRoot $uSole -TipClsid $tipClsid)\r\n" +
-                    "    if ($preOwned.Count -ne 1 -or $preOwned[0] -ne 'zh-Hant-HK') { throw \"Expected preOwned=@('zh-Hant-HK'), got $($preOwned -join ',')\" }\r\n" +
-                    "    # Simulate InstallLayoutOrTipUserReg(..., 0x21) removing KeyKey TIP prior to Repair-KeyKeyUserHiveLanguageState\r\n" +
-                    "    $hkDel = $uSole.OpenSubKey('Control Panel\\International\\User Profile\\zh-Hant-HK', $true)\r\n" +
-                    "    try { $hkDel.DeleteValue(\"0C04:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", $false) } finally { $hkDel.Dispose() }\r\n" +
-                    "    Repair-KeyKeyUserHiveLanguageState -UserHiveRoot $uSole -TipClsid $tipClsid -AddedZhHk 0 -AddedZhTw 0 -FallbackHkTip $msQuick -FallbackTwTip $msBopo -PreRemovedLangSubKeys $preOwned\r\n" +
-                    "    $hkAfter = $uSole.OpenSubKey('Control Panel\\International\\User Profile\\zh-Hant-HK', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $hkAfter -or $null -eq $hkAfter.GetValue($msQuick, $null)) { throw 'Pre-removed zh-HK foreign user was not given Microsoft Quick fallback TIP' }\r\n" +
-                    "      if ([int]$hkAfter.GetValue('TransientLangId', 0) -ne 0x0404) { throw 'Pre-removed zh-HK fallback did not restore TransientLangId=0x0404' }\r\n" +
-                    "    } finally { if ($hkAfter) { $hkAfter.Dispose() } }\r\n" +
-                    "    $twAfter = $uSole.OpenSubKey('Control Panel\\International\\User Profile\\zh-TW', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -ne $twAfter -and $null -ne $twAfter.GetValue($msBopo, $null)) { throw 'Unrelated empty zh-TW subkey erroneously received fallback TIP' }\r\n" +
-                    "    } finally { if ($twAfter) { $twAfter.Dispose() } }\r\n" +
-                    "  } finally { $uSole.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 4c. Coexistence across uninstall: built-in MS Quick (0404:{531FDEBF-...}) and modded XP Quick (Preload E0200404) survive untouched\r\n" +
-                    "  $uCoexist = $hkcu.CreateSubKey(\"$RegSubKey\\UserHiveCoexist\")\r\n" +
-                    "  try {\r\n" +
-                    "    $upC = $uCoexist.CreateSubKey('Control Panel\\International\\User Profile')\r\n" +
-                    "    try {\r\n" +
-                    "      $upC.SetValue('Languages', [string[]]@('en-US', 'zh-Hant-HK'), [Microsoft.Win32.RegistryValueKind]::MultiString)\r\n" +
-                    "      $hkC = $upC.CreateSubKey('zh-Hant-HK')\r\n" +
-                    "      try {\r\n" +
-                    "        $hkC.SetValue('TransientLangId', 0x0404, [Microsoft.Win32.RegistryValueKind]::DWord)\r\n" +
-                    "        $hkC.SetValue($msQuick, 1, [Microsoft.Win32.RegistryValueKind]::DWord)\r\n" +
-                    "        $hkC.SetValue(\"0404:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", 2, [Microsoft.Win32.RegistryValueKind]::DWord)\r\n" +
-                    "      } finally { $hkC.Dispose() }\r\n" +
-                    "    } finally { $upC.Dispose() }\r\n" +
-                    "    $plC = $uCoexist.CreateSubKey('Keyboard Layout\\Preload')\r\n" +
-                    "    try { $plC.SetValue('1', '00000409'); $plC.SetValue('2', 'E0200404') } finally { $plC.Dispose() }\r\n" +
-                    "    Repair-KeyKeyUserHiveLanguageState -UserHiveRoot $uCoexist -TipClsid $tipClsid -AddedZhHk 0 -AddedZhTw 0 -FallbackHkTip $msQuick -FallbackTwTip $msBopo\r\n" +
-                    "    $hkCAfter = $uCoexist.OpenSubKey('Control Panel\\International\\User Profile\\zh-Hant-HK', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $hkCAfter -or $null -eq $hkCAfter.GetValue($msQuick, $null)) { throw 'MS Quick did not survive KeyKey uninstall' }\r\n" +
-                    "      if ($null -ne $hkCAfter.GetValue(\"0404:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", $null)) { throw 'KeyKey 0404 TIP survived uninstall' }\r\n" +
-                    "    } finally { if ($hkCAfter) { $hkCAfter.Dispose() } }\r\n" +
-                    "    $plCAfter = $uCoexist.OpenSubKey('Keyboard Layout\\Preload', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $plCAfter -or [string]$plCAfter.GetValue('2', '') -ne 'E0200404') { throw 'Modded XP Quick Preload E0200404 did not survive KeyKey uninstall' }\r\n" +
-                    "    } finally { if ($plCAfter) { $plCAfter.Dispose() } }\r\n" +
-                    "  } finally { $uCoexist.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 4d. Modded XP Quick only in Preload (E0200404) with zero other TIPs under zh-Hant-HK: KeyKey uninstall keeps zh-Hant-HK without pruning or adding MS Quick\r\n" +
-                    "  $uXpOnly = $hkcu.CreateSubKey(\"$RegSubKey\\UserHiveXpOnly\")\r\n" +
-                    "  try {\r\n" +
-                    "    $upX = $uXpOnly.CreateSubKey('Control Panel\\International\\User Profile')\r\n" +
-                    "    try {\r\n" +
-                    "      $upX.SetValue('Languages', [string[]]@('en-US', 'zh-Hant-HK'), [Microsoft.Win32.RegistryValueKind]::MultiString)\r\n" +
-                    "      $hkX = $upX.CreateSubKey('zh-Hant-HK')\r\n" +
-                    "      try { $hkX.SetValue(\"0404:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", 1, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $hkX.Dispose() }\r\n" +
-                    "    } finally { $upX.Dispose() }\r\n" +
-                    "    $plX = $uXpOnly.CreateSubKey('Keyboard Layout\\Preload')\r\n" +
-                    "    try { $plX.SetValue('1', '00000409'); $plX.SetValue('2', 'E0200404') } finally { $plX.Dispose() }\r\n" +
-                    "    Repair-KeyKeyUserHiveLanguageState -UserHiveRoot $uXpOnly -TipClsid $tipClsid -AddedZhHk 1 -AddedZhTw 0 -FallbackHkTip $msQuick -FallbackTwTip $msBopo\r\n" +
-                    "    $upXAfter = $uXpOnly.OpenSubKey('Control Panel\\International\\User Profile', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      $langsX = @($upXAfter.GetValue('Languages', @()))\r\n" +
-                    "      if ($langsX -notcontains 'zh-Hant-HK') { throw 'zh-Hant-HK was dropped from Languages despite modded XP Quick E0200404 in Preload' }\r\n" +
-                    "    } finally { if ($upXAfter) { $upXAfter.Dispose() } }\r\n" +
-                    "    $hkXAfter = $uXpOnly.OpenSubKey('Control Panel\\International\\User Profile\\zh-Hant-HK', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $hkXAfter) { throw 'zh-Hant-HK was pruned despite modded XP Quick E0200404 in Preload' }\r\n" +
-                    "      if ($null -ne $hkXAfter.GetValue(\"0404:$tipClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\", $null)) { throw 'KeyKey 0404 TIP survived XP-only uninstall' }\r\n" +
-                    "      if ($null -ne $hkXAfter.GetValue($msQuick, $null)) { throw 'Unexpected MS Quick fallback added when modded XP Quick E0200404 already exists' }\r\n" +
-                    "    } finally { if ($hkXAfter) { $hkXAfter.Dispose() } }\r\n" +
-                    "    $plXAfter = $uXpOnly.OpenSubKey('Keyboard Layout\\Preload', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $plXAfter -or [string]$plXAfter.GetValue('2', '') -ne 'E0200404') { throw 'Modded XP Quick Preload E0200404 did not survive XP-only KeyKey uninstall' }\r\n" +
-                    "    } finally { if ($plXAfter) { $plXAfter.Dispose() } }\r\n" +
-                    "  } finally { $uXpOnly.Dispose() }\r\n" +
-                    "\r\n" +
-                    "  # 4e. Rotated per-runtime KeyKey CLSID ({B87C6A12-3D49-4F52-...}) is cleanly detected and removed even when -TipClsid is legacy, preserving MS Quick & XP Quick\r\n" +
-                    "  $rotClsid = '{B87C6A12-3D49-4F52-9A3D-1F8E7B42C605}'\r\n" +
-                    "  $rotTipId = \"0404:$rotClsid{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}\"\r\n" +
-                    "  $uRot = $hkcu.CreateSubKey(\"$RegSubKey\\UserHiveRotatedClsid\")\r\n" +
-                    "  try {\r\n" +
-                    "    $rotTipK = $uRot.CreateSubKey(\"Software\\Microsoft\\CTF\\TIP\\$rotClsid\"); $rotTipK.Dispose()\r\n" +
-                    "    $upR = $uRot.CreateSubKey('Control Panel\\International\\User Profile')\r\n" +
-                    "    try {\r\n" +
-                    "      $upR.SetValue('Languages', [string[]]@('en-US', 'zh-Hant-HK'), [Microsoft.Win32.RegistryValueKind]::MultiString)\r\n" +
-                    "      $upR.SetValue('InputMethodOverride', $rotTipId)\r\n" +
-                    "      $hkR = $upR.CreateSubKey('zh-Hant-HK')\r\n" +
-                    "      try {\r\n" +
-                    "        $hkR.SetValue('TransientLangId', 0x0404, [Microsoft.Win32.RegistryValueKind]::DWord)\r\n" +
-                    "        $hkR.SetValue($msQuick, 1, [Microsoft.Win32.RegistryValueKind]::DWord)\r\n" +
-                    "        $hkR.SetValue($rotTipId, 2, [Microsoft.Win32.RegistryValueKind]::DWord)\r\n" +
-                    "      } finally { $hkR.Dispose() }\r\n" +
-                    "    } finally { $upR.Dispose() }\r\n" +
-                    "    $plR = $uRot.CreateSubKey('Keyboard Layout\\Preload')\r\n" +
-                    "    try { $plR.SetValue('1', '00000409'); $plR.SetValue('2', 'E0200404') } finally { $plR.Dispose() }\r\n" +
-                    "    $rotOwned = @(Get-KeyKeyOwnedUserProfileLangSubKeys -UserHiveRoot $uRot -TipClsid $tipClsid)\r\n" +
-                    "    if ($rotOwned.Count -ne 1 -or $rotOwned[0] -ne 'zh-Hant-HK') { throw \"Case 4e: Expected rotated CLSID owned=@('zh-Hant-HK'), got $($rotOwned -join ',')\" }\r\n" +
-                    "    Repair-KeyKeyUserHiveLanguageState -UserHiveRoot $uRot -TipClsid $tipClsid -AddedZhHk 0 -AddedZhTw 0 -FallbackHkTip $msQuick -FallbackTwTip $msBopo\r\n" +
-                    "    if ($null -ne $uRot.OpenSubKey(\"Software\\Microsoft\\CTF\\TIP\\$rotClsid\", $false)) { throw 'Case 4e: Rotated CTF TIP subkey survived uninstall' }\r\n" +
-                    "    $upRAfter = $uRot.OpenSubKey('Control Panel\\International\\User Profile', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -ne $upRAfter.GetValue('InputMethodOverride', $null)) { throw 'Case 4e: Rotated InputMethodOverride survived uninstall' }\r\n" +
-                    "      $hkRAfter = $upRAfter.OpenSubKey('zh-Hant-HK', $false)\r\n" +
-                    "      try {\r\n" +
-                    "        if ($null -eq $hkRAfter -or $null -eq $hkRAfter.GetValue($msQuick, $null)) { throw 'Case 4e: MS Quick did not survive rotated CLSID uninstall' }\r\n" +
-                    "        if ($null -ne $hkRAfter.GetValue($rotTipId, $null)) { throw 'Case 4e: Rotated KeyKey TIP value survived uninstall' }\r\n" +
-                    "      } finally { if ($hkRAfter) { $hkRAfter.Dispose() } }\r\n" +
-                    "    } finally { if ($upRAfter) { $upRAfter.Dispose() } }\r\n" +
-                    "    $plRAfter = $uRot.OpenSubKey('Keyboard Layout\\Preload', $false)\r\n" +
-                    "    try {\r\n" +
-                    "      if ($null -eq $plRAfter -or [string]$plRAfter.GetValue('2', '') -ne 'E0200404') { throw 'Case 4e: XP Quick Preload E0200404 did not survive rotated CLSID uninstall' }\r\n" +
-                    "    } finally { if ($plRAfter) { $plRAfter.Dispose() } }\r\n" +
-                    "  } finally { $uRot.Dispose() }\r\n" +
-                    "} finally {\r\n" +
-                    "  try { $hkcu.DeleteSubKeyTree($RegSubKey, $false) } catch { }\r\n" +
-                    "}\r\n" +
-                    "\r\n" +
-                    "# 5 & 6. MoveFileExDeleteOnReboot IntPtr.Zero contract + live mapped DLL & running EXE immediate InstallDir removal\r\n" +
-                    "Initialize-KeyKeyPendingFileOps\r\n" +
-                    "$mDel = [KeyKeyWinNative.PendingFileOps].GetMethod('MoveFileExDeleteOnReboot')\r\n" +
-                    "if ($null -eq $mDel -or $mDel.GetParameters()[1].ParameterType -ne [System.IntPtr]) {\r\n" +
-                    "  throw 'MoveFileExDeleteOnReboot parameter 1 must be System.IntPtr so PowerShell cannot coerce $null to empty string'\r\n" +
-                    "}\r\n" +
-                    "$lockBase = Join-Path ([IO.Path]::GetTempPath()) ('kk_uninst_lock_' + [Guid]::NewGuid().ToString('N'))\r\n" +
-                    "$simInstall = Join-Path $lockBase 'KeyKeyWin'\r\n" +
-                    "$simRt = Join-Path $simInstall 'runtime-20261215-054207'\r\n" +
-                    "$simQBase = Join-Path $lockBase 'QuarantineBase'\r\n" +
-                    "$hMod = [System.IntPtr]::Zero\r\n" +
-                    "$waitProc = $null\r\n" +
-                    "try {\r\n" +
-                    "  New-Item -ItemType Directory -Path $simRt -Force | Out-Null\r\n" +
-                    "  New-Item -ItemType Directory -Path $simQBase -Force | Out-Null\r\n" +
-                    "  $probeFile = Join-Path $lockBase 'reboot_probe.tmp'\r\n" +
-                    "  [IO.File]::WriteAllText($probeFile, 'probe')\r\n" +
-                    "  $isElev = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\r\n" +
-                    "  if (-not $isElev) {\r\n" +
-                    "    $okProbe = [KeyKeyWinNative.PendingFileOps]::MoveFileExDeleteOnReboot($probeFile, [System.IntPtr]::Zero, 0x4)\r\n" +
-                    "    $probeErr = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()\r\n" +
-                    "    if ($okProbe -or $probeErr -eq 3 -or $probeErr -ne 5) {\r\n" +
-                    "      throw \"Expected non-admin MoveFileExDeleteOnReboot(IntPtr.Zero, 0x4) to reach Session Manager (Win32 error 5, never 3); got ok=$okProbe err=$probeErr\"\r\n" +
-                    "    }\r\n" +
-                    "  }\r\n" +
-                    "  Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue\r\n" +
-                    "\r\n" +
-                    "  $simDll = Join-Path $simRt 'KeyKeyTSF64.dll'\r\n" +
-                    "  $simExe = Join-Path $simInstall 'KeyKeyUninstall.exe'\r\n" +
-                    "  $simKlm = Join-Path $simRt 'KeyKeyLexicon.klm'\r\n" +
-                    "  Copy-Item -LiteralPath $HelperDll -Destination $simDll -Force\r\n" +
-                    "  Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\\ping.exe') -Destination $simExe -Force\r\n" +
-                    "  [IO.File]::WriteAllText($simKlm, 'klm')\r\n" +
-                    "  $hMod = [KKSecTest.SddlProbe]::LoadLibraryW($simDll)\r\n" +
-                    "  if ($hMod -eq [System.IntPtr]::Zero) { throw ('LoadLibraryW failed on simulated DLL: Win32 ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }\r\n" +
-                    "  $waitProc = Start-Process -FilePath $simExe -ArgumentList '127.0.0.1 -n 6' -PassThru -WindowStyle Hidden\r\n" +
-                    "  Start-Sleep -Milliseconds 250\r\n" +
-                    "  if ($waitProc.HasExited) { throw 'Simulated running KeyKeyUninstall.exe exited prematurely before lock test' }\r\n" +
-                    "  $treeRes = Remove-KeyKeyInstallTree -TargetInstallDir $simInstall -QuarantineBaseDir $simQBase -ApplyAdminAcl:$false -SkipRebootScheduleForTest\r\n" +
-                    "  if ((Test-Path -LiteralPath $simInstall) -or (-not $treeRes.InstallDirRemoved)) {\r\n" +
-                    "    throw 'Remove-KeyKeyInstallTree failed to delete InstallDir immediately while DLL was mapped and EXE was running'\r\n" +
-                    "  }\r\n" +
-                    "  if ([string]::IsNullOrWhiteSpace($treeRes.QuarantineDir) -or (-not (Test-Path -LiteralPath $treeRes.QuarantineDir))) {\r\n" +
-                    "    throw 'Remove-KeyKeyInstallTree did not return an existing QuarantineDir for locked binaries'\r\n" +
-                    "  }\r\n" +
-                    "  $qFiles = @(Get-ChildItem -LiteralPath $treeRes.QuarantineDir -File -Force)\r\n" +
-                    "  if ($qFiles.Count -ne 2) { throw ('Expected 2 quarantined locked binaries (DLL + EXE), got ' + $qFiles.Count) }\r\n" +
-                    "  [void][KKSecTest.SddlProbe]::FreeLibrary($hMod); $hMod = [System.IntPtr]::Zero\r\n" +
-                    "  Stop-Process -Id $waitProc.Id -Force -ErrorAction SilentlyContinue; $waitProc.WaitForExit(); $waitProc = $null\r\n" +
-                    "  Clear-StaleKeyKeyPendingDeleteDirs -BaseDir $simQBase -RequireAdminOwner:$false\r\n" +
-                    "  if (Test-Path -LiteralPath $treeRes.QuarantineDir) { throw 'Clear-StaleKeyKeyPendingDeleteDirs failed to remove unlocked quarantine dir' }\r\n" +
-                    "\r\n" +
-                    "  # 6b. Cross-drive quarantine root resolution, dedicated outer container cleanup & failure fallback\r\n" +
-                    "  $qSame = Resolve-KeyKeyQuarantineBaseDir -TargetInstallDir 'C:\\Program Files\\KeyKeyWin' -SystemTempDir 'C:\\Windows\\Temp'\r\n" +
-                    "  if ($qSame -ine 'C:\\Windows\\Temp') { throw \"Expected same-volume quarantine 'C:\\Windows\\Temp', got '$qSame'\" }\r\n" +
-                    "  $qCross = Resolve-KeyKeyQuarantineBaseDir -TargetInstallDir 'C:\\Apps\\KeyKeyWin' -SystemTempDir 'Z:\\Windows\\Temp'\r\n" +
-                    "  if ($qCross -ine 'C:\\KeyKeyWin-PendingDelete') { throw \"Expected cross-volume quarantine 'C:\\KeyKeyWin-PendingDelete', got '$qCross'\" }\r\n" +
-                    "  $qExpl = Resolve-KeyKeyQuarantineBaseDir -TargetInstallDir 'C:\\Apps\\KeyKeyWin' -ExplicitQuarantineRoot 'E:\\CustomQ' -SystemTempDir 'Z:\\Windows\\Temp'\r\n" +
-                    "  if ($qExpl -ine 'E:\\CustomQ') { throw \"Expected explicit quarantine 'E:\\CustomQ', got '$qExpl'\" }\r\n" +
-                    "  $qUnc = Resolve-KeyKeyQuarantineBaseDir -TargetInstallDir '\\\\server\\share\\KeyKeyWin' -SystemTempDir 'C:\\Windows\\Temp'\r\n" +
-                    "  if ($qUnc -ine 'C:\\Windows\\Temp') { throw \"Expected UNC fallback quarantine 'C:\\Windows\\Temp', got '$qUnc'\" }\r\n" +
-                    "  $simDedBase = Join-Path $lockBase 'KeyKeyWin-PendingDelete'\r\n" +
-                    "  $simDedChild = New-KeyKeyProtectedQuarantineDir -BaseDir $simDedBase -ApplyAdminOnlyAcl:$false\r\n" +
-                    "  if (-not (Test-Path -LiteralPath $simDedChild)) { throw 'New-KeyKeyProtectedQuarantineDir did not create dedicated child dir' }\r\n" +
-                    "  Clear-StaleKeyKeyPendingDeleteDirs -BaseDir $simDedBase -RequireAdminOwner:$false\r\n" +
-                    "  if ((Test-Path -LiteralPath $simDedChild) -or (Test-Path -LiteralPath $simDedBase)) { throw 'Clear-StaleKeyKeyPendingDeleteDirs failed to remove empty outer KeyKeyWin-PendingDelete container' }\r\n" +
-                    "\r\n" +
-                    "  # 6c. Child directory junction skip (CWE-59, literal %USERNAME% path via FSCTL_SET_REPARSE_POINT) & untrusted pre-created owner rejection (CWE-282)\r\n" +
-                    "  $juncLitBase = Join-Path $lockBase 'Junc%USERNAME%Lit'\r\n" +
-                    "  $victimDir = Join-Path $juncLitBase 'JunctionVictim'\r\n" +
-                    "  New-Item -ItemType Directory -Path $victimDir -Force | Out-Null\r\n" +
-                    "  $victimFile = Join-Path $victimDir 'keep.txt'\r\n" +
-                    "  [IO.File]::WriteAllText($victimFile, 'secret')\r\n" +
-                    "  $juncOuter = Join-Path $juncLitBase 'KeyKeyWin-PendingDelete'\r\n" +
-                    "  New-Item -ItemType Directory -Path $juncOuter -Force | Out-Null\r\n" +
-                    "  $juncChild = Join-Path $juncOuter 'KeyKeyWin-PendingDelete-junc'\r\n" +
-                    "  try {\r\n" +
-                    "    [KKSecTest.SddlProbe]::CreateJunction($juncChild, $victimDir)\r\n" +
-                    "    if ((([IO.File]::GetAttributes($juncChild) -band [IO.FileAttributes]::ReparsePoint) -eq 0) -or (-not [IO.File]::Exists((Join-Path $juncChild 'keep.txt')))) {\r\n" +
-                    "      throw 'Failed to create or resolve literal-path test directory junction via FSCTL_SET_REPARSE_POINT'\r\n" +
-                    "    }\r\n" +
-                    "    Clear-StaleKeyKeyPendingDeleteDirs -BaseDir $juncOuter -RequireAdminOwner:$false\r\n" +
-                    "    if (-not (Test-Path -LiteralPath $victimFile)) { throw 'Clear-StaleKeyKeyPendingDeleteDirs traversed child junction and deleted victim file!' }\r\n" +
-                    "    if (-not (Test-Path -LiteralPath $juncChild)) { throw 'Clear-StaleKeyKeyPendingDeleteDirs did not skip child directory junction' }\r\n" +
-                    "  } finally {\r\n" +
-                    "    if ([IO.Directory]::Exists($juncChild)) { try { [IO.Directory]::Delete($juncChild, $false) } catch { } }\r\n" +
-                    "    if ([IO.Directory]::Exists($juncOuter)) { try { [IO.Directory]::Delete($juncOuter, $false) } catch { } }\r\n" +
-                    "  }\r\n" +
-                    "  if (-not $isElev) {\r\n" +
-                    "    $untrustedOuter = Join-Path $lockBase 'KeyKeyWin-PendingDelete'\r\n" +
-                    "    New-Item -ItemType Directory -Path $untrustedOuter -Force | Out-Null\r\n" +
-                    "    $ownerRejected = $false\r\n" +
-                    "    try {\r\n" +
-                    "      [void](New-KeyKeyProtectedQuarantineDir -BaseDir $untrustedOuter -ApplyAdminOnlyAcl:$true)\r\n" +
-                    "    } catch {\r\n" +
-                    "      if (($_.Exception -is [System.UnauthorizedAccessException]) -or ($_.Exception.InnerException -is [System.UnauthorizedAccessException])) {\r\n" +
-                    "        $ownerRejected = $true\r\n" +
-                    "      } else {\r\n" +
-                    "        throw\r\n" +
-                    "      }\r\n" +
-                    "    } finally {\r\n" +
-                    "      if ([IO.Directory]::Exists($untrustedOuter)) { try { [IO.Directory]::Delete($untrustedOuter, $false) } catch { } }\r\n" +
-                    "    }\r\n" +
-                    "    if (-not $ownerRejected) { throw 'New-KeyKeyProtectedQuarantineDir failed to reject pre-created non-admin-owned KeyKeyWin-PendingDelete' }\r\n" +
-                    "    $untrustedSweepOuter = Join-Path $lockBase 'KeyKeyWin-PendingDelete'\r\n" +
-                    "    $untrustedSweepChild = Join-Path $untrustedSweepOuter 'KeyKeyWin-PendingDelete-untrusted'\r\n" +
-                    "    $untrustedSweepFile = Join-Path $untrustedSweepChild 'keep.txt'\r\n" +
-                    "    New-Item -ItemType Directory -Path $untrustedSweepChild -Force | Out-Null\r\n" +
-                    "    [IO.File]::WriteAllText($untrustedSweepFile, 'keep')\r\n" +
-                    "    try {\r\n" +
-                    "      Clear-StaleKeyKeyPendingDeleteDirs -BaseDir $untrustedSweepOuter\r\n" +
-                    "      if ((-not (Test-Path -LiteralPath $untrustedSweepFile)) -or (-not (Test-Path -LiteralPath $untrustedSweepChild)) -or (-not (Test-Path -LiteralPath $untrustedSweepOuter))) {\r\n" +
-                    "        throw 'Clear-StaleKeyKeyPendingDeleteDirs modified or deleted untrusted non-admin-owned KeyKeyWin-PendingDelete tree'\r\n" +
-                    "      }\r\n" +
-                    "    } finally {\r\n" +
-                    "      if (Test-Path -LiteralPath $untrustedSweepOuter) { Remove-Item -LiteralPath $untrustedSweepOuter -Recurse -Force -ErrorAction SilentlyContinue }\r\n" +
-                    "    }\r\n" +
-                    "    $sharedParent = Join-Path $lockBase 'SharedTempSim'\r\n" +
-                    "    $untrustedSharedChild = Join-Path $sharedParent 'KeyKeyWin-PendingDelete-untrusted'\r\n" +
-                    "    $untrustedSharedFile = Join-Path $untrustedSharedChild 'keep2.txt'\r\n" +
-                    "    New-Item -ItemType Directory -Path $untrustedSharedChild -Force | Out-Null\r\n" +
-                    "    [IO.File]::WriteAllText($untrustedSharedFile, 'keep2')\r\n" +
-                    "    try {\r\n" +
-                    "      Clear-StaleKeyKeyPendingDeleteDirs -BaseDir $sharedParent\r\n" +
-                    "      if ((-not (Test-Path -LiteralPath $untrustedSharedFile)) -or (-not (Test-Path -LiteralPath $untrustedSharedChild))) {\r\n" +
-                    "        throw 'Clear-StaleKeyKeyPendingDeleteDirs modified or deleted untrusted non-admin-owned child under shared temp parent'\r\n" +
-                    "      }\r\n" +
-                    "    } finally {\r\n" +
-                    "      if (Test-Path -LiteralPath $sharedParent) { Remove-Item -LiteralPath $sharedParent -Recurse -Force -ErrorAction SilentlyContinue }\r\n" +
-                    "    }\r\n" +
-                    "  }\r\n" +
-                    "  $badQFile = Join-Path $lockBase 'blocked_qbase.tmp'\r\n" +
-                    "  [IO.File]::WriteAllText($badQFile, 'x')\r\n" +
-                    "  $simInstallFail = Join-Path $lockBase 'KeyKeyWinFailQ'\r\n" +
-                    "  New-Item -ItemType Directory -Path $simInstallFail -Force | Out-Null\r\n" +
-                    "  $lockedFile = Join-Path $simInstallFail 'locked.bin'\r\n" +
-                    "  $lockFs = [IO.File]::Open($lockedFile, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)\r\n" +
-                    "  try {\r\n" +
-                    "    $qWarn = @()\r\n" +
-                    "    $failRes = Remove-KeyKeyInstallTree -TargetInstallDir $simInstallFail -QuarantineBaseDir $badQFile -ApplyAdminAcl:$false -SkipRebootScheduleForTest -WarningVariable qWarn -WarningAction SilentlyContinue\r\n" +
-                    "    if (-not [string]::IsNullOrWhiteSpace($failRes.QuarantineDir)) { throw 'Expected empty QuarantineDir when quarantine base creation fails' }\r\n" +
-                    "    if ($failRes.InstallDirRemoved -or (-not (Test-Path -LiteralPath $simInstallFail))) { throw 'Expected InstallDir to remain for Pass 3 reboot fallback when locked file cannot be quarantined' }\r\n" +
-                    "    if ($qWarn.Count -lt 1) { throw 'Expected warning when quarantine base creation falls back to Pass 3' }\r\n" +
-                    "  } finally {\r\n" +
-                    "    $lockFs.Dispose()\r\n" +
-                    "  }\r\n" +
-                    "} finally {\r\n" +
-                    "  if ($hMod -ne [System.IntPtr]::Zero) { [void][KKSecTest.SddlProbe]::FreeLibrary($hMod) }\r\n" +
-                    "  if ($waitProc -and -not $waitProc.HasExited) { Stop-Process -Id $waitProc.Id -Force -ErrorAction SilentlyContinue; $waitProc.WaitForExit() }\r\n" +
-                    "  if (Test-Path -LiteralPath $lockBase) { Remove-Item -LiteralPath $lockBase -Recurse -Force -ErrorAction SilentlyContinue }\r\n" +
-                    "}\r\n";
-                File.WriteAllText(psHarnessPath, psHarness, new UTF8Encoding(false));
-                string psErr;
-                int psRc = RunHiddenPowerShell(
-                    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + QuoteArg(psHarnessPath) +
-                    " -InstallPs1 " + QuoteArg(installPs1) +
-                    " -UninstallPs1 " + QuoteArg(uninstallPs1) +
-                    " -InteropCs " + QuoteArg(interopCs) +
-                    " -IsoDir " + QuoteArg(isolatedDir) +
-                    " -RegSubKey " + QuoteArg(regTestKeyName) +
-                    " -HelperDll " + QuoteArg(helperDllPath),
-                    out psErr);
-                if (psRc != 0)
-                    throw new Exception("Uninstaller symmetry PowerShell self-test failed (rc=" + psRc + "): " + psErr);
-
-                // Adversarial CS1668 regression check: verify Install-KeyKeyWin.ps1 & Uninstall-KeyKeyWin.ps1
-                // Invoke-KeyKeyAddType and standalone Initialize-KeyKeyPendingFileOps succeed under poisoned
-                // LIB='%LIB%;C:\NonExistent_KeyKey_CS1668_Test' and restore $env:LIB verbatim.
-                const string poisonedLib = @"%LIB%;C:\NonExistent_KeyKey_CS1668_Test";
-                string psExePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                if (!File.Exists(psExePath)) psExePath = "powershell.exe";
-
-                string libTestScript1 = Path.Combine(isolatedDir, "verify_lib_guard_main.ps1");
-                File.WriteAllText(
-                    libTestScript1,
-                    "param([string]$InstallPs1, [string]$UninstallPs1, [string]$InteropCs, [string]$ExpectedLib)\r\n" +
-                    "$ErrorActionPreference = 'Stop'\r\n" +
-                    "if ($env:LIB -ne $ExpectedLib) { throw \"Expected poisoned LIB on entry; got '$env:LIB'\" }\r\n" +
-                    "function Import-SingleFunc([string]$Path, [string]$Name) {\r\n" +
-                    "  $t=$null; $e=$null\r\n" +
-                    "  $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$t, [ref]$e)\r\n" +
-                    "  if ($e -and $e.Count -gt 0) { throw \"Parse error in $Path\" }\r\n" +
-                    "  $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $Name }, $true)\r\n" +
-                    "  if ($null -eq $fn) { throw \"Missing $Name in $Path\" }\r\n" +
-                    "  return [scriptblock]::Create($fn.Extent.Text)\r\n" +
-                    "}\r\n" +
-                    ". (Import-SingleFunc $InstallPs1 'Invoke-KeyKeyAddType')\r\n" +
-                    "Invoke-KeyKeyAddType { Add-Type -Path $InteropCs }\r\n" +
-                    "if (-not ('KeyKeyWinNative.TsfHotSwapInterop' -as [type]) -or -not ('KeyKeyWinNative.InputTipInterop' -as [type]) -or -not ('KeyKeyWinNative.ShellAssocInterop' -as [type]) -or -not ('KeyKeyWinNative.PendingFileOps' -as [type])) {\r\n" +
-                    "  throw 'TsfHotSwapInterop.cs missing expected unified native interop types'\r\n" +
-                    "}\r\n" +
-                    "if ($env:LIB -ne $ExpectedLib) { throw \"Install Invoke-KeyKeyAddType did not restore LIB: '$env:LIB'\" }\r\n" +
-                    ". (Import-SingleFunc $UninstallPs1 'Invoke-KeyKeyAddType')\r\n" +
-                    "Invoke-KeyKeyAddType { Add-Type -TypeDefinition 'public class KeyKeyLibGuardUninstallCheck {}' }\r\n" +
-                    "if (-not ('KeyKeyLibGuardUninstallCheck' -as [type])) { throw 'Uninstall Invoke-KeyKeyAddType failed' }\r\n" +
-                    "if ($env:LIB -ne $ExpectedLib) { throw \"Uninstall Invoke-KeyKeyAddType did not restore LIB: '$env:LIB'\" }\r\n",
-                    new UTF8Encoding(false));
-
-                string libTestScript2 = Path.Combine(isolatedDir, "verify_lib_guard_pending_fallback.ps1");
-                File.WriteAllText(
-                    libTestScript2,
-                    "param([string]$UninstallPs1, [string]$ExpectedLib)\r\n" +
-                    "$ErrorActionPreference = 'Stop'\r\n" +
-                    "if ($env:LIB -ne $ExpectedLib) { throw \"Expected poisoned LIB on entry; got '$env:LIB'\" }\r\n" +
-                    "$t=$null; $e=$null\r\n" +
-                    "$ast = [System.Management.Automation.Language.Parser]::ParseFile($UninstallPs1, [ref]$t, [ref]$e)\r\n" +
-                    "if ($e -and $e.Count -gt 0) { throw \"Parse error in $UninstallPs1\" }\r\n" +
-                    "$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Initialize-KeyKeyPendingFileOps' }, $true)\r\n" +
-                    "if ($null -eq $fn) { throw 'Missing Initialize-KeyKeyPendingFileOps' }\r\n" +
-                    ". ([scriptblock]::Create($fn.Extent.Text))\r\n" +
-                    "Initialize-KeyKeyPendingFileOps\r\n" +
-                    "if (-not ('KeyKeyWinNative.PendingFileOps' -as [type])) { throw 'Standalone Initialize-KeyKeyPendingFileOps failed to compile PendingFileOps' }\r\n" +
-                    "if ($env:LIB -ne $ExpectedLib) { throw \"Standalone Initialize-KeyKeyPendingFileOps did not restore LIB: '$env:LIB'\" }\r\n",
-                    new UTF8Encoding(false));
-
-                foreach (string[] runSpec in new[]
-                {
-                    new[] { "Invoke-KeyKeyAddType", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + QuoteArg(libTestScript1) + " -InstallPs1 " + QuoteArg(installPs1) + " -UninstallPs1 " + QuoteArg(uninstallPs1) + " -InteropCs " + QuoteArg(interopCs) + " -ExpectedLib " + QuoteArg(poisonedLib) },
-                    new[] { "Initialize-KeyKeyPendingFileOps", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + QuoteArg(libTestScript2) + " -UninstallPs1 " + QuoteArg(uninstallPs1) + " -ExpectedLib " + QuoteArg(poisonedLib) }
-                })
-                {
-                    var libPsi = new ProcessStartInfo
-                    {
-                        FileName = psExePath,
-                        Arguments = runSpec[1],
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System)
-                    };
-                    libPsi.EnvironmentVariables["LIB"] = poisonedLib;
-                    using (Process lp = Process.Start(libPsi))
-                    {
-                        if (lp == null) throw new Exception("Failed to launch poisoned-LIB regression test (" + runSpec[0] + ").");
-                        Task<string> errT = lp.StandardError.ReadToEndAsync();
-                        string outT = lp.StandardOutput.ReadToEnd();
-                        lp.WaitForExit();
-                        string errRes = errT.GetAwaiter().GetResult();
-                        if (lp.ExitCode != 0)
-                        {
-                            string detail = !string.IsNullOrWhiteSpace(errRes) ? errRes.Trim() : (outT ?? "").Trim();
-                            throw new Exception("Poisoned %LIB% CS1668 regression test (" + runSpec[0] + ") failed (rc=" + lp.ExitCode + "): " + detail);
-                        }
+                        try { if (Directory.Exists(tempSweeperDirsToClean[i])) Directory.Delete(tempSweeperDirsToClean[i], true); } catch { }
                     }
                 }
 
                 Directory.Delete(isolatedDir, true);
-                Console.WriteLine("KeyKeyUninstall self-test PASSED (3 locales x 6 DPI scales zero-clip layout, preserve-user-data default, CLI arg builder, targetAppData locale, Win32 QuoteArg, bounded self-cleanup, error sanitizer, MoveFileExW IntPtr.Zero contract, live mapped DLL + running EXE immediate quarantine removal, per-file Medium-IL reset, .cin symmetry, Explorer FileExts & cross-SID User Profile cleanup, poisoned %LIB% CS1668 guard).");
+                Console.WriteLine("KeyKeyUninstall self-test PASSED (3 locales x 6 DPI scales zero-clip layout, preserve-user-data default, CLI arg builder, targetAppData locale, Win32 QuoteArg, ACL-isolated --cleanup-worker self-cleanup, untrusted stage/sweep rejection, SeRestorePrivilege owner transfer, pinned quarantine dir TOCTOU guard, MoveFileExW IntPtr.Zero contract, live mapped DLL + running EXE immediate quarantine removal, native .NET/Win32 per-file Medium-IL reset, .cin symmetry, Explorer FileExts & cross-SID User Profile cleanup, valid PE header checksums).");
                 return 0;
             }
             catch (Exception ex)
@@ -1828,6 +1987,55 @@ namespace KeyKeyInstaller
 
             [DllImport("kernel32.dll", SetLastError = true)]
             internal static extern bool CloseHandle(IntPtr hObject);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            internal static extern IntPtr LoadLibraryW(string lpLibFileName);
+
+            [DllImport("kernel32.dll", SetLastError = true)]
+            internal static extern bool FreeLibrary(IntPtr hLibModule);
+
+            [DllImport("kernel32.dll", SetLastError = true)]
+            private static extern bool DeviceIoControl(
+                IntPtr hDevice, uint dwIoControlCode, byte[] lpInBuffer, int nInBufferSize,
+                IntPtr lpOutBuffer, int nOutBufferSize, out int lpBytesReturned, IntPtr lpOverlapped);
+
+            internal static void CreateJunction(string junctionPath, string targetDir)
+            {
+                string printName = Path.GetFullPath(targetDir).TrimEnd('\\');
+                if (printName.Length == 2 && printName[1] == ':') printName += "\\";
+                string subName = @"\??\" + printName;
+                byte[] subBytes = Encoding.Unicode.GetBytes(subName);
+                byte[] printBytes = Encoding.Unicode.GetBytes(printName);
+                int totalLen = 16 + subBytes.Length + 2 + printBytes.Length + 2;
+                byte[] buf = new byte[totalLen];
+                Array.Copy(BitConverter.GetBytes(0xA0000003u), 0, buf, 0, 4);
+                Array.Copy(BitConverter.GetBytes((ushort)(totalLen - 8)), 0, buf, 4, 2);
+                Array.Copy(BitConverter.GetBytes((ushort)0), 0, buf, 8, 2);
+                Array.Copy(BitConverter.GetBytes((ushort)subBytes.Length), 0, buf, 10, 2);
+                Array.Copy(BitConverter.GetBytes((ushort)(subBytes.Length + 2)), 0, buf, 12, 2);
+                Array.Copy(BitConverter.GetBytes((ushort)printBytes.Length), 0, buf, 14, 2);
+                Array.Copy(subBytes, 0, buf, 16, subBytes.Length);
+                Array.Copy(printBytes, 0, buf, 16 + subBytes.Length + 2, printBytes.Length);
+
+                Directory.CreateDirectory(junctionPath);
+                IntPtr hDir = CreateFileW(junctionPath, 0x40000000u, 0u, IntPtr.Zero, 3u, 0x02200000u, IntPtr.Zero);
+                if (hDir == IntPtr.Zero || hDir == new IntPtr(-1))
+                {
+                    throw new IOException("CreateFileW failed for junction '" + junctionPath + "' (Win32 " + Marshal.GetLastWin32Error() + ")");
+                }
+                try
+                {
+                    int returned;
+                    if (!DeviceIoControl(hDir, 0x000900A4u, buf, buf.Length, IntPtr.Zero, 0, out returned, IntPtr.Zero))
+                    {
+                        throw new IOException("FSCTL_SET_REPARSE_POINT failed for junction '" + junctionPath + "' (Win32 " + Marshal.GetLastWin32Error() + ")");
+                    }
+                }
+                finally
+                {
+                    CloseHandle(hDir);
+                }
+            }
         }
 
         private sealed class UninstallDialog : SimulatedTestAwareForm

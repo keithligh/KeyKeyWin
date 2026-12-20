@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Assembles the self-contained Windows 11 portable bundle (dist\KeyKeyWin), single-file GUI
-    installer (dist\KeyKeyWin-Setup-1.0.20.exe), portable zip, and SHA256SUMS.txt.
+    installer (dist\KeyKeyWin-Setup-1.0.21.exe), portable zip, and SHA256SUMS.txt.
 #>
 [CmdletBinding()]
 param(
@@ -10,7 +10,7 @@ param(
     [string]$BuildX86 = "",
     [string]$DataDir = "",
     [string]$OutDir = "",
-    [string]$ReleaseVersion = "1.0.20"
+    [string]$ReleaseVersion = "1.0.21"
 )
 
 $ErrorActionPreference = "Stop"
@@ -135,6 +135,8 @@ if (Test-Path $OutDir) {
 New-Item -ItemType Directory -Path (Join-Path $OutDir "Databases") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $OutDir "DataTables") -Force | Out-Null
 
+# Stage strictly the 11 script-free runtime & attribution files first so KeyKeyPayload.zip inside
+# KeyKeyWin-Setup-*.exe contains ZERO .cmd/.ps1/.cs files (portable scripts are added to $OutDir after zipping).
 Copy-Item (Join-Path $BuildX64 "KeyKeyTSF64.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX86 "KeyKeyTSF32.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX64 "KeyKeyPhraseHelper.dll") -Destination $OutDir -Force
@@ -144,19 +146,23 @@ Copy-Item (Join-Path $BuildX64 "KeyKeyUninstall.exe") -Destination $OutDir -Forc
 Copy-Item (Join-Path $DataDir  "Databases\KeyKeyLexicon.klm") -Destination (Join-Path $OutDir "Databases\KeyKeyLexicon.klm") -Force
 Copy-Item (Join-Path $RepoRoot "DataTables\Relaxhk.cin") -Destination (Join-Path $OutDir "DataTables\Relaxhk.cin") -Force
 Copy-Item (Join-Path $RepoRoot "DataTables\NewYale.cin") -Destination (Join-Path $OutDir "DataTables\NewYale.cin") -Force
-
-Copy-Item (Join-Path $scriptDir "Install-KeyKeyWin.cmd") -Destination $OutDir -Force
-Copy-Item (Join-Path $scriptDir "Install-KeyKeyWin.ps1") -Destination $OutDir -Force
-Copy-Item (Join-Path $scriptDir "Uninstall-KeyKeyWin.ps1") -Destination $OutDir -Force
-Copy-Item (Join-Path $RepoRoot "WindowsModern\Installer\TsfHotSwapInterop.cs") -Destination $OutDir -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE.txt") -Destination $OutDir -Force
 Copy-Item (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination $OutDir -Force
+
+$uninstTool = Join-Path $BuildX64 "KeyKeyUninstall.exe"
+foreach ($managedExe in @("KeyKeyPreferences.exe", "KeyKeyUninstall.exe")) {
+    $targetExe = Join-Path $OutDir $managedExe
+    & $uninstTool --stamp-pe-checksum $targetExe | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to stamp valid PE checksum on '$targetExe' (exit code $LASTEXITCODE)."
+    }
+}
 
 foreach ($binName in @("KeyKeyTSF64.dll", "KeyKeyTSF32.dll", "KeyKeyPhraseHelper.dll", "KeyKeyPreferences.exe", "KeyKeyUIHost.exe", "KeyKeyUninstall.exe")) {
     Invoke-OptionalCodeSign -TargetPath (Join-Path $OutDir $binName)
 }
 
-# Build compressed embedded payload archive for the single-file GUI installer.
+# Build compressed script-free payload archive to append as a KKPL2026 PE EOF overlay (keeping Setup .text small & low-entropy).
 $hadStageLib = Test-Path Env:\LIB
 $savedStageLib = $env:LIB
 try {
@@ -175,6 +181,7 @@ $cscCandidates = @(
     "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe",
+    "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
@@ -198,32 +205,39 @@ $instSrc = Join-Path $RepoRoot "WindowsModern\Installer"
 $prefSrc = Join-Path $RepoRoot "WindowsModern\Preferences"
 $iconPath = Join-Path $RepoRoot "WindowsModern\Resources\KeyKey.ico"
 
+$cscArgs = @(
+    "/nologo",
+    "/target:winexe",
+    "/platform:x64",
+    "/optimize+",
+    "/utf8output"
+)
+if ($cscExe -match 'Roslyn') {
+    $cscArgs += "/deterministic"
+}
+$cscArgs += @(
+    "/win32manifest:$instSrc\app.manifest",
+    "/win32icon:$iconPath",
+    "/resource:$iconPath,KeyKey.ico",
+    "/out:$setupOut",
+    "/r:System.dll",
+    "/r:System.Drawing.dll",
+    "/r:System.Windows.Forms.dll",
+    "/r:System.Xml.dll",
+    "/r:System.IO.Compression.dll",
+    "/r:System.IO.Compression.FileSystem.dll",
+    "$instSrc\KeyKeySetup.cs",
+    "$instSrc\TsfHotSwapInterop.cs",
+    "$prefSrc\PlistStore.cs",
+    "$prefSrc\CinHelper.cs",
+    "$prefSrc\WinFormsDpiHelper.cs"
+)
+
 $hadCscLib = Test-Path Env:\LIB
 $savedCscLib = $env:LIB
 try {
     if ($hadCscLib) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
-    & $cscExe `
-        /nologo `
-        /target:winexe `
-        /platform:x64 `
-        /optimize+ `
-        /utf8output `
-        "/win32manifest:$instSrc\app.manifest" `
-        "/win32icon:$iconPath" `
-        "/resource:$iconPath,KeyKey.ico" `
-        "/resource:$payloadZip,KeyKeyPayload.zip" `
-        "/out:$setupOut" `
-        /r:System.dll `
-        /r:System.Drawing.dll `
-        /r:System.Windows.Forms.dll `
-        /r:System.Xml.dll `
-        /r:System.IO.Compression.dll `
-        /r:System.IO.Compression.FileSystem.dll `
-        "$instSrc\KeyKeySetup.cs" `
-        "$instSrc\TsfHotSwapInterop.cs" `
-        "$prefSrc\PlistStore.cs" `
-        "$prefSrc\CinHelper.cs" `
-        "$prefSrc\WinFormsDpiHelper.cs"
+    & $cscExe @cscArgs
     $cscExitCode = $LASTEXITCODE
 } finally {
     if ($hadCscLib) { $env:LIB = $savedCscLib }
@@ -233,7 +247,58 @@ if ($cscExitCode -ne 0) {
     throw "Failed to compile single-file setup executable: $setupOut (exit code $cscExitCode)"
 }
 
-# Build-time self-test gate: verify embedded payload, localization, .cin validation, and multi-DPI zero-clip layout.
+# Append verified KKPL2026 PE EOF overlay ([8B "KKPL2026"][8B Int64 length][32B SHA-256][payloadZip])
+# strictly at EndOfLastSection so .text remains pure unpacked IL (~400 KB, entropy < 6.4).
+$stubBytes = [System.IO.File]::ReadAllBytes($setupOut)
+if ($stubBytes.Length -lt 0x100 -or $stubBytes[0] -ne 0x4D -or $stubBytes[1] -ne 0x5A) {
+    throw "Compiled Setup stub '$setupOut' missing DOS MZ header."
+}
+$peOff = [System.BitConverter]::ToInt32($stubBytes, 0x3C)
+$numSec = [System.BitConverter]::ToUInt16($stubBytes, $peOff + 6)
+$optSize = [System.BitConverter]::ToUInt16($stubBytes, $peOff + 20)
+$secBase = $peOff + 24 + $optSize
+[long]$endOfSections = 0
+for ($si = 0; $si -lt $numSec; $si++) {
+    $o = $secBase + ($si * 40)
+    [long]$rawSize = [System.BitConverter]::ToUInt32($stubBytes, $o + 16)
+    [long]$rawPtr  = [System.BitConverter]::ToUInt32($stubBytes, $o + 20)
+    if ($rawSize -gt 0 -and ($rawPtr + $rawSize) -gt $endOfSections) {
+        $endOfSections = $rawPtr + $rawSize
+    }
+}
+if ($endOfSections -ne $stubBytes.Length) {
+    throw "Unexpected trailing bytes on compiled Setup stub '$setupOut': EndOfLastSection=$endOfSections FileLength=$($stubBytes.Length)."
+}
+$payloadBytes = [System.IO.File]::ReadAllBytes($payloadZip)
+$shaAlg = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $payloadHash = $shaAlg.ComputeHash($payloadBytes)
+} finally {
+    $shaAlg.Dispose()
+}
+$magicBytes = [System.Text.Encoding]::ASCII.GetBytes("KKPL2026")
+$lenBytes = [System.BitConverter]::GetBytes([Int64]$payloadBytes.Length)
+$outFs = [System.IO.File]::Open($setupOut, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+try {
+    $outFs.Write($magicBytes, 0, $magicBytes.Length)
+    $outFs.Write($lenBytes, 0, $lenBytes.Length)
+    $outFs.Write($payloadHash, 0, $payloadHash.Length)
+    $outFs.Write($payloadBytes, 0, $payloadBytes.Length)
+    $outFs.Flush($true)
+} finally {
+    $outFs.Dispose()
+}
+
+# Stamp valid PE header checksum AFTER appending overlay (updates only CheckSum field without truncating overlay).
+& $uninstTool --stamp-pe-checksum $setupOut | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to stamp valid PE checksum on '$setupOut' (exit code $LASTEXITCODE)."
+}
+
+Invoke-OptionalCodeSign -TargetPath $setupOut
+
+# Build-time self-test gate: verify KKPL2026 PE EOF overlay, SHA-256, zero-script payload, valid PE checksums,
+# low section entropy, localization, .cin validation, and multi-DPI zero-clip layout.
 $setupSelfTestDir = Join-Path $env:TEMP ("KeyKeySetupStageTest_" + [Guid]::NewGuid().ToString("N"))
 $setupStdOut = Join-Path $env:TEMP ("KeyKeySetupStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
 $setupStdErr = Join-Path $env:TEMP ("KeyKeySetupStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
@@ -304,26 +369,49 @@ try {
     Remove-Item -LiteralPath $psSeedTestRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Build-time zero-LotL & %LIB% (CS1668) regression gate:
-# 1. KeyKeySetup.cs must execute machine installation directly in compiled C# (zero PowerShell/WSH/WMI/SearchHost kills).
-# 2. Install/Uninstall PowerShell scripts must never use WScript.Shell, WMI Win32_Process, or SearchHost force-kills.
-# 3. Install-KeyKeyWin.ps1 Invoke-KeyKeyAddType must compile TsfHotSwapInterop.cs cleanly when LIB='%LIB%' and restore LIB.
-$setupCsTxt = Get-Content -LiteralPath (Join-Path $instSrc "KeyKeySetup.cs") -Raw -Encoding UTF8
-if ($setupCsTxt -match 'powershell\.exe|-ExecutionPolicy|RunHiddenPowerShell|WScript\.Shell|Get-CimInstance|SearchHost') {
-    throw "Zero-LotL gate FAILED: WindowsModern\Installer\KeyKeySetup.cs contains a forbidden scripting/WSH/WMI/SearchHost reference ($($Matches[0]))."
-}
-foreach ($psGateFile in @("Install-KeyKeyWin.ps1", "Uninstall-KeyKeyWin.ps1")) {
-    $psGateTxt = Get-Content -LiteralPath (Join-Path $scriptDir $psGateFile) -Raw -Encoding UTF8
-    if ($psGateTxt -match 'WScript\.Shell|Get-CimInstance|Invoke-CimMethod|Restart-StaleKeyKeySearchHost') {
-        throw "Zero-LotL gate FAILED: Packaging\Windows\$psGateFile contains a forbidden WSH/WMI/SearchHost reference ($($Matches[0]))."
+# Build-time zero-LotL, pre-compiled Assembly.Load, & %LIB% (CS1668) regression gate:
+# 1. All 3 compiled C# installer sources must have ZERO PowerShell/-EncodedCommand/icacls/WSH/WMI/SearchHost references.
+# 2. Install/Uninstall PowerShell scripts must never use icacls.exe, WScript.Shell, WMI Win32_Process, or SearchHost force-kills.
+# 3. Portable ZIP loads KeyKeyWinNative.TsfHotSwapInterop directly from KeyKeyUninstall.exe (zero Add-Type), while
+#    source-tree Invoke-KeyKeyAddType still compiles TsfHotSwapInterop.cs cleanly under LIB='%LIB%' and restores LIB.
+foreach ($csGateFile in @("KeyKeySetup.cs", "KeyKeyUninstall.cs", "TsfHotSwapInterop.cs")) {
+    $csGateTxt = Get-Content -LiteralPath (Join-Path $instSrc $csGateFile) -Raw -Encoding UTF8
+    if ($csGateTxt -match 'powershell\.exe|-EncodedCommand|-ExecutionPolicy|RunHiddenPowerShell|icacls\.exe|RunIcacls|WScript\.Shell|Get-CimInstance|SearchHost') {
+        throw "Zero-LotL gate FAILED: WindowsModern\Installer\$csGateFile contains a forbidden scripting/icacls/WSH/WMI/SearchHost reference ($($Matches[0]))."
     }
 }
+foreach ($psGateFile in @("Install-KeyKeyWin.ps1", "Uninstall-KeyKeyWin.ps1")) {
+    $psGatePath = Join-Path $scriptDir $psGateFile
+    $psGateTxt = Get-Content -LiteralPath $psGatePath -Raw -Encoding UTF8
+    if ($psGateTxt -match 'icacls\.exe|WScript\.Shell|Get-CimInstance|Invoke-CimMethod|Restart-StaleKeyKeySearchHost') {
+        throw "Zero-LotL gate FAILED: Packaging\Windows\$psGateFile contains a forbidden icacls/WSH/WMI/SearchHost reference ($($Matches[0]))."
+    }
+    $pt = $null; $pe = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($psGatePath, [ref]$pt, [ref]$pe)
+    if ($pe -and $pe.Count -gt 0) {
+        throw "PowerShell syntax error in Packaging\Windows\${psGateFile}: $($pe[0].Message)"
+    }
+}
+
+# Add Portable CLI scripts to $OutDir AFTER KeyKeyPayload.zip was created (and WITHOUT TsfHotSwapInterop.cs).
+Copy-Item (Join-Path $scriptDir "Install-KeyKeyWin.cmd") -Destination $OutDir -Force
+Copy-Item (Join-Path $scriptDir "Install-KeyKeyWin.ps1") -Destination $OutDir -Force
+Copy-Item (Join-Path $scriptDir "Uninstall-KeyKeyWin.ps1") -Destination $OutDir -Force
+
 $libSmokeScript = Join-Path $env:TEMP ("KeyKeyLibSmoke_" + [Guid]::NewGuid().ToString("N") + ".ps1")
 try {
     $smokeBody = @'
-param([string]$InstallPs1, [string]$InteropCs)
+param([string]$InstallPs1, [string]$InteropCs, [string]$Mode, [string]$UninstExe)
 $ErrorActionPreference = 'Stop'
 if ($env:LIB -ne '%LIB%') { throw "Smoke test expected LIB='%LIB%', got '$env:LIB'" }
+if ($Mode -eq 'AssemblyLoad') {
+    [void][System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($UninstExe))
+    if (-not ('KeyKeyWinNative.TsfHotSwapInterop' -as [type]) -or -not ('KeyKeyWinNative.PendingFileOps' -as [type])) {
+        throw 'KeyKeyUninstall.exe Assembly.Load did not expose KeyKeyWinNative types'
+    }
+    if ($env:LIB -ne '%LIB%') { throw "Assembly.Load unexpectedly altered LIB: '$env:LIB'" }
+    exit 0
+}
 $t = $null; $e = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($InstallPs1, [ref]$t, [ref]$e)
 if ($e -and $e.Count -gt 0) { throw "Parse error in $InstallPs1" }
@@ -331,38 +419,40 @@ $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.Functi
 if ($null -eq $fn) { throw "Invoke-KeyKeyAddType not found in $InstallPs1" }
 . ([scriptblock]::Create($fn.Extent.Text))
 Invoke-KeyKeyAddType { Add-Type -Path $InteropCs }
-if (-not ('KeyKeyWinNative.TsfHotSwapInterop' -as [type])) { throw 'TsfHotSwapInterop failed to load under LIB=%LIB%' }
+if (-not ('KeyKeyWinNative.TsfHotSwapInterop' -as [type]) -or -not ('KeyKeyWinNative.PendingFileOps' -as [type])) {
+    throw 'TsfHotSwapInterop failed to load under LIB=%LIB%'
+}
 if ($env:LIB -ne '%LIB%') { throw "Invoke-KeyKeyAddType failed to restore LIB='%LIB%'; got '$env:LIB'" }
 '@
     [System.IO.File]::WriteAllText($libSmokeScript, $smokeBody, (New-Object System.Text.UTF8Encoding($false)))
     $psExeSmoke = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     if (-not (Test-Path -LiteralPath $psExeSmoke)) { $psExeSmoke = "powershell.exe" }
-    $smokePsi = New-Object System.Diagnostics.ProcessStartInfo
-    $smokePsi.FileName = $psExeSmoke
-    $smokePsi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$libSmokeScript`" -InstallPs1 `"$installPs1Path`" -InteropCs `"$(Join-Path $instSrc 'TsfHotSwapInterop.cs')`""
-    $smokePsi.UseShellExecute = $false
-    $smokePsi.CreateNoWindow = $true
-    $smokePsi.RedirectStandardOutput = $true
-    $smokePsi.RedirectStandardError = $true
-    $smokePsi.EnvironmentVariables["LIB"] = "%LIB%"
-    $smokeProc = [System.Diagnostics.Process]::Start($smokePsi)
-    try {
-        $smokeErrTask = $smokeProc.StandardError.ReadToEndAsync()
-        $smokeOut = $smokeProc.StandardOutput.ReadToEnd()
-        $smokeProc.WaitForExit()
-        $smokeErr = $smokeErrTask.GetAwaiter().GetResult()
-        if ($smokeProc.ExitCode -ne 0) {
-            $detail = if (-not [string]::IsNullOrWhiteSpace($smokeErr)) { $smokeErr.Trim() } else { $smokeOut.Trim() }
-            throw "LIB='%LIB%' CS1668 smoke gate FAILED (exit $($smokeProc.ExitCode)): $detail"
+    foreach ($smokeMode in @("AssemblyLoad", "SourceAddType")) {
+        $smokePsi = New-Object System.Diagnostics.ProcessStartInfo
+        $smokePsi.FileName = $psExeSmoke
+        $smokePsi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$libSmokeScript`" -InstallPs1 `"$installPs1Path`" -InteropCs `"$(Join-Path $instSrc 'TsfHotSwapInterop.cs')`" -Mode `"$smokeMode`" -UninstExe `"$(Join-Path $OutDir 'KeyKeyUninstall.exe')`""
+        $smokePsi.UseShellExecute = $false
+        $smokePsi.CreateNoWindow = $true
+        $smokePsi.RedirectStandardOutput = $true
+        $smokePsi.RedirectStandardError = $true
+        $smokePsi.EnvironmentVariables["LIB"] = "%LIB%"
+        $smokeProc = [System.Diagnostics.Process]::Start($smokePsi)
+        try {
+            $smokeErrTask = $smokeProc.StandardError.ReadToEndAsync()
+            $smokeOut = $smokeProc.StandardOutput.ReadToEnd()
+            $smokeProc.WaitForExit()
+            $smokeErr = $smokeErrTask.GetAwaiter().GetResult()
+            if ($smokeProc.ExitCode -ne 0) {
+                $detail = if (-not [string]::IsNullOrWhiteSpace($smokeErr)) { $smokeErr.Trim() } else { $smokeOut.Trim() }
+                throw "LIB='%LIB%' smoke gate ($smokeMode) FAILED (exit $($smokeProc.ExitCode)): $detail"
+            }
+        } finally {
+            $smokeProc.Dispose()
         }
-    } finally {
-        $smokeProc.Dispose()
     }
 } finally {
     Remove-Item -LiteralPath $libSmokeScript -Force -ErrorAction SilentlyContinue
 }
-
-Invoke-OptionalCodeSign -TargetPath $setupOut
 
 # Package portable zip archive & SHA256SUMS.txt for GitHub Releases
 $portableZip = Join-Path $distRoot "KeyKeyWin-Portable-$ReleaseVersion-win11.zip"

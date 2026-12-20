@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(KeyKeyWin VERSION 1.0.20 LANGUAGES CXX)
+project(KeyKeyWin VERSION 1.0.21 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -252,6 +252,7 @@ if(KEYKEY_IS_X64)
             "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/MSBuild/Current/Bin/Roslyn"
             "C:/Program Files/Microsoft Visual Studio/2022/Professional/MSBuild/Current/Bin/Roslyn"
             "C:/Program Files/Microsoft Visual Studio/2022/Community/MSBuild/Current/Bin/Roslyn"
+            "C:/Program Files/Microsoft Visual Studio/2022/BuildTools/MSBuild/Current/Bin/Roslyn"
             "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/MSBuild/Current/Bin/Roslyn"
             "C:/Program Files (x86)/Microsoft Visual Studio/2019/Enterprise/MSBuild/Current/Bin/Roslyn"
             "C:/Program Files (x86)/Microsoft Visual Studio/2019/Professional/MSBuild/Current/Bin/Roslyn"
@@ -260,8 +261,27 @@ if(KEYKEY_IS_X64)
             "C:/Windows/Microsoft.NET/Framework64/v4.0.30319"
     )
     if(KEYKEY_CSC_EXE)
+        set(KEYKEY_CSC_DETERMINISTIC_FLAG "")
+        if(KEYKEY_CSC_EXE MATCHES "Roslyn")
+            set(KEYKEY_CSC_DETERMINISTIC_FLAG "/deterministic")
+        endif()
+
+        get_filename_component(KEYKEY_MSVC_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        find_program(KEYKEY_EDITBIN_EXE
+            NAMES editbin.exe editbin
+            HINTS "${KEYKEY_MSVC_BIN_DIR}"
+        )
+
         set(PREF_SRC_DIR "${CMAKE_SOURCE_DIR}/WindowsModern/Preferences")
         set(PREF_OUT_EXE "${CMAKE_BINARY_DIR}/KeyKeyPreferences.exe")
+        if(KEYKEY_EDITBIN_EXE)
+            set(KEYKEY_STAMP_PREF_CMD COMMAND "${KEYKEY_EDITBIN_EXE}" /NOLOGO /RELEASE "${PREF_OUT_EXE}")
+            set(KEYKEY_STAMP_UNINST_CMD COMMAND "${KEYKEY_EDITBIN_EXE}" /NOLOGO /RELEASE "${CMAKE_BINARY_DIR}/KeyKeyUninstall.exe")
+        else()
+            set(KEYKEY_STAMP_PREF_CMD "")
+            set(KEYKEY_STAMP_UNINST_CMD "")
+        endif()
+
         add_custom_command(
             OUTPUT "${PREF_OUT_EXE}"
             COMMAND "${KEYKEY_CSC_EXE}"
@@ -270,6 +290,7 @@ if(KEYKEY_IS_X64)
                 /platform:x64
                 /optimize+
                 /utf8output
+                ${KEYKEY_CSC_DETERMINISTIC_FLAG}
                 "/win32manifest:${PREF_SRC_DIR}/app.manifest"
                 "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "/resource:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico,KeyKey.ico"
@@ -286,6 +307,7 @@ if(KEYKEY_IS_X64)
                 "${PREF_SRC_DIR}/WinFormsDpiHelper.cs"
                 "${PREF_SRC_DIR}/UpdateChecker.cs"
                 "${PREF_SRC_DIR}/PreferencesForm.cs"
+            ${KEYKEY_STAMP_PREF_CMD}
             DEPENDS
                 KeyKeyPhraseHelper
                 "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
@@ -312,6 +334,7 @@ if(KEYKEY_IS_X64)
                 /platform:x64
                 /optimize+
                 /utf8output
+                ${KEYKEY_CSC_DETERMINISTIC_FLAG}
                 "/win32manifest:${INST_SRC_DIR}/app.manifest"
                 "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "/resource:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico,KeyKey.ico"
@@ -322,6 +345,7 @@ if(KEYKEY_IS_X64)
                 "${INST_SRC_DIR}/KeyKeyUninstall.cs"
                 "${INST_SRC_DIR}/TsfHotSwapInterop.cs"
                 "${PREF_SRC_DIR}/WinFormsDpiHelper.cs"
+            ${KEYKEY_STAMP_UNINST_CMD}
             DEPENDS
                 KeyKeyPhraseHelper
                 "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"

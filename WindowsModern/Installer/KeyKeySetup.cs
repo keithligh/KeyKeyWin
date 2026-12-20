@@ -3,12 +3,12 @@
 // Self-contained single-file Per-Monitor-DPI-V2 Windows 11 GUI Installer for KeyKeyWin.
 // - Launches asInvoker in the real desktop user's session so personalization writes to the user's
 //   own %APPDATA%\KeyKey and Win+Space activation takes effect live without sign-out.
-// - Spawns itself elevated (--elevated-worker) to extract its own embedded KeyKeyPayload.zip
-//   directly into an Admin-only %ProgramData%\KeyKeyWin-Setup-<guid> directory (zero %TEMP%
-//   or user-writable --install-dir TOCTOU / CWE-377 / CWE-732) with strict Zip-Slip path
-//   canonicalization (CWE-22), executing canonical COM/TSF/ACL installation directly in compiled
-//   C# via TsfHotSwapInterop.InstallMachinePackage (zero hidden scripting, runtime compiler,
-//   WSH COM, WMI, or Windows shell-process termination).
+// - Spawns itself elevated (--elevated-worker) to extract its verified PE EOF overlay payload
+//   (KKPL2026 + SHA-256 + script-free KeyKeyPayload.zip) directly into an Admin-only
+//   %ProgramData%\KeyKeyWin-Setup-<guid> directory (zero %TEMP% or user-writable --install-dir
+//   TOCTOU / CWE-377 / CWE-732) with strict Zip-Slip path canonicalization (CWE-22), executing
+//   canonical COM/TSF/ACL installation directly in compiled C# via TsfHotSwapInterop.InstallMachinePackage
+//   (zero hidden scripting, runtime compiler, WSH COM, WMI, or Windows shell-process termination).
 //
 
 using System;
@@ -23,6 +23,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -37,16 +38,17 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.20.0")]
-[assembly: AssemblyFileVersion("1.0.20.0")]
-[assembly: AssemblyInformationalVersion("1.0.20-win11-2026")]
+[assembly: AssemblyVersion("1.0.21.0")]
+[assembly: AssemblyFileVersion("1.0.21.0")]
+[assembly: AssemblyInformationalVersion("1.0.21-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.20";
-        private const string PayloadResourceName = "KeyKeyPayload.zip";
+        public const string ReleaseVersion = "1.0.21";
+        private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKPL2026");
+        private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
 
         [STAThread]
@@ -190,19 +192,195 @@ namespace KeyKeyInstaller
             }
         }
 
+        private sealed class BoundedReadOnlyFileStream : Stream
+        {
+            private readonly Stream _inner;
+            private readonly long _baseOffset;
+            private readonly long _length;
+            private long _position;
+
+            public BoundedReadOnlyFileStream(Stream inner, long baseOffset, long length)
+            {
+                _inner = inner;
+                _baseOffset = baseOffset;
+                _length = length;
+                _position = 0;
+                _inner.Seek(_baseOffset, SeekOrigin.Begin);
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return true; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return _length; } }
+
+            public override long Position
+            {
+                get { return _position; }
+                set { Seek(value, SeekOrigin.Begin); }
+            }
+
+            public override void Flush() { }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (_position >= _length || count <= 0) return 0;
+                long remaining = _length - _position;
+                int toRead = (count > remaining) ? (int)remaining : count;
+                if (_inner.Position != _baseOffset + _position)
+                {
+                    _inner.Seek(_baseOffset + _position, SeekOrigin.Begin);
+                }
+                int read = _inner.Read(buffer, offset, toRead);
+                _position += read;
+                return read;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                long target;
+                switch (origin)
+                {
+                    case SeekOrigin.Begin: target = offset; break;
+                    case SeekOrigin.Current: target = _position + offset; break;
+                    case SeekOrigin.End: target = _length + offset; break;
+                    default: throw new ArgumentOutOfRangeException("origin");
+                }
+                if (target < 0) throw new IOException("Attempted to seek before start of overlay payload.");
+                _position = target;
+                if (_position <= _length)
+                {
+                    _inner.Seek(_baseOffset + _position, SeekOrigin.Begin);
+                }
+                return _position;
+            }
+
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        private static void ReadExactBytes(Stream stream, byte[] buffer, int count, string context)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = stream.Read(buffer, offset, count - offset);
+                if (n <= 0) throw new InvalidDataException("Unexpected EOF while reading " + context + ".");
+                offset += n;
+            }
+        }
+
+        internal static void LocateOverlayPayload(FileStream fs, out long payloadOffset, out long payloadLength, out byte[] expectedSha256)
+        {
+            if (fs.Length < 0x100)
+                throw new InvalidDataException("Installer executable is truncated.");
+
+            byte[] dos = new byte[0x40];
+            fs.Seek(0, SeekOrigin.Begin);
+            ReadExactBytes(fs, dos, dos.Length, "DOS header");
+            if (dos[0] != 0x4D || dos[1] != 0x5A)
+                throw new InvalidDataException("Installer executable missing DOS MZ header.");
+
+            int peOff = BitConverter.ToInt32(dos, 0x3C);
+            if (peOff < 0 || peOff + 24 > fs.Length)
+                throw new InvalidDataException("Installer PE header offset out of range.");
+
+            byte[] coff = new byte[24];
+            fs.Seek(peOff, SeekOrigin.Begin);
+            ReadExactBytes(fs, coff, coff.Length, "COFF header");
+            if (coff[0] != 0x50 || coff[1] != 0x45 || coff[2] != 0 || coff[3] != 0)
+                throw new InvalidDataException("Installer executable missing PE signature.");
+
+            ushort numSections = BitConverter.ToUInt16(coff, 6);
+            ushort optHeaderSize = BitConverter.ToUInt16(coff, 20);
+            long secTableOff = (long)peOff + 24L + (long)optHeaderSize;
+            int secTableLen = (int)numSections * 40;
+            if (numSections == 0 || secTableOff + secTableLen > fs.Length)
+                throw new InvalidDataException("Installer PE section table out of range.");
+
+            byte[] secBytes = new byte[secTableLen];
+            fs.Seek(secTableOff, SeekOrigin.Begin);
+            ReadExactBytes(fs, secBytes, secBytes.Length, "PE section table");
+
+            long endOfSections = 0;
+            for (int i = 0; i < numSections; ++i)
+            {
+                int o = i * 40;
+                uint rawSize = BitConverter.ToUInt32(secBytes, o + 16);
+                uint rawPtr = BitConverter.ToUInt32(secBytes, o + 20);
+                if (rawSize > 0)
+                {
+                    long end = (long)rawPtr + (long)rawSize;
+                    if (end > endOfSections) endOfSections = end;
+                }
+            }
+
+            if (endOfSections <= 0 || endOfSections + PayloadOverlayHeaderSize > fs.Length)
+                throw new InvalidDataException("Installer PE EOF overlay payload header is missing.");
+
+            byte[] hdr = new byte[PayloadOverlayHeaderSize];
+            fs.Seek(endOfSections, SeekOrigin.Begin);
+            ReadExactBytes(fs, hdr, hdr.Length, "KKPL2026 overlay header");
+            for (int i = 0; i < PayloadOverlayMagic.Length; ++i)
+            {
+                if (hdr[i] != PayloadOverlayMagic[i])
+                    throw new InvalidDataException("Installer PE EOF overlay payload magic mismatch (expected KKPL2026).");
+            }
+
+            payloadLength = BitConverter.ToInt64(hdr, 8);
+            payloadOffset = endOfSections + PayloadOverlayHeaderSize;
+            if (payloadLength <= 0 || payloadOffset < 0 || payloadOffset > fs.Length || payloadLength > fs.Length - payloadOffset)
+                throw new InvalidDataException("Installer PE EOF overlay payload length out of range (" + payloadLength + ").");
+
+            expectedSha256 = new byte[32];
+            Buffer.BlockCopy(hdr, 16, expectedSha256, 0, 32);
+        }
+
         internal static void ExtractEmbeddedPayloadSafe(string destinationDir)
         {
             string fullDest = Path.GetFullPath(destinationDir);
             Directory.CreateDirectory(fullDest);
             string fullDestPrefix = fullDest.EndsWith("\\", StringComparison.Ordinal) ? fullDest : (fullDest + "\\");
 
-            using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream(PayloadResourceName))
+            string selfExePath = Assembly.GetExecutingAssembly().Location;
+            if (string.IsNullOrWhiteSpace(selfExePath) || !File.Exists(selfExePath))
+                throw new InvalidOperationException("Cannot locate running installer executable.");
+
+            using (var fs = new FileStream(selfExePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
             {
-                if (resStream == null)
+                long payloadOffset;
+                long payloadLength;
+                byte[] expectedSha256;
+                LocateOverlayPayload(fs, out payloadOffset, out payloadLength, out expectedSha256);
+
+                // Stream-verify SHA-256 across the exact PE EOF overlay payload bounds before inflating ZIP entries.
+                using (var sha = SHA256.Create())
                 {
-                    throw new InvalidOperationException("Embedded installer payload '" + PayloadResourceName + "' is missing.");
+                    byte[] buf = new byte[65536];
+                    long remaining = payloadLength;
+                    fs.Seek(payloadOffset, SeekOrigin.Begin);
+                    while (remaining > 0)
+                    {
+                        int want = (remaining > buf.Length) ? buf.Length : (int)remaining;
+                        int n = fs.Read(buf, 0, want);
+                        if (n <= 0) throw new InvalidDataException("Unexpected EOF while verifying overlay payload hash.");
+                        sha.TransformBlock(buf, 0, n, null, 0);
+                        remaining -= n;
+                    }
+                    sha.TransformFinalBlock(new byte[0], 0, 0);
+                    byte[] actualSha256 = sha.Hash;
+                    if (actualSha256 == null || actualSha256.Length != 32)
+                        throw new InvalidDataException("Failed to compute overlay payload SHA-256.");
+                    int diff = 0;
+                    for (int i = 0; i < 32; ++i)
+                    {
+                        diff |= (actualSha256[i] ^ expectedSha256[i]);
+                    }
+                    if (diff != 0)
+                        throw new InvalidDataException("Installer payload integrity check failed (SHA-256 mismatch). Please re-download KeyKeyWin Setup.");
                 }
-                using (var archive = new ZipArchive(resStream, ZipArchiveMode.Read))
+
+                using (var boundedStream = new BoundedReadOnlyFileStream(fs, payloadOffset, payloadLength))
+                using (var archive = new ZipArchive(boundedStream, ZipArchiveMode.Read, true))
                 {
                     foreach (ZipArchiveEntry entry in archive.Entries)
                     {
@@ -401,8 +579,7 @@ namespace KeyKeyInstaller
                     targetSid,
                     targetAppData,
                     skipTipEnable,
-                    dir => EnsureSmartCantoneseDefaults(dir, null),
-                    Path.Combine(stagingDir, "TsfHotSwapInterop.cs"));
+                    dir => EnsureSmartCantoneseDefaults(dir, null));
                 return 0;
             }
             catch (Exception ex)
@@ -934,7 +1111,8 @@ namespace KeyKeyInstaller
                 if (Directory.Exists(isolatedDir)) Directory.Delete(isolatedDir, true);
                 Directory.CreateDirectory(isolatedDir);
 
-                // 1. Verify embedded KeyKeyPayload.zip extraction & required bundle files
+                // 1. Verify PE EOF overlay KeyKeyPayload.zip extraction, zero script files, required bundle files,
+                //    valid PE header checksums across Setup + all 6 binaries, and low PE section entropy.
                 string extractDir = Path.Combine(isolatedDir, "payload");
                 ExtractEmbeddedPayloadSafe(extractDir);
                 string[] required = new[]
@@ -948,9 +1126,6 @@ namespace KeyKeyInstaller
                     @"Databases\KeyKeyLexicon.klm",
                     @"DataTables\Relaxhk.cin",
                     @"DataTables\NewYale.cin",
-                    "Install-KeyKeyWin.ps1",
-                    "Uninstall-KeyKeyWin.ps1",
-                    "TsfHotSwapInterop.cs",
                     "LICENSE.txt",
                     "THIRD_PARTY_NOTICES.md"
                 };
@@ -958,10 +1133,58 @@ namespace KeyKeyInstaller
                 {
                     string fp = Path.Combine(extractDir, rel);
                     if (!File.Exists(fp) || new FileInfo(fp).Length <= 0)
-                        throw new Exception("Embedded payload missing required file: " + rel);
+                        throw new Exception("Overlay payload missing required file: " + rel);
                 }
                 if (File.Exists(Path.Combine(extractDir, @"Databases\KeyKey.db")))
-                    throw new Exception("Embedded payload should be slim .klm-only (found KeyKey.db).");
+                    throw new Exception("Overlay payload should be slim .klm-only (found KeyKey.db).");
+
+                var forbiddenExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ".ps1", ".cmd", ".bat", ".vbs", ".js", ".cs"
+                };
+                foreach (string extractedFile in Directory.GetFiles(extractDir, "*", SearchOption.AllDirectories))
+                {
+                    string ext = Path.GetExtension(extractedFile);
+                    if (forbiddenExts.Contains(ext))
+                        throw new Exception("Setup overlay payload must not contain script/source file: " + extractedFile);
+                }
+
+                string setupSelfPath = Assembly.GetExecutingAssembly().Location;
+                uint setupHdrSum, setupCompSum;
+                if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(setupSelfPath, out setupHdrSum, out setupCompSum))
+                    throw new Exception("Setup PE checksum invalid: header=0x" + setupHdrSum.ToString("X8") + " computed=0x" + setupCompSum.ToString("X8"));
+
+                long endOfSections;
+                uint sizeOfCode;
+                uint debugDirSize;
+                double maxSectionEntropy;
+                string maxEntSecName;
+                TsfHotSwapInterop.InspectPeSectionHygiene(
+                    setupSelfPath, out endOfSections, out sizeOfCode, out debugDirSize, out maxSectionEntropy, out maxEntSecName);
+                long setupFileLen = new FileInfo(setupSelfPath).Length;
+                if (endOfSections >= setupFileLen)
+                    throw new Exception("Expected Setup payload in PE EOF overlay beyond endOfSections=" + endOfSections + " (fileLen=" + setupFileLen + ").");
+                if (sizeOfCode >= 2u * 1024u * 1024u)
+                    throw new Exception("Setup SizeOfCode unexpectedly bloated (" + sizeOfCode + " B; payload must remain in PE EOF overlay).");
+                if (maxSectionEntropy >= 6.6)
+                    throw new Exception("Setup PE section '" + maxEntSecName + "' entropy too high (" + maxSectionEntropy.ToString("0.0000", CultureInfo.InvariantCulture) + " >= 6.6).");
+
+                string[] extractedBinaries = new[]
+                {
+                    "KeyKeyTSF64.dll",
+                    "KeyKeyTSF32.dll",
+                    "KeyKeyPhraseHelper.dll",
+                    "KeyKeyPreferences.exe",
+                    "KeyKeyUIHost.exe",
+                    "KeyKeyUninstall.exe"
+                };
+                foreach (string binRel in extractedBinaries)
+                {
+                    uint binHdr, binComp;
+                    string binPath = Path.Combine(extractDir, binRel);
+                    if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(binPath, out binHdr, out binComp))
+                        throw new Exception("Extracted binary '" + binRel + "' has invalid PE checksum: header=0x" + binHdr.ToString("X8") + " computed=0x" + binComp.ToString("X8"));
+                }
 
                 // 2. Verify trilingual wizard instantiation across zh-HK, zh-CN, en + sandbox Enter safety
                 //    + recursive zero-clip layout verification across live DPI and simulated 100%..200% scales.
@@ -1814,7 +2037,7 @@ namespace KeyKeyInstaller
                     throw new Exception("ResolveTargetUserContext failed for current desktop user.");
 
                 Directory.Delete(isolatedDir, true);
-                Console.WriteLine("KeyKeyWin-Setup self-test PASSED (embedded payload verified, 3 locales x 6 DPI scales zero-clip fresh & upgrade layout, HK personalization, .cin pre-import, 13-scenario additive 0x0404 coexistence & cleanup, popup sweep, IShellLinkW/hardlink/WTS-SID/AppData SSOT).");
+                Console.WriteLine("KeyKeyWin-Setup self-test PASSED (KKPL2026 PE EOF overlay & SHA-256 verified, zero scripts in payload, valid PE checksums & low section entropy, 3 locales x 6 DPI scales zero-clip fresh & upgrade layout, HK personalization, .cin pre-import, 13-scenario additive 0x0404 coexistence & cleanup, popup sweep, IShellLinkW/hardlink/WTS-SID/AppData SSOT).");
                 return 0;
             }
             catch (Exception ex)
