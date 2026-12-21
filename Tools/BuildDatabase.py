@@ -3,18 +3,22 @@
 BuildDatabase.py
 Reproducible 2026 open-source lexicon builder for KeyKeyWin (Clean-room Windows 11 TSF IME, MIT License).
 
-Default mode fetches and SHA-256 verifies 19 strictly permissive (MIT, CC0-1.0,
-Apache-2.0, CC-BY-4.0; zero BSD-3-Clause) plain-text corpus artifacts:
+Default mode fetches and SHA-256 verifies 24 strictly permissive (MIT, CC0-1.0,
+Apache-2.0, CC-BY-4.0; zero BSD-3-Clause) plain-text/archive corpus artifacts:
   - MIT OpenVanilla classic `.cin` tables (`cj.cin`, `cj-ext.cin`, `simplex-ext.cin`, `bpmf-ext.cin`, `bpmf.cin`, `punctuations.cin`)
   - MIT McBopomofo 2026 Traditional Chinese corpus (`BPMFBase.txt`, `BPMFMappings.txt`, `phrase.occ`, `exclusion.txt`)
   - CC0-1.0 OpenFormosa Common Voice 25 Traditional Chinese bigrams (`bigrams.tsv`)
   - Apache-2.0 OpenCC TC->SC dictionaries (`TWVariantsRevPhrases.txt`, `TSPhrases.txt`, `TSCharacters.txt`)
   - CC0-1.0 YuetYam Cantonese frequency & 5-stroke datasets (`jyutping.txt`, `stroke.txt`; excludes `wordshk.txt`)
-  - CC-BY-4.0 Rime Cantonese (CanCLID) character & phrase dictionaries (`jyut6ping3.chars.dict.yaml`, `jyut6ping3.words.dict.yaml`; excludes `ODbL` maps)
+  - CC-BY-4.0 Rime Cantonese (CanCLID) character & phrase dictionaries (`jyut6ping3.chars.dict.yaml`, `jyut6ping3.words.dict.yaml`; excludes `ODbL` maps and `LGPL`/`GPL` `essay-cantonese.txt`)
+  - CC-BY-4.0 Hong Kong Cantonese Corpus (`HKCanCor` `hkcancor-utf8.zip`) spoken conversational token counts
+  - CC0-1.0 Cantonese-Traditional Chinese Parallel Corpus (`CTCPC` `sents.json` via `jacksonllee/pycantonese`; excludes `MPL-2.0` `common_voice`)
+  - CC0-1.0 CanCLID Cantonese Expressions (`constructions/list3.txt`, `list4.txt`, `negation.txt`)
   - MIT Jackchows Cangjie 5 Hong Kong character table (`Cangjie5_HK.txt`)
 
 License firewall: copyleft (`LGPL-2.1+` libchewing-data, `LGPL-3.0` rime-essay /
-rime-cantonese-schemes / rime-stroke / rime-cangjie, `GPL-3.0`), non-commercial
+rime-cantonese-schemes / rime-stroke / rime-cangjie, `GPL-3.0` Cifu / essay-cantonese /
+TypeDuck essay.txt, `MPL-2.0` pycantonese/common_voice), non-commercial
 (`words.hk` / `wordshk.txt`, `CC BY-NC`), `CC-BY-SA`, `ODbL-1.0`, and legacy
 `BSD-3-Clause` upstream blobs are explicitly excluded from this MIT distribution.
 
@@ -30,8 +34,10 @@ Default mode fails fast (non-zero exit) if any pinned corpus artifact cannot be 
 
 import argparse
 import hashlib
+import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import struct
@@ -39,6 +45,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import zipfile
 
 OPENVANILLA_COMMIT = "4a5ccb74df46db6872353456acd6dae8de73651b"
 CHIAKEY_COMMIT = "53ffead237c292ae75ad3e62efb13351e0ee980a"
@@ -47,6 +54,9 @@ OPENCC_COMMIT = "4a864b33bb70ebd3254a05e332e8a8c64d3895b5"
 YUETYAM_COMMIT = "d9bcc17fa49ae3398b68cae81e2188d568f7c614"
 RIME_CANTONESE_COMMIT = "259f0e48bba840c3a2e0d117539e96937f3d89bc"
 CANGJIE5_COMMIT = "c9b64e77951cba48bdfa5de8eaedd1a908666b9b"
+HKCANCOR_COMMIT = "39aeadf920e0b5ca93d0ad7792c59e740e7bdd65"
+PYCANTONESE_CTCPC_COMMIT = "3d729c01e53f6056cb1c6c527953837e9a106147"
+CANCLID_EXPRESSIONS_COMMIT = "16a80e6c14b9f00c767dff4910b04579f8ee136c"
 # Vendored from standalone `github.com/keithligh/NewYale` (release `v1.0.0` / commit `1ac9401`, MIT compilation / CC-BY-4.0 Adapted Material).
 EXPECTED_NEWYALE_CIN_SHA256 = "96490cf63fdc0b373b754fbd6c2f7742d8b5972221b3bed51484ffe2b99e2b1a"
 
@@ -166,6 +176,36 @@ PINNED_ARTIFACTS = {
         "url": f"https://raw.githubusercontent.com/Jackchows/Cangjie5/{CANGJIE5_COMMIT}/Cangjie5_HK.txt",
         "sha256": "2339b7dfc11d6675c6efe5e1d42ace576f4663328d6ef63f6d96a90a6f5f2252",
     },
+    "hkcancor_utf8": {
+        "relpath": os.path.join("cantonese", "hkcancor-utf8.zip"),
+        "license": "CC-BY-4.0",
+        "url": f"https://raw.githubusercontent.com/fcbond/hkcancor/{HKCANCOR_COMMIT}/data/hkcancor-utf8.zip",
+        "sha256": "09223963b8756254e15353cad843f8a4b0cbc4b9223dc8a8fa27fb1cf846057e",
+    },
+    "ctcpc_sents": {
+        "relpath": os.path.join("cantonese", "ctcpc_sents.json"),
+        "license": "CC0-1.0",
+        "url": f"https://raw.githubusercontent.com/jacksonllee/pycantonese/{PYCANTONESE_CTCPC_COMMIT}/src/pycantonese/data/ctcpc/sents.json",
+        "sha256": "7538e16c0cce9016731f238062c76304a5cb1154850cb7387fbe44c9b14f60cb",
+    },
+    "canclid_expr_list3": {
+        "relpath": os.path.join("cantonese", "canclid_expressions_list3.txt"),
+        "license": "CC0-1.0",
+        "url": f"https://raw.githubusercontent.com/CanCLID/expressions/{CANCLID_EXPRESSIONS_COMMIT}/constructions/list3.txt",
+        "sha256": "b61d9326e2b3c42760f0085c4f97ecf42aa329a37bb977cce4b806abc167fe2f",
+    },
+    "canclid_expr_list4": {
+        "relpath": os.path.join("cantonese", "canclid_expressions_list4.txt"),
+        "license": "CC0-1.0",
+        "url": f"https://raw.githubusercontent.com/CanCLID/expressions/{CANCLID_EXPRESSIONS_COMMIT}/constructions/list4.txt",
+        "sha256": "f10dd20f0e7b64e001c49ebe64d1e2a90ae0bbf1d75baac3e6f06ea961d36d12",
+    },
+    "canclid_expr_negation": {
+        "relpath": os.path.join("cantonese", "canclid_expressions_negation.txt"),
+        "license": "CC0-1.0",
+        "url": f"https://raw.githubusercontent.com/CanCLID/expressions/{CANCLID_EXPRESSIONS_COMMIT}/constructions/negation.txt",
+        "sha256": "a4397637ab2ff31f9df71d2fb7203f1fa3895925252e66e287abf53c2937c95b",
+    },
 }
 
 
@@ -216,6 +256,79 @@ def fetch_verified_artifact(cache_dir: str, spec: dict) -> str:
         sf.write(f"{expected_sha}  {os.path.basename(dest_path)}\n")
     print(f"[BuildDatabase] Verified SHA-256 ({actual_sha[:12]}...): {spec['relpath']}")
     return dest_path
+
+
+def _is_cjk_char(ch: str) -> bool:
+    u = ord(ch)
+    return (
+        0x4E00 <= u <= 0x9FFF
+        or 0x3400 <= u <= 0x4DBF
+        or 0xF900 <= u <= 0xFAFF
+        or 0x20000 <= u <= 0x323AF
+    )
+
+
+def prepare_hkcancor_tsv(zip_path: str, out_tsv_path: str) -> None:
+    """Deterministically extracts HKCanCor spoken multi-char Cantonese token counts to TSV."""
+    syl_re = re.compile(r"[a-z]+[1-6]")
+    counts: dict[tuple[str, str], int] = {}
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        utf8_members = sorted(
+            n for n in zf.namelist() if n.startswith("utf8/") and not n.endswith("/")
+        )
+        for name in utf8_members:
+            text = zf.read(name).decode("utf-8", errors="replace")
+            in_sent_tag = False
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line == "<sent_tag>":
+                    in_sent_tag = True
+                    continue
+                if line == "</sent_tag>":
+                    in_sent_tag = False
+                    continue
+                if not in_sent_tag:
+                    continue
+                parts = line.split("/")
+                if len(parts) < 3:
+                    continue
+                word = parts[0].strip()
+                pron = parts[2].strip().lower()
+                if not (2 <= len(word) <= 6) or not all(_is_cjk_char(c) for c in word):
+                    continue
+                syls = syl_re.findall(pron)
+                if len(syls) != len(word):
+                    continue
+                key = (word, " ".join(syls))
+                counts[key] = counts.get(key, 0) + 1
+    tmp_path = out_tsv_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as out:
+        for (word, spaced_jp), cnt in sorted(counts.items()):
+            out.write(f"{word}\t{spaced_jp}\t{cnt}\n")
+    os.replace(tmp_path, out_tsv_path)
+    print(f"[BuildDatabase] Prepared HKCanCor spoken tokens: {len(counts):,} multi-char entries")
+
+
+def prepare_ctcpc_lines(json_path: str, out_txt_path: str) -> None:
+    """Deterministically writes CTCPC spoken Cantonese sentences as one UTF-8 line per sentence."""
+    with open(json_path, "r", encoding="utf-8") as jf:
+        sents = json.load(jf)
+    if not isinstance(sents, list) or len(sents) < 10000:
+        raise RuntimeError(f"Unexpected CTCPC JSON payload in {json_path}")
+    tmp_path = out_txt_path + ".tmp"
+    written = 0
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as out:
+        for item in sents:
+            if not isinstance(item, str):
+                continue
+            cleaned = item.replace("\r", " ").replace("\n", " ").strip()
+            if cleaned:
+                out.write(cleaned + "\n")
+                written += 1
+    os.replace(tmp_path, out_txt_path)
+    print(f"[BuildDatabase] Prepared CTCPC spoken sentences: {written:,} lines")
 
 
 def fnv1a64(data: bytes) -> int:
@@ -283,7 +396,7 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
         ci_anchor_count = cur.execute(
             "SELECT COUNT(*) FROM unigrams WHERE qstring LIKE '@CI:%'"
         ).fetchone()[0]
-        min_ci_rows = 15 if from_source_only else 15000
+        min_ci_rows = 25 if from_source_only else 90000
         if ci_anchor_count < min_ci_rows:
             raise RuntimeError(
                 f"Cooked lexicon missing Cantonese '@CI:%' anchor index: {ci_anchor_count} rows (minimum {min_ci_rows})"
@@ -309,6 +422,38 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
             raise RuntimeError(
                 f"@CI:zhj must contain '張學友\\tzoeng-hok-jau', found {ci_zhj}"
             )
+        for ci_q, ci_val in (
+            ("@CI:sg", "收工\tsau-gung"),
+            ("@CI:cs", "吹水\tceoi-seoi"),
+            ("@CI:md", "埋單\tmaai-daan"),
+            ("@CI:dnc", "凍檸茶\tdung-ning-caa"),
+            ("@CI:sds", "西多士\tsai-do-si"),
+            ("@CI:Nm", "外賣\tngoi-maai"),
+            ("@CI:hh", "紅磡\thung-ham"),
+            ("@CI:zd", "佐敦\tzo-deon"),
+            ("@CI:zsz", "尖沙咀\tzim-saa-zeoi"),
+            ("@CI:ssb", "深水埗\tsam-seoi-bou"),
+            ("@CI:zGo", "將軍澳\tzoeng-gwan-ou"),
+        ):
+            found = cur.execute(
+                "SELECT COUNT(*) FROM unigrams WHERE qstring = ? AND current = ?",
+                (ci_q, ci_val),
+            ).fetchone()[0]
+            if found != 1:
+                raise RuntimeError(
+                    f"{ci_q} must contain {ci_val!r}, found {found}"
+                )
+        if not from_source_only:
+            sg_top10 = [
+                r[0]
+                for r in cur.execute(
+                    "SELECT current FROM unigrams WHERE qstring = '@CI:sg' ORDER BY probability DESC LIMIT 10"
+                ).fetchall()
+            ]
+            if "收工\tsau-gung" not in sg_top10:
+                raise RuntimeError(
+                    f"@CI:sg must include '收工\\tsau-gung' in top 10, got {sg_top10}"
+                )
         assoc_m = cur.execute(
             "SELECT data FROM associated_phrases WHERE headchar = '唔'"
         ).fetchone()
@@ -373,7 +518,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Output path for KeyKey.db")
     parser.add_argument("--klm-output", default=None, help="Output path for KeyKeyLexicon.klm")
     parser.add_argument("--cache-dir", default=None, help="Cache directory for pinned corpus artifacts")
-    parser.add_argument("--version", default="1.0.21-win11-2026", help="Cooked lexicon version string")
+    parser.add_argument("--version", default="1.0.22-win11-2026", help="Cooked lexicon version string")
     parser.add_argument("--from-source-only", action="store_true", help="Skip network corpus; cook strictly from built-in MIT fallback tables")
     args = parser.parse_args()
 
@@ -466,9 +611,23 @@ def main() -> int:
                 "rime_cantonese_chars",
                 "rime_cantonese_words",
                 "cangjie5_hk",
+                "hkcancor_utf8",
+                "ctcpc_sents",
+                "canclid_expr_list3",
+                "canclid_expr_list4",
+                "canclid_expr_negation",
             )
         ):
-            extra_flags.extend(["--cantonese-dir", os.path.join(cache_dir, "cantonese")])
+            cantonese_cache_dir = os.path.join(cache_dir, "cantonese")
+            prepare_hkcancor_tsv(
+                fetched["hkcancor_utf8"],
+                os.path.join(cantonese_cache_dir, "hkcancor_tokens.tsv"),
+            )
+            prepare_ctcpc_lines(
+                fetched["ctcpc_sents"],
+                os.path.join(cantonese_cache_dir, "ctcpc_sents.txt"),
+            )
+            extra_flags.extend(["--cantonese-dir", cantonese_cache_dir])
 
         if len(extra_flags) != 10:
             print(

@@ -2,7 +2,7 @@
 
 KeyKeyWin is distributed under the **MIT License** (see `LICENSE.txt`).
 
-KeyKeyWin enforces a strict permissive-only license firewall for all source code, bundled `.cin` tables, and cooked linguistic lexicons (`KeyKey.db` and `KeyKeyLexicon.klm`). Every upstream corpus artifact is a plain-text dataset pinned by exact Git commit SHA and verified by SHA-256 digest in `Tools/BuildDatabase.py` (19 pinned upstream artifacts across 7 permissive upstream sources plus Keith Li's bundled `DataTables/Relaxhk.cin` under MIT and `DataTables/NewYale.cin` under MIT compilation / CC-BY-4.0 Adapted Material; zero `BSD-3-Clause` code or binary blobs).
+KeyKeyWin enforces a strict permissive-only license firewall for all source code, bundled `.cin` tables, and cooked linguistic lexicons (`KeyKey.db` and `KeyKeyLexicon.klm`). Every upstream corpus artifact is a plain-text or archive dataset pinned by exact Git commit SHA and verified by SHA-256 digest in `Tools/BuildDatabase.py` (24 pinned upstream artifacts across 10 permissive upstream sources, plus the inline WHATWG HKSCS-2016 `CC0-1.0` table and Keith Li's bundled `DataTables/Relaxhk.cin` under MIT and `DataTables/NewYale.cin` under MIT compilation / CC-BY-4.0 Adapted Material; zero `BSD-3-Clause` code or binary blobs).
 
 ---
 
@@ -54,7 +54,7 @@ SOFTWARE.
 - **License:** Creative Commons Attribution 4.0 International (CC BY 4.0)
   - License text: https://creativecommons.org/licenses/by/4.0/
 - **Changes Made:** Filtered and normalized into canonical Jyutping unigram, tone-indexed, initial-abbreviation, reverse-lookup, and compound bigram records inside KeyKeyWin's `KeyKey.db` and `KeyKeyLexicon.klm` databases.
-- **Explicit Exclusions:** `jyut6ping3.maps.dict.yaml` (`ODbL-1.0`), `essay-cantonese.txt`, `jyut6ping3.phrase.dict.yaml`, and `CanCLID/rime-cantonese-schemes` (`LGPL-3.0`) are **NOT** included or used.
+- **Explicit Exclusions:** `jyut6ping3.maps.dict.yaml` (`ODbL-1.0`), `essay-cantonese.txt` (`LGPL-3.0` + `GPL-3.0` lineage), `TypeDuck-HK/schema` `essay.txt` (renamed `essay-cantonese.txt` lineage), `jyut6ping3.phrase.dict.yaml`, and `CanCLID/rime-cantonese-schemes` (`LGPL-3.0`) are **NOT** included or used.
 
 ---
 
@@ -251,10 +251,44 @@ END OF TERMS AND CONDITIONS
 
 ---
 
-## 10. Explicitly Excluded Non-Permissive / Legacy Sources
+## 10. Spoken Hong Kong Cantonese Corpora (`HKCanCor`, `CTCPC`, `CanCLID/expressions`)
+
+### 10a. Hong Kong Cantonese Corpus (`HKCanCor`, `CC-BY-4.0`)
+
+- **Upstream:** `fcbond/hkcancor` (commit `39aeadf920e0b5ca93d0ad7792c59e740e7bdd65`)
+- **Files Used:**
+  - `data/hkcancor-utf8.zip` (SHA-256: `09223963b8756254e15353cad843f8a4b0cbc4b9223dc8a8fa27fb1cf846057e`)
+- **Copyright / Attribution:** Kang Kwong Luke, Wong May Lai-yin, Francis Bond, and HKCanCor contributors.
+- **License:** Creative Commons Attribution 4.0 International (CC BY 4.0)
+  - License text: https://creativecommons.org/licenses/by/4.0/
+- **Changes Made:** Parsed conversational word-segmented Jyutping token counts to calibrate spoken Hong Kong Cantonese phrase probabilities and `@CI:` initial-abbreviation rankings inside `KeyKey.db` and `KeyKeyLexicon.klm`.
+
+### 10b. Cantonese-Traditional Chinese Parallel Corpus (`CTCPC`, `CC0-1.0`)
+
+- **Upstream:** `raptorkwok/cantonese-traditional-chinese-parallel-corpus` (mirrored in `jacksonllee/pycantonese`, commit `3d729c01e53f6056cb1c6c527953837e9a106147`)
+- **Files Used (Strictly Single-File SHA-256 Pin):**
+  - `src/pycantonese/data/ctcpc/sents.json` (SHA-256: `7538e16c0cce9016731f238062c76304a5cb1154850cb7387fbe44c9b14f60cb`)
+- **License:** CC0 1.0 Universal (Public Domain Dedication)
+  - License text: https://creativecommons.org/publicdomain/zero/1.0/
+- **Explicit Exclusions:** `jacksonllee/pycantonese` `src/pycantonese/data/common_voice` (`MPL-2.0`) is **NOT** downloaded, inspected by the cooker, or included.
+
+### 10c. CanCLID Cantonese Expressions (`CanCLID/expressions`, `CC0-1.0`)
+
+- **Upstream:** `CanCLID/expressions` (commit `16a80e6c14b9f00c767dff4910b04579f8ee136c`)
+- **Files Used:**
+  - `constructions/list3.txt` (SHA-256: `b61d9326e2b3c42760f0085c4f97ecf42aa329a37bb977cce4b806abc167fe2f`)
+  - `constructions/list4.txt` (SHA-256: `f10dd20f0e7b64e001c49ebe64d1e2a90ae0bbf1d75baac3e6f06ea961d36d12`)
+  - `constructions/negation.txt` (SHA-256: `a4397637ab2ff31f9df71d2fb7203f1fa3895925252e66e287abf53c2937c95b`)
+- **License:** CC0 1.0 Universal (Public Domain Dedication)
+  - License text: https://creativecommons.org/publicdomain/zero/1.0/
+
+---
+
+## 11. Explicitly Excluded Non-Permissive / Legacy Sources
 
 The following upstream datasets and repositories are **strictly excluded** from KeyKeyWin to maintain clean **MIT** redistribution compatibility:
 - Legacy `BSD-3-Clause` upstream archives and binary seed blobs (no legacy source trees or `KeyKeySource.db` files are included).
-- `LGPL-3.0` / `LGPL-2.1+` / `GPL-3.0`: `CanCLID/rime-cantonese-schemes`, `rime/rime-stroke`, `rime/rime-cangjie`, `rime/rime-essay`, `chewing/libchewing-data`.
+- `LGPL-3.0` / `LGPL-2.1+` / `GPL-3.0`: `CanCLID/rime-cantonese-schemes`, `rime/rime-stroke`, `rime/rime-cangjie`, `rime/rime-essay`, `rime/rime-cantonese` `essay-cantonese.txt`, `TypeDuck-HK/schema` `essay.txt`, `gwinterstein/Cifu`, `chewing/libchewing-data`.
+- `MPL-2.0`: `jacksonllee/pycantonese` `src/pycantonese/data/common_voice`.
 - `ODbL-1.0`: `rime/rime-cantonese` `jyut6ping3.maps.dict.yaml`, `chiakich/ChiaKey-Lexicon` `chiaki-tw-homophone-bigram-clean` sibling folder.
 - Non-Commercial / Share-Alike: `words.hk` (`wordshk.txt`), `chiakich/ChiaKey-Lexicon` `chiaki-tw-homophone-bigram` and `chiaki-tw-pmi-bigram` sibling folders, `CC BY-NC`, `CC BY-SA`.

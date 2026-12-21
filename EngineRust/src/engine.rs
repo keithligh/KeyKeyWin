@@ -156,6 +156,7 @@ struct SmartCantoneseConfig {
     scheme: CantoneseScheme,
     fuzzy_lazy_sounds: bool,
     enable_phonological_abbreviations: bool,
+    enable_mixed_phonological_abbreviations: bool,
     selection_keys: Vec<char>,
     buffer_size: usize,
     show_candidate_list_with_space: bool,
@@ -175,6 +176,7 @@ impl Default for SmartCantoneseConfig {
             scheme: CantoneseScheme::NewYale,
             fuzzy_lazy_sounds: false,
             enable_phonological_abbreviations: false,
+            enable_mixed_phonological_abbreviations: false,
             selection_keys: "1234567890".chars().collect(),
             buffer_size: 15,
             show_candidate_list_with_space: false,
@@ -901,6 +903,8 @@ impl EngineRuntime {
             cfg.fuzzy_lazy_sounds = root.get_bool("FuzzyLazySounds", false);
             cfg.enable_phonological_abbreviations =
                 root.get_bool("EnablePhonologicalAbbreviations", false);
+            cfg.enable_mixed_phonological_abbreviations =
+                root.get_bool("EnableMixedPhonologicalAbbreviations", false);
             if let Some(sk) = root.get_str("CandidateSelectionKeys") {
                 let chars: Vec<char> = sk.chars().collect();
                 if chars.len() >= 4 {
@@ -2135,6 +2139,9 @@ impl EngineSession {
                 );
                 self.cantonese
                     .set_phonological_abbreviations(cfg.enable_phonological_abbreviations);
+                self.cantonese.set_mixed_phonological_abbreviations(
+                    cfg.enable_mixed_phonological_abbreviations,
+                );
             }
             "SmartMandarin" => {
                 let cfg = rt.smart_mandarin_config();
@@ -3375,6 +3382,7 @@ impl EngineSession {
                     true,
                 );
                 probe.set_phonological_abbreviations(false);
+                probe.set_mixed_phonological_abbreviations(false);
                 for ch in canto_q.chars() {
                     if ch.is_ascii_alphanumeric() || ch == '\'' {
                         probe.insert_key_char(ch, &rt.lexicon, &rt.user_cache);
@@ -8031,6 +8039,35 @@ aA 大小混合
                 && !ok_ycyun.candidates.iter().any(|c| c.starts_with("創業青年")),
             "OneKey `ycyun` under Yale must disable @CI: and fall through to Jyutping 村, got: {:?}",
             ok_ycyun.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        // Verify independent `EnableMixedPhonologicalAbbreviations` plist loading (default OFF,
+        // opt-in ON decodes `hgong` -> `香港` without enabling pure all-onset `mgs` -> `唔該晒`).
+        assert!(!rt.smart_cantonese_config().enable_mixed_phonological_abbreviations);
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>EnablePhonologicalAbbreviations</key><string>false</string><key>EnableMixedPhonologicalAbbreviations</key><string>true</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        assert!(rt.smart_cantonese_config().enable_mixed_phonological_abbreviations);
+        assert!(!rt.smart_cantonese_config().enable_phonological_abbreviations);
+        let mut mixed_mgs = StepSnapshot::default();
+        for b in b"mgs" {
+            mixed_mgs = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_ne!(
+            mixed_mgs.composing_text, "唔該晒",
+            "EnableMixedPhonologicalAbbreviations alone must not decode pure all-onset `mgs`"
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        let mut mixed_hk = StepSnapshot::default();
+        for b in b"hgong" {
+            mixed_hk = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(
+            mixed_hk.composing_text, "香港",
+            "EnableMixedPhonologicalAbbreviations=true must decode `hgong` -> `香港`"
         );
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         fs::write(

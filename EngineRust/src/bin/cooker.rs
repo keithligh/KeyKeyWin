@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.21-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.22-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -2026,19 +2026,26 @@ fn cook_cantonese_and_hk_tables(
     cj3_fallback: &CinTable,
     unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
     bigrams: &mut BTreeMap<(String, String, String), (String, f32)>,
-) -> Result<Vec<(CinTable, bool)>, String> {
+) -> Result<(Vec<(CinTable, bool)>, HashMap<String, u32>), String> {
     let mut hk_char_rank: HashMap<String, usize> = HashMap::with_capacity(24_000);
     let mut rev_readings: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut phrase_tones: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    let mut extra_spoken_phrase_tones: Vec<(String, String, Vec<Option<u8>>)> = Vec::new();
+    let mut spoken_word_hits: HashMap<String, u32> = HashMap::with_capacity(32_000);
     let mut canto_derived_bigrams: Vec<(f32, String, String, String, String, f32)> = Vec::new();
 
-    let mut push_rev = |ch: &str, toned: &str| {
+    fn push_rev(rev_readings: &mut BTreeMap<String, Vec<String>>, ch: &str, toned: &str) {
         let list = rev_readings.entry(ch.to_string()).or_default();
         if list.len() < 8 && !list.iter().any(|x| x == toned) {
             list.push(toned.to_string());
         }
-    };
-    let mut record_phrase_tones = |bk: &str, word: &str, tones: &[Option<u8>]| {
+    }
+    fn record_phrase_tones(
+        phrase_tones: &mut BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+        bk: &str,
+        word: &str,
+        tones: &[Option<u8>],
+    ) {
         if word.chars().any(|c| c.is_ascii_whitespace() || c == ':' || c == '/') {
             return;
         }
@@ -2055,7 +2062,7 @@ fn cook_cantonese_and_hk_tables(
             .entry(word.to_string())
             .or_default()
             .insert(ts);
-    };
+    }
 
     let mut canto_chars_added = 0usize;
     let mut canto_phrases_added = 0usize;
@@ -2134,7 +2141,7 @@ fn cook_cantonese_and_hk_tables(
                         let tk = format!("{CANTONESE_TONED_PREFIX}{}{t}", bases[0]);
                         insert_unigram_max(unigrams, &tk, word, score, -0.30);
                         let toned = format!("{}{t}", bases[0]);
-                        push_rev(word, &toned);
+                        push_rev(&mut rev_readings, word, &toned);
                     }
                     canto_chars_added += 1;
                 } else {
@@ -2146,7 +2153,7 @@ fn cook_cantonese_and_hk_tables(
                     let bk = bases.join("-");
                     let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
                     insert_unigram_max(unigrams, &q, word, score, -0.25);
-                    record_phrase_tones(&bk, word, &tones);
+                    record_phrase_tones(&mut phrase_tones, &bk, word, &tones);
                     canto_phrases_added += 1;
 
                     // Extract contextual compound bigrams from top 3..=4-char Cantonese phrases.
@@ -2254,7 +2261,7 @@ fn cook_cantonese_and_hk_tables(
                 if let Some(t) = tone_opt {
                     let tk = format!("{CANTONESE_TONED_PREFIX}{base}{t}");
                     insert_unigram_max(unigrams, &tk, ch, gap_score, -0.30);
-                    push_rev(ch, &format!("{base}{t}"));
+                    push_rev(&mut rev_readings, ch, &format!("{base}{t}"));
                 }
                 added += 1;
             }
@@ -2341,11 +2348,382 @@ fn cook_cantonese_and_hk_tables(
                 let bk = bases.join("-");
                 let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
                 insert_unigram_max(unigrams, &q, word, gap_score, -0.25);
-                record_phrase_tones(&bk, word, &tones);
+                record_phrase_tones(&mut phrase_tones, &bk, word, &tones);
                 added += 1;
             }
             println!("[KeyKeyDbCooker] Merged Rime Cantonese words (CC-BY-4.0): {added} rows");
         }
+
+        // 3b. CanCLID/expressions (CC0-1.0) — curated HK colloquial nouns, classifiers & negations
+        let mut expr_added = 0usize;
+        let expr_list3 = dir.join("canclid_expressions_list3.txt");
+        if expr_list3.is_file() {
+            let text = fs::read_to_string(&expr_list3)
+                .map_err(|e| format!("read canclid_expressions_list3.txt: {e}"))?;
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((jp_col, raw_word)) = line.split_once('\t') else {
+                    continue;
+                };
+                let raw_word = raw_word.trim();
+                if raw_word.is_empty()
+                    || contains_legacy_brand(raw_word)
+                    || is_private_use_tofu(raw_word)
+                {
+                    continue;
+                }
+                let word_nfc = normalize_nfc(raw_word);
+                let word = word_nfc.as_str();
+                let chars: Vec<char> = word.chars().collect();
+                let syls: Vec<&str> = jp_col.split_whitespace().collect();
+                if chars.len() < 2
+                    || chars.len() > 6
+                    || syls.len() != chars.len()
+                    || !chars.iter().all(|&c| is_cjk_char(c))
+                {
+                    continue;
+                }
+                let mut bases = Vec::with_capacity(chars.len());
+                let mut tones = Vec::with_capacity(chars.len());
+                let mut valid = true;
+                for tok in syls {
+                    if let Some((b, t)) = split_jyutping_syllable(tok) {
+                        bases.push(b);
+                        tones.push(t);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    let bk = bases.join("-");
+                    let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
+                    insert_unigram_max(unigrams, &q, word, -4.35, -0.25);
+                    extra_spoken_phrase_tones.push((bk, word.to_string(), tones));
+                    expr_added += 1;
+                }
+            }
+        }
+        let expr_list4 = dir.join("canclid_expressions_list4.txt");
+        if expr_list4.is_file() {
+            let text = fs::read_to_string(&expr_list4)
+                .map_err(|e| format!("read canclid_expressions_list4.txt: {e}"))?;
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() < 3 {
+                    continue;
+                }
+                let clf = normalize_nfc(cols[0].trim());
+                let noun = normalize_nfc(cols[1].trim());
+                let noun_syls: Vec<&str> = cols[2].split_whitespace().collect();
+                if clf.chars().count() != 1 || noun.is_empty() {
+                    continue;
+                }
+                let Some(clf_toned) = rev_readings.get(&clf).and_then(|v| v.first()) else {
+                    continue;
+                };
+                let Some((clf_b, clf_t)) = split_jyutping_syllable(clf_toned) else {
+                    continue;
+                };
+                let word_nfc = normalize_nfc(&format!("{clf}{noun}"));
+                let word = word_nfc.as_str();
+                let chars: Vec<char> = word.chars().collect();
+                if chars.len() < 2
+                    || chars.len() > 6
+                    || noun_syls.len() + 1 != chars.len()
+                    || !chars.iter().all(|&c| is_cjk_char(c))
+                    || contains_legacy_brand(word)
+                    || is_private_use_tofu(word)
+                {
+                    continue;
+                }
+                let mut bases = Vec::with_capacity(chars.len());
+                let mut tones = Vec::with_capacity(chars.len());
+                bases.push(clf_b);
+                tones.push(clf_t);
+                let mut valid = true;
+                for tok in noun_syls {
+                    if let Some((b, t)) = split_jyutping_syllable(tok) {
+                        bases.push(b);
+                        tones.push(t);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    let bk = bases.join("-");
+                    let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
+                    insert_unigram_max(unigrams, &q, word, -4.35, -0.25);
+                    extra_spoken_phrase_tones.push((bk, word.to_string(), tones));
+                    expr_added += 1;
+                }
+            }
+        }
+        let expr_neg = dir.join("canclid_expressions_negation.txt");
+        if expr_neg.is_file() {
+            let text = fs::read_to_string(&expr_neg)
+                .map_err(|e| format!("read canclid_expressions_negation.txt: {e}"))?;
+            let mut active_head: Option<(char, &str, u8)> = None;
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(tag) = line.strip_prefix('#') {
+                    match tag.trim() {
+                        "mou4" => active_head = Some(('無', "mou", 4)),
+                        "mou5" => active_head = Some(('冇', "mou", 5)),
+                        _ => {}
+                    }
+                    continue;
+                }
+                let Some((head_ch, head_base, head_tone)) = active_head else {
+                    continue;
+                };
+                let word_nfc = normalize_nfc(line);
+                let word = word_nfc.as_str();
+                let chars: Vec<char> = word.chars().collect();
+                if chars.len() < 2
+                    || chars.len() > 6
+                    || chars[0] != head_ch
+                    || !chars.iter().all(|&c| is_cjk_char(c))
+                    || contains_legacy_brand(word)
+                    || is_private_use_tofu(word)
+                {
+                    continue;
+                }
+                let mut bases = Vec::with_capacity(chars.len());
+                let mut tones = Vec::with_capacity(chars.len());
+                bases.push(head_base.to_string());
+                tones.push(Some(head_tone));
+                let mut valid = true;
+                for &ch in &chars[1..] {
+                    let ch_s = ch.to_string();
+                    if let Some((b, t)) = rev_readings
+                        .get(&ch_s)
+                        .and_then(|v| v.first())
+                        .and_then(|r| split_jyutping_syllable(r))
+                    {
+                        bases.push(b);
+                        tones.push(t);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    let bk = bases.join("-");
+                    let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
+                    insert_unigram_max(unigrams, &q, word, -4.30, -0.25);
+                    extra_spoken_phrase_tones.push((bk, word.to_string(), tones));
+                    expr_added += 1;
+                }
+            }
+        }
+
+        // 3c. HKCanCor conversational spoken token counts (CC-BY-4.0, 4x human-segmented weight)
+        let mut hkcancor_added = 0usize;
+        let hkcancor_tsv = dir.join("hkcancor_tokens.tsv");
+        if hkcancor_tsv.is_file() {
+            let text = fs::read_to_string(&hkcancor_tsv)
+                .map_err(|e| format!("read hkcancor_tokens.tsv: {e}"))?;
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() < 3 {
+                    continue;
+                }
+                let raw_word = cols[0].trim();
+                let Ok(cnt) = cols[2].trim().parse::<u32>() else {
+                    continue;
+                };
+                if cnt == 0
+                    || raw_word.is_empty()
+                    || contains_legacy_brand(raw_word)
+                    || is_private_use_tofu(raw_word)
+                {
+                    continue;
+                }
+                let word_nfc = normalize_nfc(raw_word);
+                let word = word_nfc.as_str();
+                let chars: Vec<char> = word.chars().collect();
+                let syls: Vec<&str> = cols[1].split_whitespace().collect();
+                if chars.len() < 2
+                    || chars.len() > 6
+                    || syls.len() != chars.len()
+                    || !chars.iter().all(|&c| is_cjk_char(c))
+                {
+                    continue;
+                }
+                let mut bases = Vec::with_capacity(chars.len());
+                let mut tones = Vec::with_capacity(chars.len());
+                let mut valid = true;
+                for tok in syls {
+                    if let Some((b, t)) = split_jyutping_syllable(tok) {
+                        bases.push(b);
+                        tones.push(t);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    let bk = bases.join("-");
+                    let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
+                    insert_unigram_max(unigrams, &q, word, -4.60, -0.25);
+                    extra_spoken_phrase_tones.push((bk, word.to_string(), tones));
+                    *spoken_word_hits.entry(word.to_string()).or_insert(0) = spoken_word_hits
+                        .get(word)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_add(cnt.saturating_mul(4));
+                    hkcancor_added += 1;
+                }
+            }
+        }
+
+        // 3d. CTCPC spoken Hong Kong Cantonese sentences (CC0-1.0) counted via left-to-right
+        //     Longest-Match (MaxMatch, len 6..=2) over known multi-char Cantonese phrases so
+        //     longer spoken compounds (`香港人`, `唔好意思`) never falsely inflate boundary sub-words.
+        let mut ctcpc_matches = 0usize;
+        let ctcpc_path = dir.join("ctcpc_sents.txt");
+        if ctcpc_path.is_file() {
+            let mut known_canto_words: HashSet<String> = HashSet::with_capacity(140_000);
+            for (q, bucket) in unigrams.iter() {
+                let Some(bk) = q.strip_prefix(CANTONESE_KEY_PREFIX) else {
+                    continue;
+                };
+                if bk.starts_with("@ny:") || !bk.contains('-') {
+                    continue;
+                }
+                for word in bucket.keys() {
+                    let clen = word.chars().count();
+                    if (2..=6).contains(&clen) && word.chars().all(is_cjk_char) {
+                        known_canto_words.insert(word.clone());
+                    }
+                }
+            }
+            let text = fs::read_to_string(&ctcpc_path)
+                .map_err(|e| format!("read ctcpc_sents.txt: {e}"))?;
+            let mut cjk_run: Vec<char> = Vec::with_capacity(64);
+            let mut cand_buf = String::with_capacity(24);
+            let mut flush_run = |run: &mut Vec<char>,
+                                 known: &HashSet<String>,
+                                 hits: &mut HashMap<String, u32>,
+                                 total: &mut usize| {
+                if run.len() >= 2 {
+                    let mut idx = 0usize;
+                    while idx < run.len() {
+                        let max_l = 6usize.min(run.len() - idx);
+                        let mut matched = false;
+                        for len in (2..=max_l).rev() {
+                            cand_buf.clear();
+                            for &c in &run[idx..idx + len] {
+                                cand_buf.push(c);
+                            }
+                            if known.contains(&cand_buf) {
+                                let cur = hits.get(&cand_buf).copied().unwrap_or(0);
+                                if cur == 0 {
+                                    hits.insert(cand_buf.clone(), 1);
+                                } else if let Some(slot) = hits.get_mut(&cand_buf) {
+                                    *slot = slot.saturating_add(1);
+                                }
+                                *total += 1;
+                                idx += len;
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if !matched {
+                            idx += 1;
+                        }
+                    }
+                }
+                run.clear();
+            };
+            for ch in text.chars() {
+                if is_cjk_char(ch) {
+                    cjk_run.push(ch);
+                } else if !cjk_run.is_empty() {
+                    flush_run(&mut cjk_run, &known_canto_words, &mut spoken_word_hits, &mut ctcpc_matches);
+                }
+            }
+            if !cjk_run.is_empty() {
+                flush_run(&mut cjk_run, &known_canto_words, &mut spoken_word_hits, &mut ctcpc_matches);
+            }
+        }
+
+        // 3e. Dominant-reading spoken-HK frequency promotion (`hits >= 2` noise floor;
+        //     only promotes readings within 0.45 log10 of each word's best existing reading).
+        let mut spoken_promoted = 0usize;
+        if !spoken_word_hits.is_empty() {
+            let mut max_word_prob: HashMap<String, f32> = HashMap::with_capacity(140_000);
+            for (q, bucket) in unigrams.iter() {
+                let Some(bk) = q.strip_prefix(CANTONESE_KEY_PREFIX) else {
+                    continue;
+                };
+                if bk.starts_with("@ny:") || !bk.contains('-') {
+                    continue;
+                }
+                for (word, &(prob, _)) in bucket {
+                    max_word_prob
+                        .entry(word.clone())
+                        .and_modify(|m| {
+                            if prob > *m {
+                                *m = prob;
+                            }
+                        })
+                        .or_insert(prob);
+                }
+            }
+            for (q, bucket) in unigrams.iter_mut() {
+                let Some(bk) = q.strip_prefix(CANTONESE_KEY_PREFIX) else {
+                    continue;
+                };
+                if bk.starts_with("@ny:") || !bk.contains('-') {
+                    continue;
+                }
+                for (word, (prob, _)) in bucket.iter_mut() {
+                    let Some(&hits) = spoken_word_hits.get(word) else {
+                        continue;
+                    };
+                    if hits < 2 {
+                        continue;
+                    }
+                    let max_p = max_word_prob.get(word).copied().unwrap_or(*prob);
+                    if *prob < max_p - 0.45 {
+                        continue;
+                    }
+                    let char_len = word.chars().count();
+                    let len_bonus = 0.12 * (char_len.saturating_sub(2) as f32);
+                    // Cap `@C:` spoken promotion strictly at `-4.20` (below `-4.15 = -5.00 + 0.85`
+                    // `DEFERRED_HIGH_CONF_PROMOTE_FLOOR` and below `ESSENTIAL_CANTO_PHRASES` `-1.85..-2.40`)
+                    // so spoken HK phrases rise cleanly above unweighted Rime words (`-5.70`) without
+                    // hijacking single-syllable Page-1 lists (`moh`/`pak`/`pan`) or `yiga -> 依家`.
+                    // Full conversational ranking (`-4.45..-2.25`) is applied inside `@CI:` below.
+                    let spoken_floor = (-5.20 + 0.45 * ((hits as f32) + 1.0).log10() + len_bonus)
+                        .clamp(-5.15, -4.20);
+                    if spoken_floor > *prob {
+                        *prob = spoken_floor;
+                        spoken_promoted += 1;
+                    }
+                }
+            }
+        }
+        println!(
+            "[KeyKeyDbCooker] Spoken-HK enrichment (CanCLID/expressions CC0-1.0={expr_added}, HKCanCor CC-BY-4.0={hkcancor_added}, CTCPC CC0-1.0 matches={ctcpc_matches}, promoted={spoken_promoted})"
+        );
     }
 
     // 4. Essential Hong Kong Cantonese baseline (guarantees online quality floor & offline `--from-source-only` support)
@@ -2379,6 +2757,23 @@ fn cook_cantonese_and_hk_tables(
         ("九", "gau2", -2.75), ("龍", "lung4", -2.85), ("新", "san1", -2.68), ("界", "gaai3", -2.82),
         ("㗎", "gaa3", -2.75), ("喎", "wo3", -2.82), ("囉", "lo1", -2.80), ("啫", "ze1", -2.85),
         ("啩", "gwaa3", -2.95), ("邨", "cyun1", -2.95), ("埗", "bou2", -3.05),
+        ("收", "sau1", -2.85), ("吹", "ceoi1", -2.95), ("埋", "maai4", -2.85), ("單", "daan1", -2.85),
+        ("車", "ce1", -2.75), ("塞", "sak1", -3.05), ("打", "daa2", -2.75), ("風", "fung1", -2.85),
+        ("堂", "tong4", -2.95), ("外", "ngoi6", -2.80), ("賣", "maai6", -2.85), ("巴", "baa1", -2.95),
+        ("鐵", "tit3", -2.95), ("密", "mat6", -3.00), ("碼", "maa5", -3.00), ("宵", "siu1", -3.10),
+        ("夜", "je6", -2.90), ("早", "zou2", -2.85), ("唞", "tau2", -3.15), ("執", "zap1", -2.95),
+        ("笠", "lap1", -3.15), ("傾", "king1", -2.95), ("偈", "gai2", -3.10), ("凍", "dung3", -2.95),
+        ("檸", "ning4", -3.10), ("西", "sai1", -2.80), ("士", "si2", -2.95), ("菠", "bo1", -3.15),
+        ("蘿", "lo4", -3.15), ("油", "jau2", -2.95), ("紅", "hung4", -2.85), ("磡", "ham3", -3.15),
+        ("佐", "zo2", -3.05), ("敦", "deon1", -3.05), ("天", "tin1", -2.75), ("圍", "wai4", -2.95),
+        ("麻", "maa4", -3.05), ("地", "dei2", -2.75),
+        ("尖", "zim1", -2.95), ("沙", "saa1", -2.85), ("咀", "zeoi2", -3.05), ("深", "sam1", -2.85),
+        ("將", "zoeng1", -2.80), ("軍", "gwan1", -2.95), ("澳", "ou3", -2.95), ("觀", "gun1", -2.95),
+        ("塘", "tong4", -3.00), ("荃", "cyun4", -3.15), ("灣", "waan1", -2.85), ("銅", "tung4", -3.05),
+        ("鑼", "lo4", -3.15), ("青", "cing1", -2.90), ("衣", "ji1", -2.95), ("貢", "gung3", -3.10),
+        ("薄", "bok6", -3.05), ("扶", "fu4", -3.10), ("林", "lam4", -2.95), ("慈", "ci4", -3.10),
+        ("雲", "wan4", -2.95), ("山", "saan1", -2.80), ("土", "tou2", -2.95), ("瓜", "gwaa1", -3.05),
+        ("角", "gok3", -2.90), ("埔", "bou3", -3.05),
     ];
     for (idx, &(ch, toned, sc)) in ESSENTIAL_CANTO_CHARS.iter().enumerate() {
         let floor_rank = idx + 120;
@@ -2395,7 +2790,7 @@ fn cook_cantonese_and_hk_tables(
             insert_unigram_floor(unigrams, &q, ch, sc, -0.30);
             let tk = format!("{CANTONESE_TONED_PREFIX}{base}{t}");
             insert_unigram_floor(unigrams, &tk, ch, sc, -0.30);
-            push_rev(ch, toned);
+            push_rev(&mut rev_readings, ch, toned);
         }
     }
     // Guarantee modern standard HK forms strictly outrank archaic/Simplified variants in Cangjie5/Quick5/Stroke5.
@@ -2514,6 +2909,40 @@ fn cook_cantonese_and_hk_tables(
         ("恭喜發財", "gung1 hei2 faat3 coi4", -2.15),
         ("身體健康", "san1 tai2 gin6 hong1", -2.15),
         ("心想事成", "sam1 soeng2 si6 sing4", -2.20),
+        ("你好", "nei5 hou2", -1.95),
+        ("你哋", "nei5 dei6", -2.05),
+        ("我哋", "ngo5 dei6", -1.98),
+        ("收工", "sau1 gung1", -2.85),
+        ("吹水", "ceoi1 seoi2", -2.90),
+        ("埋單", "maai4 daan1", -2.85),
+        ("搭車", "daap3 ce1", -2.90),
+        ("塞車", "sak1 ce1", -2.95),
+        ("打風", "daa2 fung1", -2.95),
+        ("堂食", "tong4 sik6", -2.95),
+        ("外賣", "ngoi6 maai6", -2.85),
+        ("小巴", "siu2 baa1", -2.90),
+        ("港鐵", "gong2 tit3", -2.88),
+        ("密碼", "mat6 maa5", -2.95),
+        ("宵夜", "siu1 je2", -2.95),
+        ("早唞", "zou2 tau2", -2.95),
+        ("執笠", "zap1 lap1", -3.00),
+        ("傾偈", "king1 gai2", -2.85),
+        ("凍檸茶", "dung3 ning4 caa4", -2.65),
+        ("凍檸水", "dung3 ning4 seoi2", -2.75),
+        ("西多士", "sai1 do1 si2", -2.70),
+        ("菠蘿油", "bo1 lo4 jau2", -2.80),
+        ("紅磡", "hung4 ham3", -2.85),
+        ("佐敦", "zo2 deon1", -2.88),
+        ("天水圍", "tin1 seoi2 wai4", -2.80),
+        ("油麻地", "jau4 maa4 dei2", -2.80),
+        ("土瓜灣", "tou2 gwaa1 waan1", -2.65),
+        ("大角咀", "daai6 gok3 zeoi2", -2.65),
+        ("九龍灣", "gau2 lung4 waan1", -2.65),
+        ("九龍塘", "gau2 lung4 tong4", -2.65),
+        ("青衣", "cing1 ji1", -2.35),
+        ("西貢", "sai1 gung3", -2.55),
+        ("薄扶林", "bok6 fu4 lam4", -2.75),
+        ("慈雲山", "ci4 wan4 saan1", -2.75),
     ];
     for &(phrase, reading, sc) in ESSENTIAL_CANTO_PHRASES {
         let mut bases = Vec::new();
@@ -2528,7 +2957,7 @@ fn cook_cantonese_and_hk_tables(
             let bk = bases.join("-");
             let q = format!("{CANTONESE_KEY_PREFIX}{bk}");
             insert_unigram_floor(unigrams, &q, phrase, sc, -0.25);
-            record_phrase_tones(&bk, phrase, &tones);
+            record_phrase_tones(&mut phrase_tones, &bk, phrase, &tones);
         }
     }
 
@@ -2614,6 +3043,13 @@ fn cook_cantonese_and_hk_tables(
     println!(
         "[KeyKeyDbCooker] Constituent-morpheme floor (>=25 phrases): {morpheme_boosted} entries raised"
     );
+
+    // Replay spoken-HK phrase tones (`CanCLID/expressions` & `HKCanCor`) into `phrase_tones`
+    // strictly AFTER the dictionary-calibrated `Constituent-morpheme floor` so `@CP:` retains
+    // full spoken tone fidelity without inflating single-char morpheme counts (`啪`/`帕` vs `柏`).
+    for (bk, word, tones) in &extra_spoken_phrase_tones {
+        record_phrase_tones(&mut phrase_tones, bk, word, tones);
+    }
 
     // Build `(char, base) -> {tones}` from finalized `@CR:` readings so `@CP:` emits the exact
     // minimal delta for compound changed-tone (`pinjam`) and polyphonic-character phrases.
@@ -2945,11 +3381,14 @@ fn cook_cantonese_and_hk_tables(
         stroke5_table.entries.len()
     );
 
-    Ok(vec![
-        (cj5_table, true),
-        (simplex5_table, false),
-        (stroke5_table, true),
-    ])
+    Ok((
+        vec![
+            (cj5_table, true),
+            (simplex5_table, false),
+            (stroke5_table, true),
+        ],
+        spoken_word_hits,
+    ))
 }
 
 fn write_cin_table_to_sqlite(
@@ -3021,16 +3460,38 @@ fn write_cin_table_to_sqlite(
 
 fn build_cantonese_anchor_index(
     unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
+    spoken_word_hits: &HashMap<String, u32>,
 ) {
     // Explicit noise floors:
-    // - `ANCHOR_MIN_PROB_FLOOR` (-5.85): admits empirical everyday HK Cantonese 2..6-char phrases
-    //   (`yuetyam_jyutping.txt` + BMP/HKSCS `rime-cantonese` colloquialisms like `傾偈` -5.38,
-    //   `搭𨋢` -2.30, `茶餐廳` -2.25) while pruning encyclopedic/literary tail noise (`< -5.85`)
-    //   and keeping KLM delta strictly under 3.0 MB.
-    // - `ANCHOR_TOP_K` (10): matches a full 10-key candidate page (`1..9, 0`) without bloating
-    //   high-collision 2-letter keys (`@CI:hg`, `@CI:fg`).
-    const ANCHOR_MIN_PROB_FLOOR: f32 = -5.85;
-    const ANCHOR_TOP_K: usize = 10;
+    // - `ANCHOR_MIN_PROB_FLOOR` (-7.20): admits all attested `yuetyam_jyutping.txt` +
+    //   `rime-cantonese` HK colloquialisms and place names (`凍檸茶`, `西多士`, `紅磡`, `佐敦`)
+    //   while excluding corrupted/non-CJK/PUA entries.
+    // - `ANCHOR_TOP_K` (120): exposes 12 full 10-key candidate pages per `@CI:` bucket and unlocks
+    //   instant dynamic `@C:` MRU promotion for everyday HK phrases across high-collision 2-letter keys.
+    const ANCHOR_MIN_PROB_FLOOR: f32 = -7.20;
+    const ANCHOR_TOP_K: usize = 120;
+
+    let mut max_word_prob: HashMap<String, f32> = HashMap::new();
+    if !spoken_word_hits.is_empty() {
+        for (q, bucket) in unigrams.iter() {
+            let Some(bk) = q.strip_prefix(CANTONESE_KEY_PREFIX) else {
+                continue;
+            };
+            if bk.starts_with("@ny:") || !bk.contains('-') {
+                continue;
+            }
+            for (word, &(prob, _)) in bucket {
+                max_word_prob
+                    .entry(word.clone())
+                    .and_modify(|m| {
+                        if prob > *m {
+                            *m = prob;
+                        }
+                    })
+                    .or_insert(prob);
+            }
+        }
+    }
 
     let mut grouped: BTreeMap<String, HashMap<String, (String, f32)>> = BTreeMap::new();
     for (q, bucket) in unigrams.iter() {
@@ -3054,15 +3515,28 @@ fn build_cantonese_anchor_index(
             {
                 continue;
             }
+            let mut ci_prob = prob;
+            if let Some(&hits) = spoken_word_hits.get(word) {
+                let max_p = max_word_prob.get(word).copied().unwrap_or(prob);
+                if hits >= 2 && prob >= max_p - 0.45 {
+                    let len_bonus = 0.18 * (char_len.saturating_sub(2) as f32);
+                    let spoken_ci_floor =
+                        (-4.55 + 0.72 * ((hits as f32) + 1.0).log10() + len_bonus)
+                            .clamp(-4.45, -2.25);
+                    if spoken_ci_floor > ci_prob {
+                        ci_prob = spoken_ci_floor;
+                    }
+                }
+            }
             let entry_map = grouped.entry(code.clone()).or_default();
             entry_map
                 .entry(word.clone())
                 .and_modify(|cur| {
-                    if prob > cur.1 {
-                        *cur = (bk.to_string(), prob);
+                    if ci_prob > cur.1 {
+                        *cur = (bk.to_string(), ci_prob);
                     }
                 })
-                .or_insert_with(|| (bk.to_string(), prob));
+                .or_insert_with(|| (bk.to_string(), ci_prob));
         }
     }
 
@@ -3151,7 +3625,7 @@ fn run() -> Result<(), String> {
 
     // Cook license-cleared Cantonese lexicon & HK built-in `.cin` tables strictly AFTER
     // Mandarin calibration passes so Mandarin Golden TC scoring stays 100% invariant.
-    let hk_tables = cook_cantonese_and_hk_tables(
+    let (hk_tables, spoken_word_hits) = cook_cantonese_and_hk_tables(
         args.cantonese_dir.as_deref(),
         &system_cins[0],
         &mut unigrams,
@@ -3178,7 +3652,7 @@ fn run() -> Result<(), String> {
     // Scheme-native Cantonese phonological initial-abbreviation anchor index (`@CI:`).
     // Built strictly AFTER `apply_archaic_variant_guard` and `build_associated_phrases` so
     // it inherits modern HK character forms without affecting `associated_phrases` or Mandarin.
-    build_cantonese_anchor_index(&mut unigrams);
+    build_cantonese_anchor_index(&mut unigrams, &spoken_word_hits);
 
     // Synthesize pure-MIT trilingual Unicode Symbol Picker categories (17 built-in + User Defined = 18)
     let canned_messages_xml = build_mit_canned_messages_xml();

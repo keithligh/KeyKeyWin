@@ -77,6 +77,7 @@ namespace KeyKeyPreferences
         private ComboBox _cmbCantoScheme;
         private CheckBox _chkCantoFuzzy;
         private CheckBox _chkCantoInitialAbbrev;
+        private CheckBox _chkCantoMixedAbbrev;
         private ComboBox _cmbCantoSelKeys;
         private ComboBox _cmbCantoSpaceMode;
         private NumericUpDown _numCantoBufferSize;
@@ -1947,11 +1948,19 @@ namespace KeyKeyPreferences
 
             _chkCantoInitialAbbrev = new CheckBox
             {
-                Text = T("首字母簡拼（實驗性，如 mgs → 唔該晒、jhy → 張學友）", "首字母简拼（实验性，如 mgs → 唔该晒、jhy → 张学友）", "Initial abbreviations (Experimental, e.g. mgs → 唔該晒, jhy → 張學友)"),
+                Text = T("首字母簡拼（如 mgs → 唔該晒、tst → 尖沙咀、dlc → 凍檸茶）", "首字母简拼（如 mgs → 唔该晒、tst → 尖沙咀、dlc → 冻柠茶）", "Initial abbreviations (e.g. mgs → 唔該晒, tst → 尖沙咀, dlc → 凍檸茶)"),
                 AutoSize = true,
                 UseMnemonic = false
             };
             AddRow(schemeGrid, null, _chkCantoInitialAbbrev);
+
+            _chkCantoMixedAbbrev = new CheckBox
+            {
+                Text = T("首字母混拼（如 dunglc → 凍檸茶、gwongdw → 廣東話）", "首字母混拼（如 dunglc → 冻柠茶、gwongdw → 广东话）", "Mixed abbreviations (e.g. dunglc → 凍檸茶, gwongdw → 廣東話)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(schemeGrid, null, _chkCantoMixedAbbrev);
 
             grpScheme.Controls.Add(schemeGrid);
             stack.Controls.Add(grpScheme, 0, 1);
@@ -4371,7 +4380,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.21",
+                Text = "KeyKey  1.0.22",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5796,6 +5805,7 @@ namespace KeyKeyPreferences
             SelectComboByKey(_cmbCantoScheme, _cantoneseDoc.GetString("RomanizationScheme", "NewYale"));
             _chkCantoFuzzy.Checked = _cantoneseDoc.GetBool("FuzzyLazySounds", false);
             _chkCantoInitialAbbrev.Checked = _cantoneseDoc.GetBool("EnablePhonologicalAbbreviations", false);
+            _chkCantoMixedAbbrev.Checked = _cantoneseDoc.GetBool("EnableMixedPhonologicalAbbreviations", false);
             string cantoSelKeys = _cantoneseDoc.GetString("CandidateSelectionKeys", "1234567890");
             if (!string.IsNullOrEmpty(cantoSelKeys) && _cmbCantoSelKeys.Items.IndexOf(cantoSelKeys) < 0)
             {
@@ -5981,6 +5991,7 @@ namespace KeyKeyPreferences
             _cantoneseDoc.SetString("RomanizationScheme", SelectedComboKey(_cmbCantoScheme, "NewYale"));
             _cantoneseDoc.SetBool("FuzzyLazySounds", _chkCantoFuzzy.Checked);
             _cantoneseDoc.SetBool("EnablePhonologicalAbbreviations", _chkCantoInitialAbbrev.Checked);
+            _cantoneseDoc.SetBool("EnableMixedPhonologicalAbbreviations", _chkCantoMixedAbbrev.Checked);
             _cantoneseDoc.Strings.Remove("EnableInitialAbbreviations");
             _cantoneseDoc.SetString("CandidateSelectionKeys", cantoSel);
             _cantoneseDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey",
@@ -7194,11 +7205,12 @@ namespace KeyKeyPreferences
             return _isDirty && _btnApply != null && _btnApply.Enabled;
         }
 
-        public void SetCantoneseOptionsForTest(string scheme, bool fuzzy, bool abbrev = false)
+        public void SetCantoneseOptionsForTest(string scheme, bool fuzzy, bool abbrev = false, bool mixedAbbrev = false)
         {
             SelectComboByKey(_cmbCantoScheme, string.IsNullOrEmpty(scheme) ? "NewYale" : scheme);
             _chkCantoFuzzy.Checked = fuzzy;
             _chkCantoInitialAbbrev.Checked = abbrev;
+            _chkCantoMixedAbbrev.Checked = mixedAbbrev;
         }
 
         public void SetReverseLookupForTest(string reverseLookupId)

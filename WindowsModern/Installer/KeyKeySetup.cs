@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.21.0")]
-[assembly: AssemblyFileVersion("1.0.21.0")]
-[assembly: AssemblyInformationalVersion("1.0.21-win11-2026")]
+[assembly: AssemblyVersion("1.0.22.0")]
+[assembly: AssemblyFileVersion("1.0.22.0")]
+[assembly: AssemblyInformationalVersion("1.0.22-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.21";
+        public const string ReleaseVersion = "1.0.22";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKPL2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -1010,6 +1010,10 @@ namespace KeyKeyInstaller
             {
                 cantoDoc.SetBool("EnablePhonologicalAbbreviations", false);
             }
+            if (!cantoDoc.Strings.ContainsKey("EnableMixedPhonologicalAbbreviations"))
+            {
+                cantoDoc.SetBool("EnableMixedPhonologicalAbbreviations", false);
+            }
             PlistStore.SaveAtomic(cantoPath, cantoDoc);
         }
 
@@ -1594,8 +1598,9 @@ namespace KeyKeyInstaller
                     cantoDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) != true ||
                     cantoDoc.GetBool("FuzzyLazySounds", true) != false ||
                     cantoDoc.GetBool("EnablePhonologicalAbbreviations", true) != false ||
+                    cantoDoc.GetBool("EnableMixedPhonologicalAbbreviations", true) != false ||
                     cantoDoc.Strings.ContainsKey("EnableInitialAbbreviations"))
-                    throw new Exception("SmartCantonese personalization did not persist Yale with Space=SendCandidate, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, and stripped retired abbrev key.");
+                    throw new Exception("SmartCantonese personalization did not persist Yale with Space=SendCandidate, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, and stripped retired abbrev key.");
 
                 // 3b. Verify TF_INPUTPROCESSORPROFILE struct marshaling size matches Windows SDK msctf.h
                 int expectedProfileSize = (IntPtr.Size == 8) ? 88 : 68;
@@ -1624,13 +1629,16 @@ namespace KeyKeyInstaller
                     !legacyAfter.Strings.ContainsKey("FuzzyLazySounds") ||
                     legacyAfter.GetBool("FuzzyLazySounds", true) != false ||
                     !legacyAfter.Strings.ContainsKey("EnablePhonologicalAbbreviations") ||
-                    legacyAfter.GetBool("EnablePhonologicalAbbreviations", true) != false)
-                    throw new Exception("EnsureSmartCantoneseDefaults failed to strip legacy keys or seed RomanizationScheme=NewYale / Space=true / FuzzyLazySounds=false / EnablePhonologicalAbbreviations=false.");
+                    legacyAfter.GetBool("EnablePhonologicalAbbreviations", true) != false ||
+                    !legacyAfter.Strings.ContainsKey("EnableMixedPhonologicalAbbreviations") ||
+                    legacyAfter.GetBool("EnableMixedPhonologicalAbbreviations", true) != false)
+                    throw new Exception("EnsureSmartCantoneseDefaults failed to strip legacy keys or seed RomanizationScheme=NewYale / Space=true / FuzzyLazySounds=false / EnablePhonologicalAbbreviations=false / EnableMixedPhonologicalAbbreviations=false.");
 
                 legacyAfter.SetString("RomanizationScheme", "Yale");
                 legacyAfter.SetBool("UseSpaceAsFirstCandidateSelectionKey", false);
                 legacyAfter.SetBool("FuzzyLazySounds", true);
                 legacyAfter.SetBool("EnablePhonologicalAbbreviations", true);
+                legacyAfter.SetBool("EnableMixedPhonologicalAbbreviations", true);
                 PlistStore.SaveAtomic(legacyCantoPath, legacyAfter);
                 ApplyUserPersonalization(legacyDir, "zh-HK", "Generic-simplex5-hk-cin", "", "Auto", "", out unusedLegacy);
                 PlistDocument legacyPreserved = PlistStore.Load(legacyCantoPath);
@@ -1638,6 +1646,7 @@ namespace KeyKeyInstaller
                     legacyPreserved.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) != false ||
                     !legacyPreserved.GetBool("FuzzyLazySounds", false) ||
                     legacyPreserved.GetBool("EnablePhonologicalAbbreviations", false) != true ||
+                    legacyPreserved.GetBool("EnableMixedPhonologicalAbbreviations", false) != true ||
                     legacyPreserved.Strings.ContainsKey("EnableInitialAbbreviations"))
                     throw new Exception("EnsureSmartCantoneseDefaults overwrote explicit user-saved SmartCantonese preferences.");
 

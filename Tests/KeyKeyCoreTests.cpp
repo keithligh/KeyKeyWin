@@ -4547,6 +4547,99 @@ int main(int argc, char* argv[]) {
                 Expect(rKmSp.committedText.empty() && rKmSp.candidateVisible && rKmSp.currentPage == 1,
                        "Section 32: Keith plist `UseSpaceAsFirstCandidateSelectionKey=false` pages on Space");
             }
+
+            // v1.0.22: Cooked spoken-HK `@CI:` (Page-1 收工 + 1-pick MRU to #1), default NewYale lazy
+            // onsets (`lh` -> 你好, `dlc` -> 凍檸茶, `od` -> 我哋), single-syllable safety (`fuk` -> 福,
+            // `f'u'k` -> 返屋企), and independent opt-in `EnableMixedPhonologicalAbbreviations` (`混拼`).
+            {
+                std::ofstream ofs(grUser / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+                ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    << "<plist version=\"1.0\"><dict>\n"
+                    << "  <key>RomanizationScheme</key><string>NewYale</string>\n"
+                    << "  <key>FuzzyLazySounds</key><string>false</string>\n"
+                    << "  <key>EnablePhonologicalAbbreviations</key><string>true</string>\n"
+                    << "  <key>EnableMixedPhonologicalAbbreviations</key><string>false</string>\n"
+                    << "</dict></plist>\n";
+            }
+            grRt.checkAndReloadConfigIfNeeded(true);
+            KeyKeyStepResult rSg = typeKeys("sg");
+            int sgIdx = -1;
+            for (size_t i = 0; i < rSg.candidates.size(); ++i) {
+                if (rSg.candidates[i] == L"\u6536\u5DE5") { sgIdx = static_cast<int>(i); break; }
+            }
+            Expect(sgIdx >= 0 && sgIdx < 10, "Section 32 v1.0.22: Cooked @CI:sg includes 收工 on Page 1");
+            if (sgIdx >= 0 && sgIdx < 10) {
+                char selCh = (sgIdx == 9) ? '0' : static_cast<char>('1' + sgIdx);
+                KeyKeyStepResult rPickSg = s32->handleOVKey(static_cast<uint32_t>(selCh), 0);
+                Expect(rPickSg.committedText == L"\u6536\u5DE5", "Section 32 v1.0.22: Selecting 收工 on sg commits 收工");
+                KeyKeyStepResult rSgAfter = typeKeys("sg");
+                Expect(rSgAfter.composingText == L"\u6536\u5DE5" &&
+                       !rSgAfter.candidates.empty() && rSgAfter.candidates[0] == L"\u6536\u5DE5",
+                       "Section 32 v1.0.22: 1-pick MRU promotes 收工 to #1 on subsequent sg");
+            }
+            KeyKeyStepResult rLh = typeKeys("lh");
+            Expect(rLh.composingText == L"\u4F60\u597D" || hasInTop(rLh.candidates, L"\u4F60\u597D", 10),
+                   "Section 32 v1.0.22: Default NewYale lazy onset `lh` surfaces 你好 on Page 1");
+            KeyKeyStepResult rDlc = typeKeys("dlc");
+            Expect(rDlc.composingText == L"\u51CD\u6AB8\u8336" || hasInTop(rDlc.candidates, L"\u51CD\u6AB8\u8336", 10),
+                   "Section 32 v1.0.22: Default NewYale lazy onset `dlc` surfaces 凍檸茶 on Page 1");
+            KeyKeyStepResult rTst = typeKeys("tst");
+            Expect(rTst.composingText == L"\u5C16\u6C99\u5480" && !rTst.candidates.empty() &&
+                   rTst.candidates[0] == L"\u5C16\u6C99\u5480",
+                   "Section 32 v1.0.22: Default NewYale HK habitual `tst` decodes 尖沙咀 at #1");
+            KeyKeyStepResult rSsp = typeKeys("ssp");
+            Expect(rSsp.composingText == L"\u6DF1\u6C34\u57D7" && !rSsp.candidates.empty() &&
+                   rSsp.candidates[0] == L"\u6DF1\u6C34\u57D7",
+                   "Section 32 v1.0.22: Default NewYale HK habitual `ssp` decodes 深水埗 at #1");
+            KeyKeyStepResult rTko = typeKeys("tko");
+            Expect(rTko.composingText == L"\u5C07\u8ECD\u6FB3" && !rTko.candidates.empty() &&
+                   rTko.candidates[0] == L"\u5C07\u8ECD\u6FB3",
+                   "Section 32 v1.0.22: Default NewYale HK habitual `tko` decodes 將軍澳 at #1");
+            KeyKeyStepResult rTp = typeKeys("tp");
+            Expect(rTp.composingText == L"\u5927\u57D4" || hasInTop(rTp.candidates, L"\u5927\u57D4", 10),
+                   "Section 32 v1.0.22: Default NewYale HK habitual `tp` surfaces 大埔 on Page 1");
+            KeyKeyStepResult rOd = typeKeys("od");
+            Expect(rOd.composingText == L"\u6211\u54CB" || hasInTop(rOd.candidates, L"\u6211\u54CB", 10),
+                   "Section 32 v1.0.22: Default NewYale lazy onset `od` surfaces 我哋 on Page 1");
+            KeyKeyStepResult rOmApos = typeKeys("o'm");
+            Expect(rOmApos.composingText == L"\u5916\u8CE3" || hasInTop(rOmApos.candidates, L"\u5916\u8CE3", 10),
+                   "Section 32 v1.0.22: Default NewYale lazy onset `o'm` surfaces 外賣 on Page 1");
+            KeyKeyStepResult rFuk = typeKeys("fuk");
+            Expect(countCodePoints(rFuk.composingText) == 1 && hasInTop(rFuk.candidates, L"\u798F", 10) &&
+                   !hasInTop(rFuk.candidates, L"\u8FD4\u5C4B\u4F01", 10),
+                   "Section 32 v1.0.22: Single-syllable `fuk` stays 1-char with 福 on Page 1 (never 返屋企)");
+            KeyKeyStepResult rFukApos = typeKeys("f'u'k");
+            Expect(rFukApos.composingText == L"\u8FD4\u5C4B\u4F01",
+                   "Section 32 v1.0.22: Explicit `f'u'k` decodes 返屋企");
+
+            {
+                std::ofstream ofs(grUser / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+                ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    << "<plist version=\"1.0\"><dict>\n"
+                    << "  <key>RomanizationScheme</key><string>NewYale</string>\n"
+                    << "  <key>FuzzyLazySounds</key><string>false</string>\n"
+                    << "  <key>EnablePhonologicalAbbreviations</key><string>false</string>\n"
+                    << "  <key>EnableMixedPhonologicalAbbreviations</key><string>true</string>\n"
+                    << "</dict></plist>\n";
+            }
+            grRt.checkAndReloadConfigIfNeeded(true);
+            KeyKeyStepResult rMixedMgs = typeKeys("mgs");
+            Expect(rMixedMgs.composingText != L"\u5514\u8A72\u6652",
+                   "Section 32 v1.0.22: Independent mixed-spelling switch leaves pure `mgs` OFF");
+            for (const std::pair<std::string, std::wstring>& mc : std::vector<std::pair<std::string, std::wstring>>{
+                     {"dunglc", L"\u51CD\u6AB8\u8336"},
+                     {"dlcha", L"\u51CD\u6AB8\u8336"},
+                     {"dunglcha", L"\u51CD\u6AB8\u8336"},
+                     {"gwongdw", L"\u5EE3\u6771\u8A71"},
+                     {"gwongdwaa", L"\u5EE3\u6771\u8A71"},
+                     {"tsimst", L"\u5C16\u6C99\u5480"},
+                     {"tstsui", L"\u5C16\u6C99\u5480"},
+                     {"sfaan", L"\u98DF\u98EF"},
+                 }) {
+                KeyKeyStepResult rMix = typeKeys(mc.first);
+                Expect(rMix.composingText == mc.second,
+                       "Section 32 v1.0.22: Opt-in mixed `" + mc.first + "` composes expected phrase");
+            }
         }
 
         // FFI candidateHeader (`kei mo` -> `奇 mo`) and default Space commit

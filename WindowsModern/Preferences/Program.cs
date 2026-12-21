@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.21.0")]
-[assembly: AssemblyFileVersion("1.0.21.0")]
-[assembly: AssemblyInformationalVersion("1.0.21-win11-2026")]
+[assembly: AssemblyVersion("1.0.22.0")]
+[assembly: AssemblyFileVersion("1.0.22.0")]
+[assembly: AssemblyInformationalVersion("1.0.22-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -454,12 +454,13 @@ namespace KeyKeyPreferences
                 if (cantoDefaults.GetString("RomanizationScheme", "") != "NewYale" ||
                     cantoDefaults.GetBool("FuzzyLazySounds", true) ||
                     cantoDefaults.GetBool("EnablePhonologicalAbbreviations", true) ||
+                    cantoDefaults.GetBool("EnableMixedPhonologicalAbbreviations", true) ||
                     cantoDefaults.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     !cantoDefaults.GetBool("UseDynamicFrequency", false) ||
                     cantoDefaults.GetBool("AllowNumericToneInput", true) ||
                     !cantoDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) ||
                     cantoDefaults.GetString("CandidateSelectionKeys", "") != "1234567890")
-                    throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=true, and CandidateSelectionKeys=1234567890.");
+                    throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=true, and CandidateSelectionKeys=1234567890.");
 
                 // 1b. Verify live UI language hot-swap on Apply, disabled ChineseConverterToggleKey, and auto-filled phrase reading.
                 using (var langForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
@@ -696,7 +697,7 @@ namespace KeyKeyPreferences
                     customForm.SetShowFloatingBarForTest(false);
                     if (!customForm.IsApplyEnabledForTest())
                         throw new Exception("Apply button did not enable after modifying settings.");
-                    customForm.SetCantoneseOptionsForTest("Yale", true, true);
+                    customForm.SetCantoneseOptionsForTest("Yale", true, true, true);
                     customForm.SetCantoneseAdvancedForTest(true, true);
                     customForm.SetCantoneseSpaceModeForTest(false);
                     customForm.SetReverseLookupForTest("ReverseLookup-Cantonese-Yale");
@@ -747,11 +748,12 @@ namespace KeyKeyPreferences
                 if (cantoDocCheck.GetString("RomanizationScheme", "") != "Yale" ||
                     !cantoDocCheck.GetBool("FuzzyLazySounds", false) ||
                     !cantoDocCheck.GetBool("EnablePhonologicalAbbreviations", false) ||
+                    !cantoDocCheck.GetBool("EnableMixedPhonologicalAbbreviations", false) ||
                     cantoDocCheck.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     !cantoDocCheck.GetBool("UseDynamicFrequency", false) ||
                     !cantoDocCheck.GetBool("AllowNumericToneInput", false) ||
                     cantoDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
-                    throw new Exception("SmartCantonese plist did not round-trip Yale/fuzzy/phonological-abbrev/frequency/numeric-tone/space-mode settings cleanly.");
+                    throw new Exception("SmartCantonese plist did not round-trip Yale/fuzzy/phonological-abbrev/mixed-abbrev/frequency/numeric-tone/space-mode settings cleanly.");
                 if (!afterCustomSave.GetArray("ActivatedAroundFilters").Contains("ReverseLookup-Cantonese-Yale"))
                     throw new Exception("ReverseLookup-Cantonese-Yale did not persist in ActivatedAroundFilters.");
                 var cannedCats = PlistStore.LoadUserCannedCategories(isolatedDir);

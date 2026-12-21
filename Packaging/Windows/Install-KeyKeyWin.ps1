@@ -36,7 +36,7 @@ if ([IntPtr]::Size -eq 4) {
     }
 }
 
-$installDisplayVersion = "1.0.21"
+$installDisplayVersion = "1.0.22"
 $tipClsid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C101}"
 $tipProfileGuid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}"
 $tipId = "0404:$tipClsid$tipProfileGuid"
@@ -154,6 +154,7 @@ function Ensure-SmartCantonesePlistDefaults {
         $hasUseSpace = $false
         $hasFuzzy = $false
         $hasPhonAbbrev = $false
+        $hasMixedPhonAbbrev = $false
         $modified = (-not $loaded)
         $nodes = @($dict.ChildNodes)
         for ($i = 0; $i -lt $nodes.Count; $i++) {
@@ -167,6 +168,8 @@ function Ensure-SmartCantonesePlistDefaults {
                     $hasFuzzy = $true
                 } elseif ($n.InnerText -eq "EnablePhonologicalAbbreviations") {
                     $hasPhonAbbrev = $true
+                } elseif ($n.InnerText -eq "EnableMixedPhonologicalAbbreviations") {
+                    $hasMixedPhonAbbrev = $true
                 } elseif ($n.InnerText -eq "ShowCandidateListWithSpace" -or $n.InnerText -eq "EnableInitialAbbreviations") {
                     $nextVal = $n.NextSibling
                     while ($nextVal -and $nextVal.NodeType -ne [System.Xml.XmlNodeType]::Element) {
@@ -184,7 +187,8 @@ function Ensure-SmartCantonesePlistDefaults {
             @("RomanizationScheme", $hasScheme, "NewYale"),
             @("UseSpaceAsFirstCandidateSelectionKey", $hasUseSpace, "true"),
             @("FuzzyLazySounds", $hasFuzzy, "false"),
-            @("EnablePhonologicalAbbreviations", $hasPhonAbbrev, "false")
+            @("EnablePhonologicalAbbreviations", $hasPhonAbbrev, "false"),
+            @("EnableMixedPhonologicalAbbreviations", $hasMixedPhonAbbrev, "false")
         )) {
             if (-not $seed[1]) {
                 $k = $doc.CreateElement("key")
