@@ -16,6 +16,9 @@
 #include <oleauto.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
 #include <new>
 
 #ifndef TF_TMF_IMMERSIVEMODE
@@ -442,6 +445,9 @@ STDMETHODIMP KeyKeyTextService::Deactivate() {
         m_session->deactivate();
         m_session.reset();
     }
+    m_hasSavedEvictModes = false;
+    m_savedEvictAlphaMode = false;
+    m_savedEvictFullWidthMode = false;
     m_runtime.reset();
     if (evicting || KeyKeyEngineRuntime::IsEvictionSignaled(g_hInstance)) {
         m_candidateWindow.destroy();
@@ -2070,6 +2076,9 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
             KeyKeyEngineRuntime::EvictSharedInstance();
             EvictSharedDirect2DFactories();
             if (m_session) {
+                m_savedEvictAlphaMode = m_session->isAlphanumericMode();
+                m_savedEvictFullWidthMode = m_session->isFullWidthMode();
+                m_hasSavedEvictModes = true;
                 m_session->deactivate();
                 m_session.reset();
             }
@@ -2081,9 +2090,14 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
     m_isProfileActive = true;
     if (!m_runtime || !m_session ||
         !KeyKeyEngineRuntime::IsDataDirectoryHealthy(m_runtime->dataDirectory())) {
-        const bool hadSession = (m_session != nullptr);
-        const bool prevAlpha = hadSession ? m_session->isAlphanumericMode() : false;
-        const bool prevFull = hadSession ? m_session->isFullWidthMode() : false;
+        const bool hadLiveSession = (m_session != nullptr);
+        const bool restoreModes = hadLiveSession || m_hasSavedEvictModes;
+        const bool prevAlpha = hadLiveSession
+            ? m_session->isAlphanumericMode()
+            : (m_hasSavedEvictModes ? m_savedEvictAlphaMode : false);
+        const bool prevFull = hadLiveSession
+            ? m_session->isFullWidthMode()
+            : (m_hasSavedEvictModes ? m_savedEvictFullWidthMode : false);
         auto reboundRt = KeyKeyEngineRuntime::SharedInstance(g_hInstance);
         if (reboundRt && reboundRt->isInitialized()) {
             auto reboundSess = reboundRt->createSession();
@@ -2095,10 +2109,13 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
                 m_runtime = std::move(reboundRt);
                 m_session = std::move(reboundSess);
                 m_session->activate();
-                if (hadSession) {
+                if (restoreModes) {
                     m_session->setAlphanumericMode(prevAlpha);
                     m_session->setFullWidthMode(prevFull);
                 }
+                m_hasSavedEvictModes = false;
+                m_savedEvictAlphaMode = false;
+                m_savedEvictFullWidthMode = false;
             }
         }
     }
@@ -4729,12 +4746,30 @@ void KeyKeyTextService::persistFloatingBarPosition(int x, int y) {
     if (!m_runtime) {
         return;
     }
-    const auto curApp = m_runtime->appearanceSettings();
-    if (curApp.floatingBarPosX == x && curApp.floatingBarPosY == y) {
+    const std::wstring plistPath = m_runtime->userDirectory() + L"\\com.keykeywin.KeyKey.plist";
+    KeyKeyPlistWriter writer(KeyKeyEngineRuntime::WideToUtf8(plistPath), true);
+    auto tryParsePersistedCoord = [](const std::string& raw, int& outVal) -> bool {
+        if (raw.empty()) {
+            return false;
+        }
+        char* endPtr = nullptr;
+        errno = 0;
+        long val = std::strtol(raw.c_str(), &endPtr, 10);
+        if (errno != 0 || endPtr == raw.c_str() || *endPtr != '\0' ||
+            val < INT_MIN || val > INT_MAX) {
+            return false;
+        }
+        outVal = static_cast<int>(val);
+        return true;
+    };
+    int persistedX = 0;
+    int persistedY = 0;
+    if (tryParsePersistedCoord(writer.getString("FloatingBarPosX"), persistedX) &&
+        tryParsePersistedCoord(writer.getString("FloatingBarPosY"), persistedY) &&
+        persistedX == x && persistedY == y) {
+        m_runtime->checkAndReloadConfigIfNeeded(false);
         return;
     }
-    std::wstring plistPath = m_runtime->userDirectory() + L"\\com.keykeywin.KeyKey.plist";
-    KeyKeyPlistWriter writer(KeyKeyEngineRuntime::WideToUtf8(plistPath), true);
     writer.setString("FloatingBarPosX", std::to_string(x));
     writer.setString("FloatingBarPosY", std::to_string(y));
     if (writer.write()) {

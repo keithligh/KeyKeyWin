@@ -163,6 +163,7 @@ public:
     HWND uiHostCallbackHwndForTest() const { return m_uiHostClient.callbackHwnd(); }
     bool ensureFloatingBarWindowForTest() { return ensureFloatingBarWindow(); }
     bool ensureUiHostClientForTest() { return ensureUiHostClient(); }
+    void persistFloatingBarPositionForTest(int x, int y) { persistFloatingBarPosition(x, y); }
     HRESULT applyStepResultForTest(ITfContext* context, const KeyKeyStepResult& result) {
         return applyStepResult(context, result, true);
     }
@@ -335,6 +336,9 @@ private:
 
     std::shared_ptr<KeyKeyEngineRuntime> m_runtime;
     std::unique_ptr<KeyKeyEngineSession> m_session;
+    bool m_hasSavedEvictModes = false;
+    bool m_savedEvictAlphaMode = false;
+    bool m_savedEvictFullWidthMode = false;
 
     KeyKeyLangBarButton* m_langBarButton = nullptr;
     KeyKeyCandidateUIElement* m_uiElement = nullptr;

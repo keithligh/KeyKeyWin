@@ -53,6 +53,15 @@ pub struct GenericOrderEntry {
     pub last_seq: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbStorageStamp {
+    pub db_modified_ns: u128,
+    pub db_len: u64,
+    pub wal_exists: bool,
+    pub wal_modified_ns: u128,
+    pub wal_len: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UserLearningCache {
     pub data_version: i64,
@@ -71,6 +80,7 @@ pub struct UserLearningCache {
     pub dirty_generic_orders: Vec<(String, String, String, u32, i64)>,
     pub dirty_candidate_freqs: Vec<(String, String, i64, i64)>,
     pub loaded_from_disk: bool,
+    pub last_verified_storage: Option<DbStorageStamp>,
 }
 
 const USER_DB_SCHEMA_VERSION: i64 = 3;
@@ -222,6 +232,40 @@ pub fn open_or_init_user_phrase_db(path: &Path, busy_timeout_ms: i32) -> Result<
         return Err(err);
     }
     Ok(db)
+}
+
+fn file_modified_ns(meta: &fs::Metadata) -> Option<u128> {
+    meta.modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
+}
+
+/// Handle-free metadata snapshot of `<db_path>` and `<db_path>-wal` used to detect retained
+/// pre-upgrade (`<= v1.0.22`) or external SQLite writers that commit without updating `.epoch`.
+/// Fails open (`None`) on any unreadable `.db` or non-`NotFound` `-wal` metadata error.
+fn read_db_storage_stamp(db_path: &Path) -> Option<DbStorageStamp> {
+    let db_meta = fs::metadata(db_path).ok()?;
+    let db_modified_ns = file_modified_ns(&db_meta)?;
+    let db_len = db_meta.len();
+
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_path = PathBuf::from(wal_os);
+    let (wal_exists, wal_modified_ns, wal_len) = match fs::metadata(&wal_path) {
+        Ok(wm) => (true, file_modified_ns(&wm)?, wm.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, 0, 0),
+        Err(_) => return None,
+    };
+
+    Some(DbStorageStamp {
+        db_modified_ns,
+        db_len,
+        wal_exists,
+        wal_modified_ns,
+        wal_len,
+    })
 }
 
 const USER_DB_EPOCH_MAGIC: [u8; 8] = *b"KKEPOCH1";
@@ -401,6 +445,7 @@ pub fn load_user_cache(path: &Path, busy_timeout_ms: i32) -> Result<UserLearning
     if !path.exists() {
         return Ok(UserLearningCache::default());
     }
+    let pre_stamp = read_db_storage_stamp(path);
     let path_str = path.to_str().ok_or_else(|| "non-UTF-8 path".to_string())?;
     let db = SqliteDb::open_readonly(path_str)?;
     db.busy_timeout(busy_timeout_ms);
@@ -528,6 +573,13 @@ pub fn load_user_cache(path: &Path, busy_timeout_ms: i32) -> Result<UserLearning
         }
         cache.freq_next_seq = max_seq.saturating_add(1);
     }
+    drop(db);
+    let post_stamp = read_db_storage_stamp(path);
+    cache.last_verified_storage = if pre_stamp.is_some() && pre_stamp == post_stamp {
+        post_stamp
+    } else {
+        None
+    };
     Ok(cache)
 }
 
@@ -682,6 +734,7 @@ pub fn record_generic_candidate_choice(
         Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq)) => {
             cache.dirty_generic_orders.clear();
             cache.generic_next_seq = cache.generic_next_seq.max(effective_seq.saturating_add(1));
+            cache.last_verified_storage = None;
             if prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
                 || prev_import_ep != cache.import_epoch
@@ -819,6 +872,7 @@ pub fn record_cantonese_candidate_choice(
         Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq)) => {
             cache.dirty_candidate_freqs.clear();
             cache.freq_next_seq = cache.freq_next_seq.max(effective_seq.saturating_add(1));
+            cache.last_verified_storage = None;
             if prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
                 || prev_import_ep != cache.import_epoch
@@ -962,6 +1016,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
         cache.dirty_overrides.clear();
         cache.dirty_generic_orders.clear();
         cache.dirty_candidate_freqs.clear();
+        cache.last_verified_storage = None;
         let _ = reload_cache_preserving_dirty(path, 200, cache);
         return Ok(());
     }
@@ -982,6 +1037,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
                     cache.dirty_overrides.clear();
                     cache.dirty_generic_orders.clear();
                     cache.dirty_candidate_freqs.clear();
+                    cache.last_verified_storage = None;
                     let _ = reload_cache_preserving_dirty(path, 200, cache);
                     return Ok(());
                 }
@@ -995,6 +1051,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
         drop(db);
         cache.dirty_bigrams.clear();
         cache.dirty_overrides.clear();
+        cache.last_verified_storage = None;
         let _ = reload_cache_preserving_dirty(path, 200, cache);
         return Ok(());
     }
@@ -1052,6 +1109,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
             cache.dirty_overrides.clear();
             cache.dirty_generic_orders.clear();
             cache.dirty_candidate_freqs.clear();
+            cache.last_verified_storage = None;
             if disk_ver != cache.data_version {
                 let _ = reload_cache_preserving_dirty(path, 200, cache);
             } else {
@@ -1071,13 +1129,16 @@ pub fn check_and_reload_user_cache_if_stale(path: &Path, cache: &mut UserLearnin
     if !path.is_file() {
         return false;
     }
+    let pre_stamp = read_db_storage_stamp(path);
     if cache.loaded_from_disk {
-        if let Some((dv, pe, ie)) = read_user_db_epoch_sidecar(path) {
-            if dv == cache.data_version
-                && pe == cache.phrase_epoch
-                && ie == cache.import_epoch
-            {
-                return false;
+        if pre_stamp.is_some() && pre_stamp == cache.last_verified_storage {
+            if let Some((dv, pe, ie)) = read_user_db_epoch_sidecar(path) {
+                if dv <= cache.data_version
+                    && pe <= cache.phrase_epoch
+                    && ie <= cache.import_epoch
+                {
+                    return false;
+                }
             }
         }
     }
@@ -1096,6 +1157,13 @@ pub fn check_and_reload_user_cache_if_stale(path: &Path, cache: &mut UserLearnin
         && disk_phrase_ep == cache.phrase_epoch
         && disk_import_ep == cache.import_epoch
     {
+        drop(db);
+        let post_stamp = read_db_storage_stamp(path);
+        cache.last_verified_storage = if pre_stamp.is_some() && pre_stamp == post_stamp {
+            post_stamp
+        } else {
+            None
+        };
         return false;
     }
     drop(db);
@@ -1212,6 +1280,7 @@ pub fn add_user_unigram_inline(
                     // external phrase edit and drop unrelated unflushed Mandarin dirty queues.
                     cache.phrase_epoch = new_phrase_ep;
                 }
+                cache.last_verified_storage = None;
                 if remote_changed {
                     let _ = reload_cache_preserving_dirty(path, 200, cache);
                     return InlinePhraseSaveResult::Added;
@@ -1230,6 +1299,7 @@ pub fn add_user_unigram_inline(
                 || prev_import_ep != cache.import_epoch
             {
                 drop(db);
+                cache.last_verified_storage = None;
                 let _ = reload_cache_preserving_dirty(path, 200, cache);
             }
             InlinePhraseSaveResult::AlreadyExists
@@ -1393,6 +1463,7 @@ pub fn forget_or_exclude_smart_candidate(
                 // clicks do not drop unrelated unflushed Mandarin dirty queues.
                 cache.phrase_epoch = new_phrase_ep;
             }
+            cache.last_verified_storage = None;
             if remote_changed {
                 let _ = reload_cache_preserving_dirty(path, 200, cache);
                 return true;
@@ -1454,6 +1525,7 @@ pub fn remove_generic_candidate_order(
     match res {
         Ok(new_ver) if commit_user_db_tx(&db, path).is_ok() => {
             drop(db);
+            cache.last_verified_storage = None;
             if prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
                 || prev_import_ep != cache.import_epoch
@@ -3583,6 +3655,45 @@ mod tests {
         assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((6, 1, 0)));
         assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
         assert_eq!(cache_a.overrides.get("@C:zyu").map(|s| s.as_str()), Some("住"));
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+
+        // 7. Retained pre-upgrade (`<= v1.0.22`) or external non-sidecar SQLite writer commits
+        //    without touching `.epoch`: `DbStorageStamp` detects the storage mutation immediately,
+        //    reloads the newer commit, and resumes fast-skipping on the next unchanged poll.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        {
+            let legacy_db = SqliteDb::open_readwrite_create(db_path.to_str().unwrap()).unwrap();
+            legacy_db.busy_timeout(200);
+            legacy_db.execute("BEGIN IMMEDIATE").unwrap();
+            {
+                let mut ins = legacy_db
+                    .prepare(
+                        "INSERT OR REPLACE INTO user_candidate_override_cache (qstring, current) VALUES (?, ?)",
+                    )
+                    .unwrap();
+                ins.bind_text(1, "@C:sik-faan").unwrap();
+                ins.bind_text(2, "食飯").unwrap();
+                ins.step().unwrap();
+            }
+            bump_data_version_in_tx(&legacy_db).unwrap();
+            legacy_db.execute("COMMIT").unwrap();
+        }
+        assert_eq!(
+            read_user_db_epoch_sidecar(&db_path),
+            Some((6, 1, 0)),
+            "pre-upgrade non-sidecar writer leaves .epoch unchanged at (6, 1, 0)"
+        );
+        assert!(
+            check_and_reload_user_cache_if_stale(&db_path, &mut cache_a),
+            "DbStorageStamp must detect pre-upgrade non-sidecar SQLite commit despite stale .epoch"
+        );
+        assert_eq!(cache_a.overrides.get("@C:sik-faan").map(|s| s.as_str()), Some("食飯"));
+        assert_eq!(cache_a.data_version, 7);
+        assert!(cache_a.last_verified_storage.is_some());
+        assert!(
+            !check_and_reload_user_cache_if_stale(&db_path, &mut cache_a),
+            "subsequent unchanged poll resumes fast-skipping even while .epoch stays at (6, 1, 0)"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

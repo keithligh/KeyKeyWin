@@ -7550,6 +7550,12 @@ int main(int argc, char* argv[]) {
                                        "Section 18g-4: FloatingBar HWND exists prior to simulated in-place upgrade");
 
                                 // Simulate in-place upgrade retiring oldRt18g and activating activeRt18g.
+                                // Toggle Full-Width & Alphanumeric modes prior to eviction teardown to
+                                // prove both survive OnActivated(FALSE) -> OnActivated(TRUE) migration.
+                                warmSvc->toggleFullWidthFromLangBar();
+                                warmSvc->toggleAlphanumericFromLangBar();
+                                Expect(warmSvc->isFullWidthMode() && warmSvc->isAlphanumericMode(),
+                                       "Section 18g-4: Pre-migration Full-Width and Alphanumeric modes are enabled");
                                 {
                                     std::ofstream evOld(oldRt18g / L".keykey_evicted", std::ios::binary);
                                     evOld << "1";
@@ -7561,12 +7567,46 @@ int main(int argc, char* argv[]) {
                                 Expect(warmSvc->floatingBarWindowForTest().hwnd() == nullptr,
                                        "Section 18g-4: First OnActivated(FALSE) after upgrade tears down unhealthy runtime once");
                                 warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, TRUE);
+                                Expect(warmSvc->isFullWidthMode() && warmSvc->isAlphanumericMode(),
+                                       "Section 18g-4: OnActivated(TRUE) restores Full-Width and Alphanumeric modes preserved across eviction teardown");
                                 warmSvc->floatingBarWindowMutableForTest().setForegroundOverrideForTest(1);
                                 warmSvc->floatingBarWindowMutableForTest().show(
                                     warmSvc->floatingBarWindowForTest().state(), 220, 220);
                                 HWND migratedHwnd = warmSvc->floatingBarWindowForTest().hwnd();
                                 Expect(migratedHwnd != nullptr,
                                        "Section 18g-4: OnActivated(TRUE) migrates cleanly onto healthy activeRt18g and recreates FloatingBar");
+
+                                // Persist Floating Bar position compares directly against on-disk plist (not stale cache).
+                                {
+                                    const std::filesystem::path loaderPlist18g =
+                                        std::filesystem::path(KeyKeyEngineRuntime::ResolveDefaultUserDirectory(false)) /
+                                        L"com.keykeywin.KeyKey.plist";
+                                    const std::string loaderPlistUtf8 = KeyKeyEngineRuntime::WideToUtf8(loaderPlist18g.wstring());
+                                    warmSvc->persistFloatingBarPositionForTest(120, 140);
+                                    {
+                                        // Simulate another process persisting (240, 260) while warmSvc cache stays at (120, 140).
+                                        KeyKeyPlistWriter externalWriter(loaderPlistUtf8, true);
+                                        externalWriter.setString("FloatingBarPosX", "240");
+                                        externalWriter.setString("FloatingBarPosY", "260");
+                                        Expect(externalWriter.write(),
+                                               "Section 18g-4: External plist position update (240, 260) writes cleanly");
+                                    }
+                                    warmSvc->persistFloatingBarPositionForTest(120, 140);
+                                    {
+                                        KeyKeyPlistWriter verifyWriter(loaderPlistUtf8, true);
+                                        Expect(verifyWriter.getString("FloatingBarPosX") == "120" &&
+                                                   verifyWriter.getString("FloatingBarPosY") == "140",
+                                               "Section 18g-4: persistFloatingBarPosition overwrites external (240, 260) with (120, 140) despite stale cached state");
+                                    }
+                                    std::error_code mtimeEc1;
+                                    const auto savedWriteTime = std::filesystem::last_write_time(loaderPlist18g, mtimeEc1);
+                                    Sleep(25);
+                                    warmSvc->persistFloatingBarPositionForTest(120, 140);
+                                    std::error_code mtimeEc2;
+                                    const auto repeatWriteTime = std::filesystem::last_write_time(loaderPlist18g, mtimeEc2);
+                                    Expect(!mtimeEc1 && !mtimeEc2 && savedWriteTime == repeatWriteTime,
+                                           "Section 18g-4: Repeat persistFloatingBarPosition(120, 140) skips disk write when on-disk plist already matches");
+                                }
 
                                 // Second Win+Space away/back with retired g_hInstance + healthy activeRt18g keeps HWND warm!
                                 warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, FALSE);
