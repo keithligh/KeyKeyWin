@@ -530,10 +530,9 @@ namespace KeyKeyInstaller
                 if (needQuietCheck)
                 {
                     bool lifeHeld;
-                    Mutex lifeMutex = TsfHotSwapInterop.TryAcquireInstallLifecycleMutex(0, out lifeHeld);
-                    if (lifeHeld && lifeMutex != null)
+                    using (TsfHotSwapInterop.InstallLifecycleLock lifeLock = TsfHotSwapInterop.TryAcquireInstallLifecycleLock(0, out lifeHeld))
                     {
-                        try
+                        if (lifeHeld && lifeLock != null)
                         {
                             bool reinstalled = false;
                             if (!string.IsNullOrWhiteSpace(qd))
@@ -602,11 +601,6 @@ namespace KeyKeyInstaller
                                     try { Directory.Delete(qd, false); } catch { }
                                 }
                             }
-                        }
-                        finally
-                        {
-                            try { lifeMutex.ReleaseMutex(); } catch { }
-                            lifeMutex.Dispose();
                         }
                     }
                 }
@@ -1210,7 +1204,17 @@ namespace KeyKeyInstaller
                     if (!File.Exists(testReinstallExe))
                         throw new Exception("ScheduleSelfCleanupCore erroneously deleted a replacement KeyKeyUninstall.exe whose SHA-256 did not match!");
 
-                    // Verify same-version reinstall serialization (lifecycle mutex + mtime guard) preserves an
+                    // Verify non-admin processes cannot pre-create/squat the elevated Admin-SID Private Namespace (ERROR_ACCESS_DENIED = 5).
+                    if (!isElevSelfTest)
+                    {
+                        int nsProbeErr;
+                        if (TsfHotSwapInterop.TryProbeAdminLifecycleNamespaceAccessForTest(out nsProbeErr) || nsProbeErr != 5)
+                        {
+                            throw new Exception("Expected non-elevated Admin private namespace creation to fail with ERROR_ACCESS_DENIED (5), got Win32 " + nsProbeErr + ".");
+                        }
+                    }
+
+                    // Verify same-version reinstall serialization (Private Namespace lifecycle lock + mtime guard) preserves an
                     // identical-SHA-256 KeyKeyUninstall.exe staged before InstallLocation is written.
                     string testStageDir5 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-sameverguard");
                     string sameVerDir = Path.Combine(isolatedDir, "SameVerReinstallSim");
@@ -1219,42 +1223,36 @@ namespace KeyKeyInstaller
                     Directory.CreateDirectory(sameVerDir);
                     File.WriteAllText(sameVerExe, "exe-v1", new UTF8Encoding(false));
                     long sameVerMtime0 = File.GetLastWriteTimeUtc(sameVerExe).Ticks;
-                    bool simInstallHeld;
-                    Mutex simInstallMutex = TsfHotSwapInterop.TryAcquireInstallLifecycleMutex(5000, out simInstallHeld);
-                    if (!simInstallHeld || simInstallMutex == null)
-                        throw new Exception("Failed to acquire install lifecycle mutex for sweeper5 same-version reinstall test.");
                     string sweeper5Dir = null, sweeper5Path = null;
                     Process sweeper5 = null;
                     bool sweeper5Exited = false;
                     int sweeper5ExitCode = -1;
                     try
                     {
-                        sweeper5 = ScheduleSelfCleanupCore(
-                            testStageDir5, sameVerExe, sameVerDir, exeHash, null, true, isElevSelfTest,
-                            out sweeper5Dir, out sweeper5Path, sameVerMtime0);
-                        if (sweeper5 == null)
-                            throw new Exception("ScheduleSelfCleanupCore returned null for sweeper5.");
-                        // Wait until sweeper5 finishes startup and completes stageDir5 deletion (proving the worker
-                        // is actively polling!) while still holding simInstallMutex, proving sameVerExe survives.
-                        var s5StageSw = Stopwatch.StartNew();
-                        while (s5StageSw.ElapsedMilliseconds < 10000 && Directory.Exists(testStageDir5))
+                        bool simInstallHeld;
+                        using (TsfHotSwapInterop.InstallLifecycleLock simInstallLock = TsfHotSwapInterop.TryAcquireInstallLifecycleLock(5000, out simInstallHeld))
                         {
-                            Thread.Sleep(100);
+                            if (!simInstallHeld || simInstallLock == null)
+                                throw new Exception("Failed to acquire install lifecycle lock for sweeper5 same-version reinstall test.");
+                            sweeper5 = ScheduleSelfCleanupCore(
+                                testStageDir5, sameVerExe, sameVerDir, exeHash, null, true, isElevSelfTest,
+                                out sweeper5Dir, out sweeper5Path, sameVerMtime0);
+                            if (sweeper5 == null)
+                                throw new Exception("ScheduleSelfCleanupCore returned null for sweeper5.");
+                            // Wait until sweeper5 finishes startup and completes stageDir5 deletion (proving the worker
+                            // is actively polling!) while still holding simInstallLock, proving sameVerExe survives.
+                            var s5StageSw = Stopwatch.StartNew();
+                            while (s5StageSw.ElapsedMilliseconds < 10000 && Directory.Exists(testStageDir5))
+                            {
+                                Thread.Sleep(100);
+                            }
+                            if (Directory.Exists(testStageDir5))
+                                throw new Exception("sweeper5 did not remove testStageDir5 while simInstallLock was held.");
+                            Thread.Sleep(550);
+                            if (!File.Exists(sameVerExe))
+                                throw new Exception("sweeper5 deleted same-hash KeyKeyUninstall.exe while install lifecycle lock was held!");
+                            File.SetLastWriteTimeUtc(sameVerExe, new DateTime(sameVerMtime0 + TimeSpan.FromSeconds(2).Ticks, DateTimeKind.Utc));
                         }
-                        if (Directory.Exists(testStageDir5))
-                            throw new Exception("sweeper5 did not remove testStageDir5 while simInstallMutex was held.");
-                        Thread.Sleep(550);
-                        if (!File.Exists(sameVerExe))
-                            throw new Exception("sweeper5 deleted same-hash KeyKeyUninstall.exe while install lifecycle mutex was held!");
-                        File.SetLastWriteTimeUtc(sameVerExe, new DateTime(sameVerMtime0 + TimeSpan.FromSeconds(2).Ticks, DateTimeKind.Utc));
-                    }
-                    finally
-                    {
-                        try { simInstallMutex.ReleaseMutex(); } catch { }
-                        simInstallMutex.Dispose();
-                    }
-                    try
-                    {
                         sweeper5Exited = sweeper5.WaitForExit(15000);
                         if (sweeper5Exited) sweeper5ExitCode = sweeper5.ExitCode;
                     }
@@ -1263,9 +1261,9 @@ namespace KeyKeyInstaller
                         finishSweeper(sweeper5, sweeper5Dir, sweeper5Path);
                     }
                     if (!sweeper5Exited || sweeper5ExitCode != 0)
-                        throw new Exception("sweeper5 did not exit cleanly after mutex release (exited=" + sweeper5Exited + ", rc=" + sweeper5ExitCode + ").");
+                        throw new Exception("sweeper5 did not exit cleanly after lock release (exited=" + sweeper5Exited + ", rc=" + sweeper5ExitCode + ").");
                     if (Directory.Exists(testStageDir5))
-                        throw new Exception("sweeper5 did not remove testStageDir5 after mutex release.");
+                        throw new Exception("sweeper5 did not remove testStageDir5 after lock release.");
                     if (!File.Exists(sameVerExe))
                         throw new Exception("sweeper5 erroneously deleted same-hash KeyKeyUninstall.exe after same-version reinstall timestamp advanced!");
 
@@ -1878,6 +1876,35 @@ namespace KeyKeyInstaller
                             }
                             if (uPruneDel.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK", false) != null)
                                 throw new Exception("Case 4g (addedZhHk=1): Leftover mirror zh-Hant-HK subkey survived pruning.");
+                        }
+
+                        // 4h. Orphaned mirror zh-Hant-HK subkey not present in Languages or preTearDownLanguages
+                        //     must NOT be added to Languages or given a fallback TIP (even when addedZhHk == 0).
+                        using (RegistryKey uOrphan = hkcu.CreateSubKey(regTestKeyName + @"\UserHiveOrphanMirrorHk"))
+                        {
+                            using (RegistryKey upO = uOrphan.CreateSubKey(@"Control Panel\International\User Profile"))
+                            {
+                                upO.SetValue("Languages", new[] { "en-US" }, RegistryValueKind.MultiString);
+                                using (RegistryKey enO = upO.CreateSubKey("en-US")) { enO.SetValue("0409:00000409", 1); }
+                            }
+                            using (RegistryKey mirO = uOrphan.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK"))
+                            {
+                                mirO.SetValue("0404:" + tipClsid + "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}", 1);
+                            }
+                            string[] orphanOwned = TsfHotSwapInterop.GetKeyKeyOwnedUserProfileLangSubKeys(uOrphan, tipClsid);
+                            TsfHotSwapInterop.RepairKeyKeyUserHiveLanguageState(
+                                uOrphan, tipClsid, 0, 0, msQuick, msBopo, "",
+                                orphanOwned, null, new[] { "en-US" });
+                            using (RegistryKey upOAfter = uOrphan.OpenSubKey(@"Control Panel\International\User Profile", false))
+                            {
+                                string[] langsO = upOAfter.GetValue("Languages", null) as string[];
+                                if (langsO == null || langsO.Length != 1 || langsO[0] != "en-US")
+                                    throw new Exception("Case 4h: Orphaned mirror zh-Hant-HK was erroneously activated into Languages: " + (langsO == null ? "null" : string.Join(",", langsO)));
+                                if (upOAfter.OpenSubKey("zh-Hant-HK", false) != null)
+                                    throw new Exception("Case 4h: Orphaned mirror zh-Hant-HK erroneously created primary subkey / fallback TIP.");
+                            }
+                            if (uOrphan.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Control Panel\International\User Profile\zh-Hant-HK", false) != null)
+                                throw new Exception("Case 4h: Empty KeyKey-only orphaned mirror zh-Hant-HK subkey was not cleaned up.");
                         }
                     }
                     finally

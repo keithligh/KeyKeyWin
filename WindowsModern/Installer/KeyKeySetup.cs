@@ -861,7 +861,6 @@ namespace KeyKeyInstaller
         internal static int LaunchElevatedInstall(string installDir, string callerSid, string callerAppData, bool skipTipEnable, out string errorText)
         {
             errorText = "";
-            string selfExe = Assembly.GetExecutingAssembly().Location;
             string stageId = Guid.NewGuid().ToString("N");
             string errDir = GetSetupErrorDirectory(stageId);
             string errFile = string.IsNullOrEmpty(errDir) ? "" : Path.Combine(errDir, "error.txt");
@@ -879,7 +878,10 @@ namespace KeyKeyInstaller
                     string preUacShaHex = FormatHexUpper(preUacSha256);
 
                     string launchExe = TryGetWin32PathFromHandle(pinnedSelf.SafeFileHandle);
-                    if (string.IsNullOrWhiteSpace(launchExe)) launchExe = selfExe;
+                    if (string.IsNullOrWhiteSpace(launchExe))
+                    {
+                        throw new InvalidOperationException("Could not resolve verified Win32 path for pinned installer image.");
+                    }
 
                     var sb = new StringBuilder();
                     sb.Append("--elevated-worker --install-dir ").Append(QuoteArg(installDir));
@@ -922,6 +924,15 @@ namespace KeyKeyInstaller
                 }
                 errorText = ex.Message;
                 return 1;
+            }
+            catch (Exception ex)
+            {
+                if (ex is IOException || ex is InvalidDataException || ex is InvalidOperationException || ex is UnauthorizedAccessException)
+                {
+                    errorText = ex.Message;
+                    return 1;
+                }
+                throw;
             }
             finally
             {

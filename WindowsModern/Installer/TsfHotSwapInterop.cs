@@ -1091,8 +1091,9 @@ namespace KeyKeyWinNative
             return Regex.IsMatch(tag, @"^zh-(Hant-)?TW$", RegexOptions.IgnoreCase);
         }
 
-        private static bool ContainsIgnoreCase(List<string> items, string value)
+        private static bool ContainsIgnoreCase(IList<string> items, string value)
         {
+            if (items == null) return false;
             foreach (string s in items)
             {
                 if (string.Equals(s, value, StringComparison.OrdinalIgnoreCase)) return true;
@@ -4416,8 +4417,63 @@ namespace KeyKeyWinNative
             }
         }
 
-        private const string GlobalInstallLifecycleMutexName = @"Global\KeyKeyWin_InstallLifecycle_v1";
-        private const string LocalInstallLifecycleMutexName = @"Local\KeyKeyWin_InstallLifecycle_v1";
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr CreateBoundaryDescriptorW(string Name, uint Flags);
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        private static extern bool AddSIDToBoundaryDescriptor(ref IntPtr BoundaryDescriptor, byte[] RequiredSid);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern void DeleteBoundaryDescriptor(IntPtr BoundaryDescriptor);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr CreatePrivateNamespaceW(IntPtr lpPrivateNamespaceAttributes, IntPtr lpBoundaryDescriptor, string lpAliasPrefix);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr OpenPrivateNamespaceW(IntPtr lpBoundaryDescriptor, string lpAliasPrefix);
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        private static extern byte ClosePrivateNamespace(IntPtr Handle, uint Flags);
+
+        private const string AdminLifecycleBoundaryName = "KeyKeyWinLifecycleBd_v1";
+        private const string UserLifecycleBoundaryName = "KeyKeyWinLifecycleBdUser_v1";
+        private const string AdminPrivateNamespaceSddl = "D:P(A;;GA;;;BA)(A;;GA;;;SY)";
+
+        public sealed class InstallLifecycleLock : IDisposable
+        {
+            private Mutex _mutex;
+            private IntPtr _namespaceHandle;
+            private bool _held;
+            private bool _disposed;
+
+            internal InstallLifecycleLock(Mutex mutex, IntPtr namespaceHandle, bool held)
+            {
+                _mutex = mutex;
+                _namespaceHandle = namespaceHandle;
+                _held = held;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (_mutex != null)
+                {
+                    if (_held)
+                    {
+                        try { _mutex.ReleaseMutex(); } catch { }
+                        _held = false;
+                    }
+                    try { _mutex.Dispose(); } catch { }
+                    _mutex = null;
+                }
+                if (_namespaceHandle != IntPtr.Zero)
+                {
+                    try { ClosePrivateNamespace(_namespaceHandle, 0); } catch { }
+                    _namespaceHandle = IntPtr.Zero;
+                }
+            }
+        }
 
         private static bool IsCurrentTokenAdminOrSystem()
         {
@@ -4436,18 +4492,144 @@ namespace KeyKeyWinNative
             }
         }
 
+        // Proves in non-elevated self-tests that unprivileged processes cannot pre-create or squat
+        // the elevated Admin-SID-bound private namespace (kernel enforces ERROR_ACCESS_DENIED = 5).
+        public static bool TryProbeAdminLifecycleNamespaceAccessForTest(out int win32Error)
+        {
+            win32Error = 0;
+            IntPtr bd = CreateBoundaryDescriptorW(AdminLifecycleBoundaryName, 0);
+            if (bd == IntPtr.Zero)
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                return false;
+            }
+            try
+            {
+                var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                byte[] sidBytes = new byte[adminSid.BinaryLength];
+                adminSid.GetBinaryForm(sidBytes, 0);
+                if (!AddSIDToBoundaryDescriptor(ref bd, sidBytes))
+                {
+                    win32Error = Marshal.GetLastWin32Error();
+                    return false;
+                }
+                string alias = "KKNsProbe_" + Guid.NewGuid().ToString("N");
+                IntPtr ns = CreatePrivateNamespaceW(IntPtr.Zero, bd, alias);
+                if (ns == IntPtr.Zero)
+                {
+                    win32Error = Marshal.GetLastWin32Error();
+                    return false;
+                }
+                ClosePrivateNamespace(ns, 0);
+                return true;
+            }
+            finally
+            {
+                DeleteBoundaryDescriptor(bd);
+            }
+        }
+
+        private static IntPtr OpenOrCreatePrivateLifecycleNamespace(
+            SecurityIdentifier boundarySid,
+            string boundaryName,
+            string uniqueAlias,
+            bool applyAdminSddl)
+        {
+            IntPtr bd = CreateBoundaryDescriptorW(boundaryName, 0);
+            if (bd == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr pSd = IntPtr.Zero;
+            IntPtr pSa = IntPtr.Zero;
+            try
+            {
+                byte[] sidBytes = new byte[boundarySid.BinaryLength];
+                boundarySid.GetBinaryForm(sidBytes, 0);
+                if (!AddSIDToBoundaryDescriptor(ref bd, sidBytes))
+                {
+                    return IntPtr.Zero;
+                }
+
+                if (applyAdminSddl)
+                {
+                    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        AdminPrivateNamespaceSddl, SddlRevision1, out pSd, IntPtr.Zero) || pSd == IntPtr.Zero)
+                    {
+                        return IntPtr.Zero;
+                    }
+                    var sa = new SECURITY_ATTRIBUTES
+                    {
+                        nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)),
+                        lpSecurityDescriptor = pSd,
+                        bInheritHandle = 0
+                    };
+                    pSa = Marshal.AllocHGlobal(sa.nLength);
+                    Marshal.StructureToPtr(sa, pSa, false);
+                }
+
+                for (int attempt = 0; attempt < 3; ++attempt)
+                {
+                    IntPtr ns = CreatePrivateNamespaceW(pSa, bd, uniqueAlias);
+                    if (ns != IntPtr.Zero) return ns;
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == 183 /* ERROR_ALREADY_EXISTS */)
+                    {
+                        ns = OpenPrivateNamespaceW(bd, uniqueAlias);
+                        if (ns != IntPtr.Zero) return ns;
+                        int openErr = Marshal.GetLastWin32Error();
+                        if (openErr == 2 /* ERROR_FILE_NOT_FOUND */ && attempt < 2)
+                        {
+                            continue;
+                        }
+                        return IntPtr.Zero;
+                    }
+                    return IntPtr.Zero;
+                }
+                return IntPtr.Zero;
+            }
+            finally
+            {
+                if (pSa != IntPtr.Zero) Marshal.FreeHGlobal(pSa);
+                if (pSd != IntPtr.Zero) LocalFree(pSd);
+                DeleteBoundaryDescriptor(bd);
+            }
+        }
+
         // Serializes InstallMachinePackage, UninstallMachinePackage, and post-exit --cleanup-worker qe/qd deletion
-        // so a same-version reinstall's KeyKeyUninstall.exe is never deleted before InstallLocation is published.
-        // Elevated/SYSTEM processes exclusively use an Admin+SYSTEM-only Global\ mutex (never splitting onto Local\
-        // and blocking Medium-IL squatting); non-elevated self-tests exclusively use Local\ so parent and child
-        // non-elevated workers share the exact same kernel object.
-        public static Mutex TryAcquireInstallLifecycleMutex(int timeoutMs, out bool acquired)
+        // inside a SID-bound Windows Private Namespace so unprivileged processes cannot pre-create/squat the lock name
+        // before first use and zero lock files remain on disk after uninstall.
+        public static InstallLifecycleLock TryAcquireInstallLifecycleLock(int timeoutMs, out bool acquired)
         {
             acquired = false;
+            IntPtr nsHandle = IntPtr.Zero;
             Mutex mutex = null;
             try
             {
-                if (IsCurrentTokenAdminOrSystem())
+                bool isAdminOrSystem = IsCurrentTokenAdminOrSystem();
+                SecurityIdentifier boundarySid;
+                string boundaryName;
+                if (isAdminOrSystem)
+                {
+                    boundarySid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                    boundaryName = AdminLifecycleBoundaryName;
+                }
+                else
+                {
+                    using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                    {
+                        boundarySid = (id != null) ? id.User : null;
+                    }
+                    if (boundarySid == null) return null;
+                    boundaryName = UserLifecycleBoundaryName;
+                }
+
+                string alias = "KKPrivNs_" + Guid.NewGuid().ToString("N");
+                nsHandle = OpenOrCreatePrivateLifecycleNamespace(boundarySid, boundaryName, alias, isAdminOrSystem);
+                if (nsHandle == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                string mutexName = alias + @"\InstallLifecycle_v1";
+                if (isAdminOrSystem)
                 {
                     var mSec = new MutexSecurity();
                     mSec.SetAccessRuleProtection(true, false);
@@ -4460,12 +4642,12 @@ namespace KeyKeyWinNative
                         MutexRights.FullControl,
                         AccessControlType.Allow));
                     bool createdNew;
-                    mutex = new Mutex(false, GlobalInstallLifecycleMutexName, out createdNew, mSec);
+                    mutex = new Mutex(false, mutexName, out createdNew, mSec);
                 }
                 else
                 {
                     bool createdLocal;
-                    mutex = new Mutex(false, LocalInstallLifecycleMutexName, out createdLocal);
+                    mutex = new Mutex(false, mutexName, out createdLocal);
                 }
 
                 try
@@ -4480,15 +4662,20 @@ namespace KeyKeyWinNative
                 if (!acquired)
                 {
                     mutex.Dispose();
+                    ClosePrivateNamespace(nsHandle, 0);
                     return null;
                 }
-                return mutex;
+                return new InstallLifecycleLock(mutex, nsHandle, true);
             }
             catch
             {
                 if (mutex != null)
                 {
                     try { mutex.Dispose(); } catch { }
+                }
+                if (nsHandle != IntPtr.Zero)
+                {
+                    try { ClosePrivateNamespace(nsHandle, 0); } catch { }
                 }
                 acquired = false;
                 return null;
@@ -4508,13 +4695,12 @@ namespace KeyKeyWinNative
             Action<string> ensureSmartCantonesePlistDefaults)
         {
             bool lifeHeld;
-            Mutex lifeMutex = TryAcquireInstallLifecycleMutex(120000, out lifeHeld);
-            if (!lifeHeld || lifeMutex == null)
+            using (InstallLifecycleLock lifeLock = TryAcquireInstallLifecycleLock(120000, out lifeHeld))
             {
-                throw new TimeoutException("Another KeyKeyWin installation or uninstallation is currently in progress.");
-            }
-            try
-            {
+                if (!lifeHeld || lifeLock == null)
+                {
+                    throw new TimeoutException("Another KeyKeyWin installation or uninstallation is currently in progress.");
+                }
                 return InstallMachinePackageCore(
                     sourceDir,
                     installDir,
@@ -4523,11 +4709,6 @@ namespace KeyKeyWinNative
                     targetUserAppData,
                     skipLanguageListUpdate,
                     ensureSmartCantonesePlistDefaults);
-            }
-            finally
-            {
-                try { lifeMutex.ReleaseMutex(); } catch { }
-                lifeMutex.Dispose();
             }
         }
 
@@ -5292,14 +5473,18 @@ namespace KeyKeyWinNative
                         }
                     }
 
+                    bool wasActiveLanguage = ContainsIgnoreCase(langList, subName) ||
+                        (preTearDownLanguages != null && ContainsIgnoreCase(preTearDownLanguages, subName)) ||
+                        isPendingFallback;
                     bool canPrune = (otherLangCount >= 1) && ((isHk && addedZhHk == 1) || (isTw && addedZhTw == 1));
                     if (remainingTips == 0)
                     {
-                        if (canPrune && !isPendingFallback)
+                        if ((canPrune && !isPendingFallback) || (!wasActiveLanguage && otherLangCount >= 1 && removedKeyKeyTip))
                         {
                             removedLangs.Add(subName);
                         }
-                        else if (removedKeyKeyTip || isPendingFallback || (otherLangCount == 0 && ContainsIgnoreCase(langList, subName)))
+                        else if (((removedKeyKeyTip || isPendingFallback) && (wasActiveLanguage || otherLangCount == 0)) ||
+                                 (otherLangCount == 0 && ContainsIgnoreCase(langList, subName)))
                         {
                             if (!string.IsNullOrWhiteSpace(fbTip))
                             {
@@ -5357,7 +5542,11 @@ namespace KeyKeyWinNative
                 for (int fi = 0; fi < fallbackTargets.Count; ++fi)
                 {
                     FallbackTipTarget fb = fallbackTargets[fi];
-                    if (!ContainsIgnoreCase(langList, fb.SubName))
+                    bool shouldRestoreMembership =
+                        ContainsIgnoreCase(preTearDownLanguages, fb.SubName) ||
+                        ContainsIgnoreCase(pendingFallbackSubKeys, fb.SubName) ||
+                        langList.Count == 0;
+                    if (!ContainsIgnoreCase(langList, fb.SubName) && shouldRestoreMembership)
                     {
                         InsertLanguagePreservingOrder(langList, fb.SubName, preTearDownLanguages);
                         upKey.SetValue("Languages", langList.ToArray(), RegistryValueKind.MultiString);
@@ -6256,13 +6445,12 @@ namespace KeyKeyWinNative
             Action<string> warningSink = null)
         {
             bool lifeHeld;
-            Mutex lifeMutex = TryAcquireInstallLifecycleMutex(120000, out lifeHeld);
-            if (!lifeHeld || lifeMutex == null)
+            using (InstallLifecycleLock lifeLock = TryAcquireInstallLifecycleLock(120000, out lifeHeld))
             {
-                throw new TimeoutException("Another KeyKeyWin installation or uninstallation is currently in progress.");
-            }
-            try
-            {
+                if (!lifeHeld || lifeLock == null)
+                {
+                    throw new TimeoutException("Another KeyKeyWin installation or uninstallation is currently in progress.");
+                }
                 return UninstallMachinePackageCore(
                     installDir,
                     explicitInstallDir,
@@ -6274,11 +6462,6 @@ namespace KeyKeyWinNative
                     quarantineRoot,
                     excludeStageDir,
                     warningSink);
-            }
-            finally
-            {
-                try { lifeMutex.ReleaseMutex(); } catch { }
-                lifeMutex.Dispose();
             }
         }
 
