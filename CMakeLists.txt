@@ -151,6 +151,9 @@ add_library(KeyKeyPhraseHelper SHARED
     "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
 )
 target_link_libraries(KeyKeyPhraseHelper PRIVATE KeyKeyCore)
+if(MSVC)
+    target_link_options(KeyKeyPhraseHelper PRIVATE /RELEASE)
+endif()
 
 # ---------------------------------------------------------------------------
 # 4. Native Windows 11 TSF COM DLL (KeyKeyTSF64.dll / KeyKeyTSF32.dll)
@@ -196,6 +199,7 @@ target_link_libraries(KeyKeyTSF PRIVATE
 )
 if(MSVC)
     target_compile_options(KeyKeyTSF PRIVATE /W3 /wd4996 /EHsc)
+    target_link_options(KeyKeyTSF PRIVATE /RELEASE)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -239,6 +243,7 @@ if(KEYKEY_IS_X64)
     )
     if(MSVC)
         target_compile_options(KeyKeyUIHost PRIVATE /utf-8 /W3 /wd4996 /EHsc)
+        target_link_options(KeyKeyUIHost PRIVATE /RELEASE)
     endif()
 endif()
 

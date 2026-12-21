@@ -2184,7 +2184,7 @@ namespace KeyKeyInstaller
                         try { if (Directory.Exists(ownerDir)) Directory.Delete(ownerDir, true); } catch { }
                     }
 
-                    // 8. Verify PE header checksums on KeyKeyPhraseHelper.dll and KeyKeyUninstall.exe
+                    // 8. Verify PE header checksums on KeyKeyPhraseHelper.dll, KeyKeyUninstall.exe, and present sibling shipping binaries
                     uint hSum, cSum;
                     if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(helperDllPath, out hSum, out cSum))
                         throw new Exception("PE checksum invalid for KeyKeyPhraseHelper.dll: header=0x" + hSum.ToString("X8") + " computed=0x" + cSum.ToString("X8"));
@@ -2192,6 +2192,21 @@ namespace KeyKeyInstaller
                     uint uSum, ucSum;
                     if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(selfLocation, out uSum, out ucSum))
                         throw new Exception("PE checksum invalid for KeyKeyUninstall.exe: header=0x" + uSum.ToString("X8") + " computed=0x" + ucSum.ToString("X8"));
+                    string[] siblingBinaries = new[]
+                    {
+                        "KeyKeyTSF64.dll",
+                        "KeyKeyTSF32.dll",
+                        "KeyKeyUIHost.exe",
+                        "KeyKeyPreferences.exe"
+                    };
+                    foreach (string sibName in siblingBinaries)
+                    {
+                        string sibPath = Path.Combine(selfDir, sibName);
+                        if (!File.Exists(sibPath)) continue;
+                        uint sHdr, sComp;
+                        if (!TsfHotSwapInterop.VerifyPeHeaderCheckSum(sibPath, out sHdr, out sComp))
+                            throw new Exception("PE checksum invalid for " + sibName + ": header=0x" + sHdr.ToString("X8") + " computed=0x" + sComp.ToString("X8"));
+                    }
                 }
                 finally
                 {
