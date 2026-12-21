@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Assembles the self-contained Windows 11 portable bundle (dist\KeyKeyWin), single-file GUI
-    installer (dist\KeyKeyWin-Setup-1.0.22.exe), portable zip, and SHA256SUMS.txt.
+    installer (dist\KeyKeyWin-Setup-1.0.23.exe), portable zip, and SHA256SUMS.txt.
 #>
 [CmdletBinding()]
 param(
@@ -10,7 +10,7 @@ param(
     [string]$BuildX86 = "",
     [string]$DataDir = "",
     [string]$OutDir = "",
-    [string]$ReleaseVersion = "1.0.22"
+    [string]$ReleaseVersion = "1.0.23"
 )
 
 $ErrorActionPreference = "Stop"

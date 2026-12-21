@@ -7517,6 +7517,86 @@ int main(int argc, char* argv[]) {
                             Expect(KeyKeyEngineRuntime::IsDataDirectoryHealthy(activeRt18g.wstring()),
                                    "Section 18g-3: Recovered active runtime reports IsDataDirectoryHealthy=true");
 
+                            // 18g-4 (v1.0.23): Retired DLL on an active healthy runtime migrates once off an
+                            //        evicted dataDir on OnActivated(FALSE/TRUE), then keeps FloatingBar HWND
+                            //        warm across subsequent Win+Space switches until an active eviction fires.
+                            {
+                                std::filesystem::path oldRt18g = tempUser / L"runtime-20250101-000001";
+                                std::filesystem::create_directories(oldRt18g / L"Databases", ec);
+                                std::filesystem::copy_file(
+                                    srcKlm18g,
+                                    oldRt18g / L"Databases" / L"KeyKeyLexicon.klm",
+                                    std::filesystem::copy_options::overwrite_existing,
+                                    ec);
+
+                                const std::wstring evWarmName =
+                                    L"Local\\KeyKeyWin_WarmMig18g_" + std::to_wstring(GetCurrentProcessId());
+                                HANDLE hWarmEv = CreateEventW(nullptr, TRUE, FALSE, evWarmName.c_str());
+                                SetEnvironmentVariableW(L"KEYKEYWIN_EVICT_EVENT_NAME", evWarmName.c_str());
+                                SetEnvironmentVariableW(L"KEYKEYWIN_ACTIVE_RUNTIME_OVERRIDE", oldRt18g.wstring().c_str());
+
+                                HINSTANCE savedInst18g = g_hInstance;
+                                g_hInstance = hQuar18g;
+
+                                MockThreadMgr warmTm;
+                                auto* warmSvc = new KeyKeyTextService();
+                                Expect(SUCCEEDED(warmSvc->ActivateEx(&warmTm, 311, 0)),
+                                       "Section 18g-4: ActivateEx succeeds on retired module against initial runtime");
+                                warmSvc->floatingBarWindowMutableForTest().setForegroundOverrideForTest(1);
+                                warmSvc->floatingBarWindowMutableForTest().show(
+                                    warmSvc->floatingBarWindowForTest().state(), 220, 220);
+                                HWND preUpgradeHwnd = warmSvc->floatingBarWindowForTest().hwnd();
+                                Expect(preUpgradeHwnd != nullptr,
+                                       "Section 18g-4: FloatingBar HWND exists prior to simulated in-place upgrade");
+
+                                // Simulate in-place upgrade retiring oldRt18g and activating activeRt18g.
+                                {
+                                    std::ofstream evOld(oldRt18g / L".keykey_evicted", std::ios::binary);
+                                    evOld << "1";
+                                }
+                                SetEnvironmentVariableW(L"KEYKEYWIN_ACTIVE_RUNTIME_OVERRIDE", activeRt18g.wstring().c_str());
+
+                                // First Win+Space away tears down unhealthy oldRt18g once; switching back migrates to activeRt18g.
+                                warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, FALSE);
+                                Expect(warmSvc->floatingBarWindowForTest().hwnd() == nullptr,
+                                       "Section 18g-4: First OnActivated(FALSE) after upgrade tears down unhealthy runtime once");
+                                warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, TRUE);
+                                warmSvc->floatingBarWindowMutableForTest().setForegroundOverrideForTest(1);
+                                warmSvc->floatingBarWindowMutableForTest().show(
+                                    warmSvc->floatingBarWindowForTest().state(), 220, 220);
+                                HWND migratedHwnd = warmSvc->floatingBarWindowForTest().hwnd();
+                                Expect(migratedHwnd != nullptr,
+                                       "Section 18g-4: OnActivated(TRUE) migrates cleanly onto healthy activeRt18g and recreates FloatingBar");
+
+                                // Second Win+Space away/back with retired g_hInstance + healthy activeRt18g keeps HWND warm!
+                                warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, FALSE);
+                                Expect(warmSvc->floatingBarWindowForTest().hwnd() == migratedHwnd,
+                                       "Section 18g-4: Subsequent OnActivated(FALSE) on retired DLL with healthy dataDir preserves FloatingBar HWND warm");
+                                warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, TRUE);
+                                Expect(warmSvc->floatingBarWindowForTest().hwnd() == migratedHwnd,
+                                       "Section 18g-4: Subsequent OnActivated(TRUE) reuses exact FloatingBar HWND with zero destroy/recreate");
+
+                                // Signaling the active eviction event STILL tears down popups immediately.
+                                if (hWarmEv) {
+                                    SetEvent(hWarmEv);
+                                }
+                                warmSvc->OnActivated(CLSID_KeyKeyTextService, GUID_KeyKeyProfile, FALSE);
+                                Expect(warmSvc->floatingBarWindowForTest().hwnd() == nullptr,
+                                       "Section 18g-4: Active eviction event still destroys FloatingBar HWND immediately on OnActivated(FALSE)");
+
+                                if (hWarmEv) {
+                                    ResetEvent(hWarmEv);
+                                }
+                                warmSvc->Deactivate();
+                                warmSvc->Release();
+                                g_hInstance = savedInst18g;
+                                if (hWarmEv) {
+                                    CloseHandle(hWarmEv);
+                                }
+                                SetEnvironmentVariableW(L"KEYKEYWIN_EVICT_EVENT_NAME", nullptr);
+                                std::filesystem::remove_all(oldRt18g, ec);
+                            }
+
                             rt2.reset();
                             rt1.reset();
                             KeyKeyEngineRuntime::EvictSharedInstance();

@@ -77,7 +77,7 @@ public:
     bool isInPopupMenu() const { return m_inPopupMenu; }
     void setManagedByUiHost(bool managed) { m_managedByUiHost = managed; }
 
-    static constexpr UINT kDeferredFastIntervalMs = 100;
+    static constexpr UINT kDeferredFastIntervalMs = 25;
 
     void show(const FloatingBarState& state, int savedPosX, int savedPosY);
     void scheduleShowWhenForeground(const FloatingBarState& state, int savedPosX, int savedPosY);
@@ -103,7 +103,7 @@ public:
     bool hasRenderTargetForTest() const { return m_presenter.hasTarget(); }
     bool isTrackingMouseLeaveForTest() const { return m_trackingMouseLeave; }
     UINT layoutDpiForTest() const { return m_layoutDpi; }
-    void setForegroundOverrideForTest(int mode) { m_foregroundOverrideForTest = mode; }
+    void setForegroundOverrideForTest(int mode);
     bool isDeferredShowPendingForTest() const { return m_deferredShowPending; }
     static constexpr UINT_PTR deferredShowTimerIdForTest() { return kTimerDeferredShow; }
     void configureForRenderAudit(const FloatingBarState& state,
@@ -129,19 +129,32 @@ private:
 
     static constexpr UINT_PTR kTimerForegroundWatch = 1;
     static constexpr UINT_PTR kTimerDeferredShow = 2;
-    // Two-phase foreground-return watch for Win+Space / taskbar IME flyout:
-    //   Phase 1: 100ms x 50 ticks (5.0s) for snappy <100ms reveal after releasing Win+Space.
+    // Two-phase foreground-return watch for Win+Space / taskbar IME flyout (paired with
+    // a transient thread-local EVENT_SYSTEM_FOREGROUND WinEvent hook while deferred):
+    //   Phase 1: 25ms x 200 ticks (5.0s) fast fallback under EcoQoS/timer coalescing.
     //   Phase 2: 500ms x 110 ticks (55.0s, 60.0s total ceiling) for extended flyout dwell without indefinite polling.
-    static constexpr int kDeferredFastTicks = 50;
+    static constexpr int kDeferredFastTicks = 200;
     static constexpr UINT kDeferredSlowIntervalMs = 500;
     static constexpr int kDeferredSlowTicks = 110;
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    static void CALLBACK OnDeferredForegroundWinEvent(HWINEVENTHOOK hWinEventHook,
+                                                      DWORD event,
+                                                      HWND hwnd,
+                                                      LONG idObject,
+                                                      LONG idChild,
+                                                      DWORD dwEventThread,
+                                                      DWORD dwmsEventTime);
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     bool isCurrentProcessForegroundEffective() const;
+    void onSystemForegroundEvent();
 
     void ensureD2DResources();
     void discardD2DResources();
+    void ensureTextFormats(UINT dpi);
+    void releaseTextFormats();
+    void registerDeferredForegroundHook();
+    void unregisterDeferredForegroundHook();
     void render(HDC paintDc = nullptr);
     void dismissSiblingFloatingBars() const;
     POINT resolveClampedPosition(int widthPx, int heightPx, UINT dpi, int savedPosX, int savedPosY) const;
@@ -184,6 +197,12 @@ private:
 
     ID2D1Factory* m_d2dFactory = nullptr;
     IDWriteFactory* m_dwriteFactory = nullptr;
+    UINT m_textFormatsDpi = 0;
+    IDWriteTextFormat* m_fmtLabel = nullptr;
+    IDWriteTextFormat* m_fmtBtn = nullptr;
+    IDWriteTextFormat* m_fmtBadge = nullptr;
+    IDWriteTextFormat* m_fmtChevron = nullptr;
+    IDWriteTextFormat* m_fmtGear = nullptr;
     PopupD2DPresenter m_presenter;
 };
 

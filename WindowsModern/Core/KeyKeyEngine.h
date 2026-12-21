@@ -217,6 +217,7 @@ private:
     bool initializeLocked();
     void refreshAppearanceLocked();
     void loadSymbolCategoriesLocked();
+    bool probeReloadGenChangedLocked(bool forceRead);
 
     mutable std::recursive_mutex m_mutex;
     bool m_initialized = false;
@@ -233,6 +234,11 @@ private:
     mutable std::vector<KeyKeySymbolCategory> m_symbolCategories;
     HANDLE m_reloadEvent = nullptr;
     std::string m_lastReloadGenToken;
+    bool m_hasReloadGenStamp = false;
+    uint32_t m_reloadGenWriteLow = 0;
+    uint32_t m_reloadGenWriteHigh = 0;
+    uint32_t m_reloadGenSize = 0;
+    uint64_t m_lastFastCheckTickMs = 0;
 };
 
 class KeyKeyEngineSession {

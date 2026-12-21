@@ -795,7 +795,11 @@ impl EngineRuntime {
                 .root_mut()
                 .set_string("PrimaryInputMethod", DEFAULT_PRIMARY_INPUT_METHOD);
         }
-        let reconciled = self.reconcile_primary_input_method();
+        let reconciled = if cins_changed || loader_changed || force || signaled {
+            self.reconcile_primary_input_method()
+        } else {
+            false
+        };
 
         let active_im = self.primary_input_method();
         self.ensure_module_plist_loaded(&active_im);
@@ -1372,6 +1376,9 @@ impl EngineRuntime {
         let user_gen_dir = self.user_dir.join("DataTables").join("Generic");
         let collect_dir = |dir: &Path, stamps: &mut BTreeMap<PathBuf, (u64, u64)>| -> Vec<PathBuf> {
             let mut files = Vec::new();
+            if win_ffi::file_write_stamp(dir).is_none() {
+                return files;
+            }
             if let Ok(entries) = fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();

@@ -719,9 +719,12 @@ void WriteReloadGenToken(const std::wstring& userDir) {
     }
     static std::atomic<uint64_t> s_reloadSeq{1};
     const uint64_t seq = s_reloadSeq.fetch_add(1, std::memory_order_relaxed);
-    const std::string token = std::to_string(GetTickCount64()) + ":" +
-                              std::to_string(GetCurrentProcessId()) + ":" +
-                              std::to_string(seq);
+    std::string token = std::to_string(GetTickCount64()) + ":" +
+                        std::to_string(GetCurrentProcessId()) + ":" +
+                        std::to_string(seq);
+    // Modulate trailing ASCII space count (trimmed on read) so consecutive writes within the same
+    // coarse filesystem timestamp tick still alter nFileSizeLow for attribute-gated polling.
+    token.append(static_cast<size_t>(seq & 7ULL), ' ');
     const std::wstring markerPath = JoinPathW(userDir, kReloadGenMarkerFileName);
     HANDLE hFile = CreateFileW(
         markerPath.c_str(),
@@ -1303,6 +1306,28 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultDataDirectory(HMODULE moduleHand
     return L"C:\\Program Files\\KeyKeyWin";
 }
 
+struct VerifiedUserDirMemo {
+    std::mutex mutex;
+    std::wstring path;
+    bool aclVerified = false;
+    uint64_t verifiedTickMs = 0;
+};
+
+VerifiedUserDirMemo& GetVerifiedUserDirMemo() {
+    // Immortal heap singleton (same loader-lock rule as GetSharedRuntimeCache): never run
+    // std::mutex / std::wstring destructors during DLL_PROCESS_DETACH / ExitProcess.
+    static VerifiedUserDirMemo* const memo = new VerifiedUserDirMemo();
+    return *memo;
+}
+
+void ClearVerifiedUserDirMemo() {
+    auto& memo = GetVerifiedUserDirMemo();
+    std::lock_guard<std::mutex> lock(memo.mutex);
+    memo.path.clear();
+    memo.aclVerified = false;
+    memo.verifiedTickMs = 0;
+}
+
 std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
     std::wstring envDir = GetEnvVarW(L"KEYKEYWIN_USER_DIR");
     if (!envDir.empty()) {
@@ -1311,6 +1336,26 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
     }
 
     const bool isAppContainer = IsProcessAppContainer();
+    const uint64_t nowMs = GetTickCount64();
+    {
+        auto& memo = GetVerifiedUserDirMemo();
+        std::lock_guard<std::mutex> lock(memo.mutex);
+        if (!memo.path.empty() &&
+            (!applyAcl || isAppContainer || memo.aclVerified) &&
+            (nowMs - memo.verifiedTickMs) < 30000ULL &&
+            DirectoryExistsW(memo.path)) {
+            return memo.path;
+        }
+    }
+
+    auto recordMemo = [&](const std::wstring& resolved, bool aclDone) {
+        auto& memo = GetVerifiedUserDirMemo();
+        std::lock_guard<std::mutex> lock(memo.mutex);
+        memo.path = resolved;
+        memo.aclVerified = aclDone;
+        memo.verifiedTickMs = GetTickCount64();
+    };
+
     std::wstring canonicalRoaming = ResolveCanonicalRoamingAppData();
     if (!canonicalRoaming.empty()) {
         std::wstring canonicalCandidate = JoinPathW(canonicalRoaming, L"KeyKey");
@@ -1318,11 +1363,19 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
             if (!DirectoryExistsW(canonicalCandidate)) {
                 EnsureDirectoryTreeW(canonicalCandidate);
             }
-            if (applyAcl && !IsUserDirectoryAppContainerConfigured(canonicalCandidate)) {
-                ConfigureUserDirectoryAppContainerAccess(canonicalCandidate);
+            bool aclOk = false;
+            if (applyAcl) {
+                aclOk = IsUserDirectoryAppContainerConfigured(canonicalCandidate);
+                if (!aclOk) {
+                    aclOk = ConfigureUserDirectoryAppContainerAccess(canonicalCandidate);
+                }
             }
-            if (DirectoryIsWritable(canonicalCandidate)) return canonicalCandidate;
+            if (DirectoryIsWritable(canonicalCandidate)) {
+                recordMemo(canonicalCandidate, applyAcl && aclOk);
+                return canonicalCandidate;
+            }
         } else if (DirectoryIsWritable(canonicalCandidate)) {
+            recordMemo(canonicalCandidate, false);
             return canonicalCandidate;
         }
     }
@@ -1339,11 +1392,19 @@ std::wstring KeyKeyEngineRuntime::ResolveDefaultUserDirectory(bool applyAcl) {
             if (!DirectoryExistsW(candidate)) {
                 EnsureDirectoryTreeW(candidate);
             }
-            if (applyAcl && !IsUserDirectoryAppContainerConfigured(candidate)) {
-                ConfigureUserDirectoryAppContainerAccess(candidate);
+            bool aclOk = false;
+            if (applyAcl) {
+                aclOk = IsUserDirectoryAppContainerConfigured(candidate);
+                if (!aclOk) {
+                    aclOk = ConfigureUserDirectoryAppContainerAccess(candidate);
+                }
             }
-            if (DirectoryIsWritable(candidate)) return candidate;
+            if (DirectoryIsWritable(candidate)) {
+                recordMemo(candidate, applyAcl && aclOk);
+                return candidate;
+            }
         } else if (DirectoryIsWritable(candidate)) {
+            recordMemo(candidate, false);
             return candidate;
         }
     }
@@ -1462,6 +1523,7 @@ bool KeyKeyEngineRuntime::IsDataDirectoryHealthy(const std::wstring& dirPath) {
 }
 
 void KeyKeyEngineRuntime::EvictSharedInstance() {
+    ClearVerifiedUserDirMemo();
     auto& cache = GetSharedRuntimeCache();
     std::shared_ptr<KeyKeyEngineRuntime> evicted;
     {
@@ -1552,8 +1614,8 @@ KeyKeyEngineRuntime::KeyKeyEngineRuntime(const std::wstring& dataDir,
         ConfigureUserDirectoryAppContainerAccess(m_userDir);
     }
     m_reloadEvent = CreateOrOpenConfigReloadEvent(true);
-    m_lastReloadGenToken = ReadReloadGenToken(m_userDir);
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    (void)probeReloadGenChangedLocked(true);
     m_initialized = initializeLocked();
 }
 
@@ -1735,6 +1797,44 @@ size_t KeyKeyEngineRuntime::bigramCount() const {
     return m_rustRuntime ? static_cast<size_t>(kk_runtime_bigram_count(m_rustRuntime)) : 0;
 }
 
+bool KeyKeyEngineRuntime::probeReloadGenChangedLocked(bool forceRead) {
+    if (m_userDir.empty()) {
+        return false;
+    }
+    const std::wstring markerPath = JoinPathW(m_userDir, kReloadGenMarkerFileName);
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(markerPath.c_str(), GetFileExInfoStandard, &fad)) {
+        m_hasReloadGenStamp = false;
+        m_reloadGenWriteLow = 0;
+        m_reloadGenWriteHigh = 0;
+        m_reloadGenSize = 0;
+        return false;
+    }
+    if (!forceRead &&
+        m_hasReloadGenStamp &&
+        fad.ftLastWriteTime.dwLowDateTime == m_reloadGenWriteLow &&
+        fad.ftLastWriteTime.dwHighDateTime == m_reloadGenWriteHigh &&
+        fad.nFileSizeLow == m_reloadGenSize) {
+        return false;
+    }
+    const std::string curGenToken = ReadReloadGenToken(m_userDir);
+    if (curGenToken.empty()) {
+        // Transient empty read (e.g. mid-write truncation or sharing hiccup): never cache
+        // the file stamp so the next poll retries cleanly instead of missing this generation.
+        m_hasReloadGenStamp = false;
+        return false;
+    }
+    m_hasReloadGenStamp = true;
+    m_reloadGenWriteLow = fad.ftLastWriteTime.dwLowDateTime;
+    m_reloadGenWriteHigh = fad.ftLastWriteTime.dwHighDateTime;
+    m_reloadGenSize = fad.nFileSizeLow;
+    if (curGenToken != m_lastReloadGenToken) {
+        m_lastReloadGenToken = curGenToken;
+        return true;
+    }
+    return false;
+}
+
 void KeyKeyEngineRuntime::checkAndReloadConfigIfNeeded(bool force) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_rustRuntime) return;
@@ -1743,11 +1843,14 @@ void KeyKeyEngineRuntime::checkAndReloadConfigIfNeeded(bool force) {
         ResetEvent(m_reloadEvent);
         signaled = true;
     }
-    const std::string curGenToken = ReadReloadGenToken(m_userDir);
-    if (!curGenToken.empty() && curGenToken != m_lastReloadGenToken) {
-        m_lastReloadGenToken = curGenToken;
+    if (probeReloadGenChangedLocked(force)) {
         signaled = true;
     }
+    const uint64_t nowMs = GetTickCount64();
+    if (!force && !signaled && m_lastFastCheckTickMs != 0 && (nowMs - m_lastFastCheckTickMs) < 250ULL) {
+        return;
+    }
+    m_lastFastCheckTickMs = nowMs;
     if (kk_runtime_check_reload(m_rustRuntime, force ? 1 : 0, signaled ? 1 : 0) != 0) {
         refreshAppearanceLocked();
         m_symbolCategoriesLoaded = false;
@@ -1763,11 +1866,10 @@ void KeyKeyEngineRuntime::checkConfigStampsNow() {
         ResetEvent(m_reloadEvent);
         signaled = true;
     }
-    const std::string curGenToken = ReadReloadGenToken(m_userDir);
-    if (!curGenToken.empty() && curGenToken != m_lastReloadGenToken) {
-        m_lastReloadGenToken = curGenToken;
+    if (probeReloadGenChangedLocked(false)) {
         signaled = true;
     }
+    m_lastFastCheckTickMs = GetTickCount64();
     if (kk_runtime_check_reload(m_rustRuntime, 2, signaled ? 1 : 0) != 0) {
         refreshAppearanceLocked();
         m_symbolCategoriesLoaded = false;

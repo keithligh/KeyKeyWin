@@ -115,6 +115,7 @@ namespace KeyKeyPreferences
         public const string DefaultPrimaryInputMethod = "SmartCantonese";
         public const string ReloadEventName = @"Local\KeyKeyWinConfigReloadEvent";
         public const string ReloadGenMarkerFileName = ".keykey_reload_gen";
+        private static int s_reloadGenPadSeq = 0;
 
         private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
         private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
@@ -615,7 +616,8 @@ namespace KeyKeyPreferences
                 if (!string.IsNullOrWhiteSpace(userDir) && Directory.Exists(userDir))
                 {
                     string markerPath = Path.Combine(userDir, ReloadGenMarkerFileName);
-                    string token = DateTime.UtcNow.Ticks.ToString() + ":" + Guid.NewGuid().ToString("N");
+                    int padLen = System.Threading.Interlocked.Increment(ref s_reloadGenPadSeq) & 7;
+                    string token = DateTime.UtcNow.Ticks.ToString() + ":" + Guid.NewGuid().ToString("N") + new string(' ', padLen);
                     using (var fs = new FileStream(markerPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
                     using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
                     {

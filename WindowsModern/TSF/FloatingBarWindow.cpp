@@ -91,19 +91,14 @@ RECT QueryActiveMonitorWorkArea(POINT preferredPt, bool hasPreferredPt) {
     return RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 }
 
-BOOL CALLBACK DismissSiblingBarProc(HWND hwnd, LPARAM lp) {
-    HWND self = reinterpret_cast<HWND>(lp);
-    if (hwnd == self || !IsWindowVisible(hwnd)) {
-        return TRUE;
-    }
-    wchar_t cls[64] = {};
-    if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 &&
-        wcscmp(cls, FloatingBarWindow::kWindowClassName) == 0) {
-        PostMessageW(hwnd, FloatingBarWindow::kMsgHideSiblingBar,
-                     static_cast<WPARAM>(GetCurrentProcessId()),
-                     reinterpret_cast<LPARAM>(self));
-    }
-    return TRUE;
+struct DeferredForegroundHookState {
+    HWINEVENTHOOK hook = nullptr;
+    std::vector<FloatingBarWindow*> waiters;
+};
+
+DeferredForegroundHookState& GetThreadDeferredForegroundHookState() {
+    thread_local DeferredForegroundHookState state;
+    return state;
 }
 
 D2D1_COLOR_F BlendAlpha(const D2D1_COLOR_F& base, float alpha) {
@@ -111,6 +106,81 @@ D2D1_COLOR_F BlendAlpha(const D2D1_COLOR_F& base, float alpha) {
 }
 
 } // namespace
+
+void CALLBACK FloatingBarWindow::OnDeferredForegroundWinEvent(
+    HWINEVENTHOOK /*hWinEventHook*/,
+    DWORD event,
+    HWND /*hwnd*/,
+    LONG /*idObject*/,
+    LONG /*idChild*/,
+    DWORD /*dwEventThread*/,
+    DWORD /*dwmsEventTime*/) {
+    if (event != EVENT_SYSTEM_FOREGROUND) {
+        return;
+    }
+    auto& st = GetThreadDeferredForegroundHookState();
+    if (st.waiters.empty()) {
+        return;
+    }
+    std::vector<FloatingBarWindow*> snapshot = st.waiters;
+    for (FloatingBarWindow* bar : snapshot) {
+        auto it = std::find(st.waiters.begin(), st.waiters.end(), bar);
+        if (it != st.waiters.end() && bar != nullptr) {
+            bar->onSystemForegroundEvent();
+        }
+    }
+}
+
+void FloatingBarWindow::setForegroundOverrideForTest(int mode) {
+    m_foregroundOverrideForTest = mode;
+    if (mode >= 0) {
+        unregisterDeferredForegroundHook();
+    }
+}
+
+void FloatingBarWindow::onSystemForegroundEvent() {
+    if (!m_deferredShowPending || m_foregroundOverrideForTest >= 0 || !m_hwnd || !IsWindow(m_hwnd)) {
+        return;
+    }
+    if (isCurrentProcessForegroundEffective()) {
+        show(m_state, m_savedPosX, m_savedPosY);
+    }
+}
+
+void FloatingBarWindow::registerDeferredForegroundHook() {
+    if (m_foregroundOverrideForTest >= 0) {
+        return;
+    }
+    auto& st = GetThreadDeferredForegroundHookState();
+    if (std::find(st.waiters.begin(), st.waiters.end(), this) == st.waiters.end()) {
+        st.waiters.push_back(this);
+    }
+    if (!st.hook) {
+        st.hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            nullptr,
+            &FloatingBarWindow::OnDeferredForegroundWinEvent,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT);
+    }
+}
+
+void FloatingBarWindow::unregisterDeferredForegroundHook() {
+    auto& st = GetThreadDeferredForegroundHookState();
+    auto it = std::remove(st.waiters.begin(), st.waiters.end(), this);
+    if (it != st.waiters.end()) {
+        st.waiters.erase(it, st.waiters.end());
+    }
+    if (st.waiters.empty()) {
+        std::vector<FloatingBarWindow*>().swap(st.waiters);
+        if (st.hook) {
+            UnhookWinEvent(st.hook);
+            st.hook = nullptr;
+        }
+    }
+}
 
 FloatingBarWindow::FloatingBarWindow() = default;
 
@@ -180,6 +250,7 @@ bool FloatingBarWindow::ensureCreated(HINSTANCE hInst, HWND ownerHwnd) {
 void FloatingBarWindow::destroy() {
     stopTimers();
     discardD2DResources();
+    releaseTextFormats();
     if (m_dwriteFactory) {
         m_dwriteFactory->Release();
         m_dwriteFactory = nullptr;
@@ -238,6 +309,7 @@ bool FloatingBarWindow::isCurrentProcessForegroundEffective() const {
 }
 
 void FloatingBarWindow::stopTimers() {
+    unregisterDeferredForegroundHook();
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerForegroundWatch);
         KillTimer(m_hwnd, kTimerDeferredShow);
@@ -263,6 +335,78 @@ void FloatingBarWindow::discardD2DResources() {
     m_presenter.discard();
 }
 
+void FloatingBarWindow::releaseTextFormats() {
+    if (m_fmtGear) { m_fmtGear->Release(); m_fmtGear = nullptr; }
+    if (m_fmtChevron) { m_fmtChevron->Release(); m_fmtChevron = nullptr; }
+    if (m_fmtBadge) { m_fmtBadge->Release(); m_fmtBadge = nullptr; }
+    if (m_fmtBtn) { m_fmtBtn->Release(); m_fmtBtn = nullptr; }
+    if (m_fmtLabel) { m_fmtLabel->Release(); m_fmtLabel = nullptr; }
+    m_textFormatsDpi = 0;
+}
+
+void FloatingBarWindow::ensureTextFormats(UINT dpi) {
+    ensureD2DResources();
+    const UINT effDpi = (dpi >= 72) ? dpi : 96;
+    if (!m_dwriteFactory) {
+        return;
+    }
+    if (m_textFormatsDpi == effDpi && m_fmtLabel && m_fmtBtn && m_fmtBadge && m_fmtChevron && m_fmtGear) {
+        return;
+    }
+    releaseTextFormats();
+    const float scale = static_cast<float>(effDpi) / 96.0f;
+    m_dwriteFactory->CreateTextFormat(
+        L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        12.5f * scale, L"zh-HK", &m_fmtLabel);
+    m_dwriteFactory->CreateTextFormat(
+        L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        12.5f * scale, L"zh-HK", &m_fmtBtn);
+    m_dwriteFactory->CreateTextFormat(
+        L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        11.5f * scale, L"en-US", &m_fmtBadge);
+    m_dwriteFactory->CreateTextFormat(
+        L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        9.5f * scale, L"en-US", &m_fmtChevron);
+    m_dwriteFactory->CreateTextFormat(
+        L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        14.0f * scale, L"en-US", &m_fmtGear);
+
+    if (m_fmtLabel) {
+        m_fmtLabel->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_fmtLabel->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        m_fmtLabel->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        DWRITE_TRIMMING trim = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        IDWriteInlineObject* ellipsis = nullptr;
+        if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(m_fmtLabel, &ellipsis)) && ellipsis) {
+            m_fmtLabel->SetTrimming(&trim, ellipsis);
+            ellipsis->Release();
+        }
+    }
+    if (m_fmtBtn) {
+        m_fmtBtn->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_fmtBtn->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        m_fmtBtn->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+    if (m_fmtBadge) {
+        m_fmtBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_fmtBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    if (m_fmtChevron) {
+        m_fmtChevron->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_fmtChevron->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    if (m_fmtGear) {
+        m_fmtGear->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_fmtGear->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    m_textFormatsDpi = effDpi;
+}
+
 bool FloatingBarWindow::getRenderTargetDpi(float& dpiX, float& dpiY) const {
     return m_presenter.getDpi(dpiX, dpiY);
 }
@@ -271,9 +415,8 @@ void FloatingBarWindow::dismissSiblingFloatingBars() const {
     if (!m_hwnd || IsPopupRestrictedOrSelfCloaked(m_hwnd)) {
         return;
     }
-    EnumWindows(&DismissSiblingBarProc, reinterpret_cast<LPARAM>(m_hwnd));
-    // EnumWindows only visits desktop Band 1 windows; FindWindowExW also reaches sibling
-    // floating bars hosted in higher Z-order bands (such as Band 6 Search/Start flyouts).
+    // FindWindowExW uses kernel class-atom matching across Desktop Band 1 and higher Z-order
+    // bands (such as Band 6 Search/Start flyouts) without enumerating hundreds of unrelated windows.
     const DWORD selfPid = GetCurrentProcessId();
     HWND prev = nullptr;
     for (int guard = 0; guard < 512; ++guard) {
@@ -333,18 +476,9 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
 
     const float labelDip = 12.5f * scale;
     const float btnDip = 12.5f * scale;
-    IDWriteTextFormat* labelFmt = nullptr;
-    IDWriteTextFormat* btnFmt = nullptr;
-    if (m_dwriteFactory) {
-        m_dwriteFactory->CreateTextFormat(
-            L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-            labelDip, L"zh-HK", &labelFmt);
-        m_dwriteFactory->CreateTextFormat(
-            L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-            btnDip, L"zh-HK", &btnFmt);
-    }
+    ensureTextFormats(m_layoutDpi);
+    IDWriteTextFormat* labelFmt = m_fmtLabel;
+    IDWriteTextFormat* btnFmt = m_fmtBtn;
 
     int curX = padX;
     auto pushSegment = [&](FloatingBarPart part, const std::wstring& label, int widthPx,
@@ -435,9 +569,6 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
                     false, false, false);
     }
 
-    if (labelFmt) labelFmt->Release();
-    if (btnFmt) btnFmt->Release();
-
     outWidth = curX - gap + padX;
     outHeight = totalH;
 }
@@ -446,6 +577,7 @@ void FloatingBarWindow::show(const FloatingBarState& state, int savedPosX, int s
     if (!m_hwnd || !IsWindow(m_hwnd)) {
         return;
     }
+    unregisterDeferredForegroundHook();
     KillTimer(m_hwnd, kTimerDeferredShow);
     m_deferredShowPending = false;
     m_deferredShowUsesShortFirstTick = false;
@@ -503,6 +635,7 @@ void FloatingBarWindow::show(const FloatingBarState& state, int savedPosX, int s
         SetTimer(m_hwnd, kTimerForegroundWatch, 250, nullptr);
     }
     InvalidateRect(m_hwnd, nullptr, FALSE);
+    UpdateWindow(m_hwnd);
 }
 
 void FloatingBarWindow::scheduleShowWhenForeground(const FloatingBarState& state, int savedPosX, int savedPosY) {
@@ -530,13 +663,14 @@ void FloatingBarWindow::scheduleDeferredShow(const FloatingBarState& state,
     m_state = state;
     m_savedPosX = savedPosX;
     m_savedPosY = savedPosY;
-    // During Win+Space, taskbar IME flyout switching, or initial ActivateEx handoff, poll via
-    // WM_TIMER instead of calling show() synchronously: Phase 1 is 100ms x 50 ticks (5.0s, with
-    // optional short initialDelayMs such as 16ms) and Phase 2 is 500ms x 110 ticks (55.0s).
+    // During Win+Space, taskbar IME flyout switching, or initial ActivateEx handoff, arm a
+    // transient thread-local EVENT_SYSTEM_FOREGROUND WinEvent hook for instant reveal plus a
+    // two-phase WM_TIMER fallback (Phase 1: 25ms x 200 = 5.0s; Phase 2: 500ms x 110 = 55.0s).
     m_deferredShowPending = true;
     m_deferredShowElapsedTicks = 0;
     const UINT delay = (initialDelayMs > 0) ? initialDelayMs : kDeferredFastIntervalMs;
     m_deferredShowUsesShortFirstTick = (delay != kDeferredFastIntervalMs);
+    registerDeferredForegroundHook();
     SetTimer(m_hwnd, kTimerDeferredShow, delay, nullptr);
 }
 
@@ -594,6 +728,7 @@ void FloatingBarWindow::updateState(const FloatingBarState& state, int savedPosX
     }
     applyOpacity();
     InvalidateRect(m_hwnd, nullptr, FALSE);
+    UpdateWindow(m_hwnd);
 }
 
 void FloatingBarWindow::hide() {
@@ -767,61 +902,12 @@ void FloatingBarWindow::renderToTarget(ID2D1RenderTarget* rt,
     rt->CreateSolidColorBrush(pal.textSecondary, &textSecondaryBrush);
     rt->CreateSolidColorBrush(D2D1::ColorF(0.99f, 0.99f, 1.0f, 1.0f), &whiteBrush);
 
-    IDWriteTextFormat* labelFmt = nullptr;
-    IDWriteTextFormat* btnFmt = nullptr;
-    IDWriteTextFormat* badgeFmt = nullptr;
-    IDWriteTextFormat* chevronFmt = nullptr;
-    IDWriteTextFormat* gearFmt = nullptr;
-
-    m_dwriteFactory->CreateTextFormat(
-        L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.5f * scale, L"zh-HK", &labelFmt);
-    m_dwriteFactory->CreateTextFormat(
-        L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        12.5f * scale, L"zh-HK", &btnFmt);
-    m_dwriteFactory->CreateTextFormat(
-        L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        11.5f * scale, L"en-US", &badgeFmt);
-    m_dwriteFactory->CreateTextFormat(
-        L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        9.5f * scale, L"en-US", &chevronFmt);
-    m_dwriteFactory->CreateTextFormat(
-        L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        14.0f * scale, L"en-US", &gearFmt);
-
-    if (labelFmt) {
-        labelFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        labelFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        labelFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        DWRITE_TRIMMING trim = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-        IDWriteInlineObject* ellipsis = nullptr;
-        if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(labelFmt, &ellipsis)) && ellipsis) {
-            labelFmt->SetTrimming(&trim, ellipsis);
-            ellipsis->Release();
-        }
-    }
-    if (btnFmt) {
-        btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        btnFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    }
-    if (badgeFmt) {
-        badgeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        badgeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-    if (chevronFmt) {
-        chevronFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        chevronFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-    if (gearFmt) {
-        gearFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        gearFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
+    ensureTextFormats(effDpi);
+    IDWriteTextFormat* labelFmt = m_fmtLabel;
+    IDWriteTextFormat* btnFmt = m_fmtBtn;
+    IDWriteTextFormat* badgeFmt = m_fmtBadge;
+    IDWriteTextFormat* chevronFmt = m_fmtChevron;
+    IDWriteTextFormat* gearFmt = m_fmtGear;
 
     rt->BeginDraw();
     rt->Clear(pal.background);
@@ -914,11 +1000,6 @@ void FloatingBarWindow::renderToTarget(ID2D1RenderTarget* rt,
         rt->DrawLine(D2D1::Point2F(dx, topY), D2D1::Point2F(dx, botY), borderBrush, 1.0f);
     }
 
-    if (gearFmt) gearFmt->Release();
-    if (chevronFmt) chevronFmt->Release();
-    if (badgeFmt) badgeFmt->Release();
-    if (btnFmt) btnFmt->Release();
-    if (labelFmt) labelFmt->Release();
     if (whiteBrush) whiteBrush->Release();
     if (textSecondaryBrush) textSecondaryBrush->Release();
     if (textPrimaryBrush) textPrimaryBrush->Release();
@@ -1020,6 +1101,7 @@ LRESULT FloatingBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 } else if (m_deferredShowElapsedTicks == kDeferredFastTicks) {
                     SetTimer(hwnd, kTimerDeferredShow, kDeferredSlowIntervalMs, nullptr);
                 } else if (m_deferredShowElapsedTicks >= (kDeferredFastTicks + kDeferredSlowTicks)) {
+                    unregisterDeferredForegroundHook();
                     KillTimer(hwnd, kTimerDeferredShow);
                     m_deferredShowPending = false;
                     m_deferredShowElapsedTicks = 0;
@@ -1027,6 +1109,21 @@ LRESULT FloatingBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 return 0;
             }
             break;
+
+        case WM_SETTINGCHANGE:
+            if (lp == 0 || _wcsicmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+                InvalidateCachedSystemTheme();
+                if (isVisible() &&
+                    m_state.themeMode != "Classic" &&
+                    m_state.themeMode != "Dark" &&
+                    m_state.themeMode != "Light") {
+                    UiPalette pal = ResolveUiPalette(m_state.themeMode);
+                    m_hasNativeDwmBorder = ApplyWin11WindowChrome(hwnd, pal.isDark, &pal.border);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    UpdateWindow(hwnd);
+                }
+            }
+            return 0;
 
         case WM_PAINT: {
             PAINTSTRUCT ps = {};
@@ -1134,6 +1231,7 @@ LRESULT FloatingBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             if (hit != m_hoverPart) {
                 m_hoverPart = hit;
                 InvalidateRect(hwnd, nullptr, FALSE);
+                UpdateWindow(hwnd);
             }
             return 0;
         }
@@ -1143,6 +1241,7 @@ LRESULT FloatingBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             if (m_hoverPart != FloatingBarPart::None) {
                 m_hoverPart = FloatingBarPart::None;
                 InvalidateRect(hwnd, nullptr, FALSE);
+                UpdateWindow(hwnd);
             }
             applyOpacity();
             return 0;
@@ -1161,6 +1260,7 @@ LRESULT FloatingBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             m_dragWinStart = {wr.left, wr.top};
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
             return 0;
         }
 
@@ -1176,6 +1276,7 @@ LRESULT FloatingBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 ReleaseCapture();
             }
             InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
             if (wasDragging) {
                 if (m_callbacks.onPositionChanged) {
                     m_callbacks.onPositionChanged(m_currentX, m_currentY);

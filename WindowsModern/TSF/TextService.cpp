@@ -2055,7 +2055,11 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
         hideAllRemotePopups();
         m_symbolKeyboardNavActive = false;
         endUIElementIfNeeded();
-        if (KeyKeyEngineRuntime::IsEvictionSignaled(g_hInstance)) {
+        const bool activeEvict = KeyKeyEngineRuntime::IsEvictionSignaled(nullptr);
+        const bool moduleEvicted = activeEvict || KeyKeyEngineRuntime::IsEvictionSignaled(g_hInstance);
+        if (activeEvict ||
+            (moduleEvicted &&
+             (!m_runtime || !KeyKeyEngineRuntime::IsDataDirectoryHealthy(m_runtime->dataDirectory())))) {
             m_candidateWindow.destroy();
             m_floatingBarWindow.destroy();
             m_inputBufferWindow.destroy();
@@ -2065,11 +2069,39 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
             m_symbolWindow.destroy();
             KeyKeyEngineRuntime::EvictSharedInstance();
             EvictSharedDirect2DFactories();
+            if (m_session) {
+                m_session->deactivate();
+                m_session.reset();
+            }
+            m_runtime.reset();
         }
         return S_OK;
     }
 
     m_isProfileActive = true;
+    if (!m_runtime || !m_session ||
+        !KeyKeyEngineRuntime::IsDataDirectoryHealthy(m_runtime->dataDirectory())) {
+        const bool hadSession = (m_session != nullptr);
+        const bool prevAlpha = hadSession ? m_session->isAlphanumericMode() : false;
+        const bool prevFull = hadSession ? m_session->isFullWidthMode() : false;
+        auto reboundRt = KeyKeyEngineRuntime::SharedInstance(g_hInstance);
+        if (reboundRt && reboundRt->isInitialized()) {
+            auto reboundSess = reboundRt->createSession();
+            if (reboundSess) {
+                if (m_session) {
+                    m_session->deactivate();
+                    m_session.reset();
+                }
+                m_runtime = std::move(reboundRt);
+                m_session = std::move(reboundSess);
+                m_session->activate();
+                if (hadSession) {
+                    m_session->setAlphanumericMode(prevAlpha);
+                    m_session->setFullWidthMode(prevFull);
+                }
+            }
+        }
+    }
     if (m_runtime && !(m_session && (m_session->isComposing() || m_session->isCandidateVisible()))) {
         m_runtime->checkAndReloadConfigIfNeeded(false);
         syncDynamicPreservedKeys();
@@ -4695,6 +4727,10 @@ void KeyKeyTextService::persistLoaderPlistKey(const std::string& key, const std:
 
 void KeyKeyTextService::persistFloatingBarPosition(int x, int y) {
     if (!m_runtime) {
+        return;
+    }
+    const auto curApp = m_runtime->appearanceSettings();
+    if (curApp.floatingBarPosX == x && curApp.floatingBarPosY == y) {
         return;
     }
     std::wstring plistPath = m_runtime->userDirectory() + L"\\com.keykeywin.KeyKey.plist";

@@ -12,6 +12,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cwchar>
 #include <mutex>
@@ -49,7 +50,32 @@ struct UiPalette {
     bool isDark;
 };
 
+struct CachedSystemThemeState {
+    std::atomic<uint64_t> appsTickMs{0};
+    std::atomic<bool> appsLight{true};
+    std::atomic<uint64_t> taskbarTickMs{0};
+    std::atomic<bool> taskbarLight{false};
+};
+
+inline CachedSystemThemeState& GetCachedSystemThemeState() {
+    static CachedSystemThemeState s;
+    return s;
+}
+
+inline void InvalidateCachedSystemTheme() {
+    auto& s = GetCachedSystemThemeState();
+    s.appsTickMs.store(0, std::memory_order_relaxed);
+    s.taskbarTickMs.store(0, std::memory_order_relaxed);
+}
+
 inline bool IsSystemAppsLightTheme() {
+    constexpr uint64_t kThemeCacheTtlMs = 2000ULL;
+    auto& s = GetCachedSystemThemeState();
+    const uint64_t now = GetTickCount64();
+    const uint64_t prev = s.appsTickMs.load(std::memory_order_acquire);
+    if (prev != 0 && (now - prev) < kThemeCacheTtlMs) {
+        return s.appsLight.load(std::memory_order_relaxed);
+    }
     HKEY hKey = nullptr;
     DWORD value = 1;
     DWORD size = sizeof(value);
@@ -59,10 +85,20 @@ inline bool IsSystemAppsLightTheme() {
         RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, nullptr, reinterpret_cast<LPBYTE>(&value), &size);
         RegCloseKey(hKey);
     }
-    return value != 0;
+    const bool isLight = (value != 0);
+    s.appsLight.store(isLight, std::memory_order_relaxed);
+    s.appsTickMs.store(now != 0 ? now : 1ULL, std::memory_order_release);
+    return isLight;
 }
 
 inline bool IsSystemTaskbarLightTheme() {
+    constexpr uint64_t kThemeCacheTtlMs = 2000ULL;
+    auto& s = GetCachedSystemThemeState();
+    const uint64_t now = GetTickCount64();
+    const uint64_t prev = s.taskbarTickMs.load(std::memory_order_acquire);
+    if (prev != 0 && (now - prev) < kThemeCacheTtlMs) {
+        return s.taskbarLight.load(std::memory_order_relaxed);
+    }
     HKEY hKey = nullptr;
     DWORD value = 0;
     DWORD size = sizeof(value);
@@ -72,7 +108,10 @@ inline bool IsSystemTaskbarLightTheme() {
         RegQueryValueExW(hKey, L"SystemUsesLightTheme", nullptr, nullptr, reinterpret_cast<LPBYTE>(&value), &size);
         RegCloseKey(hKey);
     }
-    return value != 0;
+    const bool isLight = (value != 0);
+    s.taskbarLight.store(isLight, std::memory_order_relaxed);
+    s.taskbarTickMs.store(now != 0 ? now : 1ULL, std::memory_order_release);
+    return isLight;
 }
 
 inline UiPalette ResolveUiPalette(const std::string& themeMode) {
@@ -626,24 +665,28 @@ inline bool IsCurrentProcessInputForeground() {
             }
             return true;
         }
-        // Universal UWP ApplicationFrameWindow check: CoreWindow is a child window owned by
-        // selfPid inside the foreground host frame (zero process-name hardcoding).
-        struct ChildPidProbe {
-            DWORD targetPid;
-            bool found;
-        } probe{selfPid, false};
-        EnumChildWindows(fg, [](HWND child, LPARAM lp) -> BOOL {
-            auto* st = reinterpret_cast<ChildPidProbe*>(lp);
-            DWORD pid = 0;
-            GetWindowThreadProcessId(child, &pid);
-            if (pid == st->targetPid) {
-                st->found = true;
-                return FALSE;
+        // Universal UWP ApplicationFrameWindow check: only ApplicationFrameWindow hosts a child
+        // UWP CoreWindow owned by selfPid (skip EnumChildWindows for Win32/Chromium/Electron hosts).
+        wchar_t fgClass[32] = {};
+        if (GetClassNameW(fg, fgClass, ARRAYSIZE(fgClass)) > 0 &&
+            _wcsicmp(fgClass, L"ApplicationFrameWindow") == 0) {
+            struct ChildPidProbe {
+                DWORD targetPid;
+                bool found;
+            } probe{selfPid, false};
+            EnumChildWindows(fg, [](HWND child, LPARAM lp) -> BOOL {
+                auto* st = reinterpret_cast<ChildPidProbe*>(lp);
+                DWORD pid = 0;
+                GetWindowThreadProcessId(child, &pid);
+                if (pid == st->targetPid) {
+                    st->found = true;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&probe));
+            if (probe.found) {
+                return true;
             }
-            return TRUE;
-        }, reinterpret_cast<LPARAM>(&probe));
-        if (probe.found) {
-            return true;
         }
     }
     GUITHREADINFO gti = {};
@@ -676,20 +719,24 @@ inline bool IsCurrentThreadInputForeground() {
         if (GetWindowThreadProcessId(fg, nullptr) == selfTid) {
             return true;
         }
-        struct ChildTidProbe {
-            DWORD targetTid;
-            bool found;
-        } probe{selfTid, false};
-        EnumChildWindows(fg, [](HWND child, LPARAM lp) -> BOOL {
-            auto* st = reinterpret_cast<ChildTidProbe*>(lp);
-            if (GetWindowThreadProcessId(child, nullptr) == st->targetTid) {
-                st->found = true;
-                return FALSE;
+        wchar_t fgClass[32] = {};
+        if (GetClassNameW(fg, fgClass, ARRAYSIZE(fgClass)) > 0 &&
+            _wcsicmp(fgClass, L"ApplicationFrameWindow") == 0) {
+            struct ChildTidProbe {
+                DWORD targetTid;
+                bool found;
+            } probe{selfTid, false};
+            EnumChildWindows(fg, [](HWND child, LPARAM lp) -> BOOL {
+                auto* st = reinterpret_cast<ChildTidProbe*>(lp);
+                if (GetWindowThreadProcessId(child, nullptr) == st->targetTid) {
+                    st->found = true;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&probe));
+            if (probe.found) {
+                return true;
             }
-            return TRUE;
-        }, reinterpret_cast<LPARAM>(&probe));
-        if (probe.found) {
-            return true;
         }
     }
     GUITHREADINFO gti = {};
@@ -914,6 +961,15 @@ inline std::wstring ResolveActiveRuntimeSubPath(HMODULE moduleHandle, const wcha
     return L"";
 }
 
+inline bool IsWindowResponsiveFast(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd) || IsHungAppWindow(hwnd)) {
+        return false;
+    }
+    DWORD_PTR ack = 0;
+    return SendMessageTimeoutW(
+        hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 50, &ack) != 0;
+}
+
 inline UINT RunKeyKeyModalPopupMenu(HINSTANCE hInst,
                                     HMENU hMenu,
                                     UINT tpmFlags,
@@ -947,7 +1003,7 @@ inline UINT RunKeyKeyModalPopupMenu(HINSTANCE hInst,
         if (!SetForegroundWindow(menuHwnd) && prevFg && IsWindow(prevFg)) {
             DWORD fgTid = GetWindowThreadProcessId(prevFg, nullptr);
             DWORD curTid = GetCurrentThreadId();
-            if (fgTid != 0 && fgTid != curTid) {
+            if (fgTid != 0 && fgTid != curTid && IsWindowResponsiveFast(prevFg)) {
                 const bool attached = (AttachThreadInput(curTid, fgTid, TRUE) != FALSE);
                 SetForegroundWindow(menuHwnd);
                 SetFocus(menuHwnd);
@@ -964,15 +1020,21 @@ inline UINT RunKeyKeyModalPopupMenu(HINSTANCE hInst,
                           (cmd == 0 || !isPrefCmdFn || !isPrefCmdFn(cmd));
         // Restore previous foreground while menuHwnd still holds foreground permission,
         // before DestroyWindow relinquishes foreground to an arbitrary z-order window.
-        if (shouldRestoreFg) {
-            SetForegroundWindow(prevFg);
+        if (shouldRestoreFg && !IsHungAppWindow(prevFg)) {
+            DWORD fgTid = GetWindowThreadProcessId(prevFg, nullptr);
+            if (fgTid == GetCurrentThreadId() || IsWindowResponsiveFast(prevFg)) {
+                SetForegroundWindow(prevFg);
+            }
         }
         DestroyWindow(menuHwnd);
     }
     DestroyMenu(hMenu);
 
-    if (shouldRestoreFg && IsWindow(prevFg) && GetForegroundWindow() != prevFg) {
-        SetForegroundWindow(prevFg);
+    if (shouldRestoreFg && IsWindow(prevFg) && GetForegroundWindow() != prevFg && !IsHungAppWindow(prevFg)) {
+        DWORD fgTid = GetWindowThreadProcessId(prevFg, nullptr);
+        if (fgTid == GetCurrentThreadId() || IsWindowResponsiveFast(prevFg)) {
+            SetForegroundWindow(prevFg);
+        }
     }
     return cmd;
 }

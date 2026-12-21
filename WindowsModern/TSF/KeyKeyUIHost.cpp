@@ -130,12 +130,16 @@ bool IsClientForegroundOrHosted(DWORD clientPid) {
         if (fgPid == clientPid || fgPid == selfPid) {
             return true;
         }
-        // Universal UWP ApplicationFrameWindow check: desktop UWP CoreWindow is a child
-        // window owned by clientPid inside the foreground host frame (no process-name hardcoding).
-        ChildPidMatch match = {clientPid, false};
-        EnumChildWindows(fg, &MatchDirectChildPidProc, reinterpret_cast<LPARAM>(&match));
-        if (match.found) {
-            return true;
+        // Universal UWP ApplicationFrameWindow check: only ApplicationFrameWindow hosts a child
+        // UWP CoreWindow owned by clientPid (skip EnumChildWindows for Win32/Chromium/Electron hosts).
+        wchar_t fgClass[32] = {};
+        if (GetClassNameW(fg, fgClass, ARRAYSIZE(fgClass)) > 0 &&
+            _wcsicmp(fgClass, L"ApplicationFrameWindow") == 0) {
+            ChildPidMatch match = {clientPid, false};
+            EnumChildWindows(fg, &MatchDirectChildPidProc, reinterpret_cast<LPARAM>(&match));
+            if (match.found) {
+                return true;
+            }
         }
     }
     GUITHREADINFO gti = {};
@@ -813,6 +817,14 @@ private:
                                 m_nonForegroundTicks = 0;
                             }
                         }
+                    }
+                }
+                return 0;
+            case WM_SETTINGCHANGE:
+                if (lp == 0 || _wcsicmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+                    InvalidateCachedSystemTheme();
+                    if (m_floatingBarWindow.isVisible() && m_floatingBarWindow.hwnd()) {
+                        SendMessageW(m_floatingBarWindow.hwnd(), WM_SETTINGCHANGE, wp, lp);
                     }
                 }
                 return 0;

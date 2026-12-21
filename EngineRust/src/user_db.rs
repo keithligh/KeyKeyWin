@@ -70,6 +70,7 @@ pub struct UserLearningCache {
     pub dirty_overrides: Vec<(String, String)>,
     pub dirty_generic_orders: Vec<(String, String, String, u32, i64)>,
     pub dirty_candidate_freqs: Vec<(String, String, i64, i64)>,
+    pub loaded_from_disk: bool,
 }
 
 const USER_DB_SCHEMA_VERSION: i64 = 3;
@@ -216,11 +217,137 @@ pub fn open_or_init_user_phrase_db(path: &Path, busy_timeout_ms: i32) -> Result<
         db.execute(&format!("PRAGMA user_version = {USER_DB_SCHEMA_VERSION};"))?;
         Ok(())
     })();
-    if let Err(err) = migrate_res.and_then(|()| db.execute("COMMIT;")) {
+    if let Err(err) = migrate_res.and_then(|()| commit_user_db_tx(&db, path)) {
         let _ = db.execute("ROLLBACK;");
         return Err(err);
     }
     Ok(db)
+}
+
+const USER_DB_EPOCH_MAGIC: [u8; 8] = *b"KKEPOCH1";
+
+pub fn user_db_epoch_sidecar_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".epoch");
+    PathBuf::from(os)
+}
+
+fn compute_epoch_record_checksum(header32: &[u8; 32]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in header32 {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+fn encode_user_db_epoch_record(dv: i64, pe: i64, ie: i64) -> [u8; 40] {
+    let mut hdr = [0u8; 32];
+    hdr[0..8].copy_from_slice(&USER_DB_EPOCH_MAGIC);
+    hdr[8..16].copy_from_slice(&dv.to_le_bytes());
+    hdr[16..24].copy_from_slice(&pe.to_le_bytes());
+    hdr[24..32].copy_from_slice(&ie.to_le_bytes());
+    let csum = compute_epoch_record_checksum(&hdr);
+    let mut out = [0u8; 40];
+    out[0..32].copy_from_slice(&hdr);
+    out[32..40].copy_from_slice(&csum.to_le_bytes());
+    out
+}
+
+/// Side-effect-free reader for the 40-byte FNV-1a-checksummed `KKEPOCH1` integer epoch sidecar
+/// (`<db_path>.epoch`). Returns `None` if absent, truncated, or checksum-invalid so callers
+/// transparently fail open to `SqliteDb::open_readonly`.
+pub fn read_user_db_epoch_sidecar(db_path: &Path) -> Option<(i64, i64, i64)> {
+    use std::io::Read;
+    let sidecar = user_db_epoch_sidecar_path(db_path);
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0x0000_0001 | 0x0000_0002 | 0x0000_0004);
+    }
+    let mut f = opts.open(&sidecar).ok()?;
+    let mut buf = [0u8; 40];
+    f.read_exact(&mut buf).ok()?;
+    if buf[0..8] != USER_DB_EPOCH_MAGIC {
+        return None;
+    }
+    let mut hdr = [0u8; 32];
+    hdr.copy_from_slice(&buf[0..32]);
+    let expected = compute_epoch_record_checksum(&hdr);
+    let actual = u64::from_le_bytes(buf[32..40].try_into().ok()?);
+    if actual != expected {
+        return None;
+    }
+    let dv = i64::from_le_bytes(buf[8..16].try_into().ok()?);
+    let pe = i64::from_le_bytes(buf[16..24].try_into().ok()?);
+    let ie = i64::from_le_bytes(buf[24..32].try_into().ok()?);
+    Some((dv, pe, ie))
+}
+
+fn write_or_clear_epoch_sidecar_in_tx(
+    db_path: &Path,
+    dv: i64,
+    pe: i64,
+    ie: i64,
+) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let sidecar = user_db_epoch_sidecar_path(db_path);
+    let buf = encode_user_db_epoch_record(dv, pe, ie);
+    let mut opts = fs::OpenOptions::new();
+    // Intentionally omit `.truncate(true)` so concurrent readers never observe a 0-byte EOF window.
+    opts.create(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0x0000_0001 | 0x0000_0002 | 0x0000_0004);
+    }
+    let write_ok = opts
+        .open(&sidecar)
+        .and_then(|mut f| {
+            f.seek(SeekFrom::Start(0))?;
+            f.write_all(&buf)?;
+            Ok(())
+        })
+        .is_ok();
+    if write_ok {
+        return Ok(());
+    }
+    // Never leave a stale older `.epoch` on disk after a newer write; if removal also fails,
+    // abort before COMMIT so readers can never miss a committed epoch.
+    match fs::remove_file(&sidecar) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed to update or clear epoch sidecar: {e}")),
+    }
+}
+
+/// Centralized transactional commit choke point for all `SmartMandarinUserData.db` writers.
+/// Updates `<db_path>.epoch` strictly inside the active `BEGIN IMMEDIATE` exclusive SQLite lock
+/// right before `COMMIT`. On any error, explicitly issues `ROLLBACK` and unconditionally removes
+/// `.epoch` (strictly fail-open: never writes stale epochs after SQLite may have auto-rolled back
+/// and released its write lock).
+fn commit_user_db_tx(db: &SqliteDb, db_path: &Path) -> Result<(), String> {
+    let cur_dv = read_data_version(db);
+    let cur_pe = read_phrase_epoch(db);
+    let cur_ie = read_import_epoch(db);
+    if let Err(e) = write_or_clear_epoch_sidecar_in_tx(db_path, cur_dv, cur_pe, cur_ie) {
+        let _ = db.execute("ROLLBACK");
+        return Err(e);
+    }
+    match db.execute("COMMIT") {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = db.execute("ROLLBACK");
+            let _ = fs::remove_file(user_db_epoch_sidecar_path(db_path));
+            Err(e)
+        }
+    }
 }
 
 fn read_meta_int(db: &SqliteDb, key: &str) -> i64 {
@@ -285,6 +412,7 @@ pub fn load_user_cache(path: &Path, busy_timeout_ms: i32) -> Result<UserLearning
         data_version: if has_meta { read_data_version(&db) } else { 0 },
         phrase_epoch: if has_meta { read_phrase_epoch(&db) } else { 0 },
         import_epoch: if has_meta { read_import_epoch(&db) } else { 0 },
+        loaded_from_disk: true,
         ..Default::default()
     };
 
@@ -540,7 +668,7 @@ pub fn record_generic_candidate_choice(
         })();
         match res {
             Ok((new_ver, effective_seq)) => {
-                db.execute("COMMIT")?;
+                commit_user_db_tx(&db, path)?;
                 Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq))
             }
             Err(e) => {
@@ -563,6 +691,7 @@ pub fn record_generic_candidate_choice(
                 return;
             }
             cache.data_version = new_ver;
+            cache.loaded_from_disk = true;
         }
         Err(_) => {
             cache.dirty_generic_orders.push((
@@ -676,7 +805,7 @@ pub fn record_cantonese_candidate_choice(
         })();
         match res {
             Ok((new_ver, effective_seq)) => {
-                db.execute("COMMIT")?;
+                commit_user_db_tx(&db, path)?;
                 Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq))
             }
             Err(e) => {
@@ -698,6 +827,7 @@ pub fn record_cantonese_candidate_choice(
                 return;
             }
             cache.data_version = new_ver;
+            cache.loaded_from_disk = true;
         }
         Err(_) => {
             cache.dirty_candidate_freqs.push((
@@ -845,7 +975,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
             })();
             match replay {
                 Ok(()) => {
-                    db.execute("COMMIT")?;
+                    commit_user_db_tx(&db, path)?;
                     drop(db);
                     // Clear immediately after COMMIT so a transient reload error can never double-count increments.
                     cache.dirty_bigrams.clear();
@@ -915,7 +1045,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
 
     match apply {
         Ok(new_ver) => {
-            db.execute("COMMIT")?;
+            commit_user_db_tx(&db, path)?;
             drop(db);
             // Clear immediately after COMMIT so committed deltas are never replayed twice.
             cache.dirty_bigrams.clear();
@@ -926,6 +1056,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
                 let _ = reload_cache_preserving_dirty(path, 200, cache);
             } else {
                 cache.data_version = new_ver;
+                cache.loaded_from_disk = true;
             }
             Ok(())
         }
@@ -940,6 +1071,16 @@ pub fn check_and_reload_user_cache_if_stale(path: &Path, cache: &mut UserLearnin
     if !path.is_file() {
         return false;
     }
+    if cache.loaded_from_disk {
+        if let Some((dv, pe, ie)) = read_user_db_epoch_sidecar(path) {
+            if dv == cache.data_version
+                && pe == cache.phrase_epoch
+                && ie == cache.import_epoch
+            {
+                return false;
+            }
+        }
+    }
     let Some(path_str) = path.to_str() else {
         return false;
     };
@@ -950,14 +1091,29 @@ pub fn check_and_reload_user_cache_if_stale(path: &Path, cache: &mut UserLearnin
     let disk_ver = read_data_version(&db);
     let disk_phrase_ep = read_phrase_epoch(&db);
     let disk_import_ep = read_import_epoch(&db);
-    if disk_ver == cache.data_version
+    if cache.loaded_from_disk
+        && disk_ver == cache.data_version
         && disk_phrase_ep == cache.phrase_epoch
         && disk_import_ep == cache.import_epoch
     {
         return false;
     }
     drop(db);
-    reload_cache_preserving_dirty(path, 200, cache)
+    let was_loaded = cache.loaded_from_disk;
+    let prev_tuple = (cache.data_version, cache.phrase_epoch, cache.import_epoch);
+    if !reload_cache_preserving_dirty(path, 200, cache) {
+        return false;
+    }
+    if was_loaded {
+        return true;
+    }
+    (cache.data_version, cache.phrase_epoch, cache.import_epoch) != prev_tuple
+        || !cache.unigrams.is_empty()
+        || !cache.bigrams.is_empty()
+        || !cache.overrides.is_empty()
+        || !cache.exclusions.is_empty()
+        || !cache.generic_orders.is_empty()
+        || !cache.candidate_freqs.is_empty()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1026,7 +1182,7 @@ pub fn add_user_unigram_inline(
     })();
     match res {
         Ok((new_ver, new_phrase_ep)) => {
-            if db.execute("COMMIT").is_ok() {
+            if commit_user_db_tx(&db, path).is_ok() {
                 drop(db);
                 cache
                     .exclusions
@@ -1061,6 +1217,7 @@ pub fn add_user_unigram_inline(
                     return InlinePhraseSaveResult::Added;
                 }
                 cache.data_version = new_ver;
+                cache.loaded_from_disk = true;
                 return InlinePhraseSaveResult::Added;
             }
             let _ = db.execute("ROLLBACK");
@@ -1226,7 +1383,7 @@ pub fn forget_or_exclude_smart_candidate(
     })();
 
     match res {
-        Ok((new_ver, new_phrase_ep)) if db.execute("COMMIT").is_ok() => {
+        Ok((new_ver, new_phrase_ep)) if commit_user_db_tx(&db, path).is_ok() => {
             drop(db);
             let remote_changed = prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
@@ -1241,6 +1398,7 @@ pub fn forget_or_exclude_smart_candidate(
                 return true;
             }
             cache.data_version = new_ver;
+            cache.loaded_from_disk = true;
             true
         }
         _ => {
@@ -1294,7 +1452,7 @@ pub fn remove_generic_candidate_order(
     })();
 
     match res {
-        Ok(new_ver) if db.execute("COMMIT").is_ok() => {
+        Ok(new_ver) if commit_user_db_tx(&db, path).is_ok() => {
             drop(db);
             if prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
@@ -1304,6 +1462,7 @@ pub fn remove_generic_candidate_order(
                 return true;
             }
             cache.data_version = new_ver;
+            cache.loaded_from_disk = true;
             true
         }
         _ => {
@@ -1609,7 +1768,7 @@ pub fn phrase_add_or_update(user_db_path: &Path, phrase: &str, bpmf_reading: &st
         bump_phrase_epoch_in_tx(&db)?;
         Ok(())
     })();
-    if ok.is_ok() && db.execute("COMMIT").is_ok() {
+    if ok.is_ok() && commit_user_db_tx(&db, user_db_path).is_ok() {
         true
     } else {
         let _ = db.execute("ROLLBACK");
@@ -1649,7 +1808,7 @@ pub fn phrase_delete_row(user_db_path: &Path, row_index: i32) -> bool {
         Ok(changed)
     })();
     match deleted {
-        Ok(true) if db.execute("COMMIT").is_ok() => true,
+        Ok(true) if commit_user_db_tx(&db, user_db_path).is_ok() => true,
         _ => {
             let _ = db.execute("ROLLBACK");
             false
@@ -1683,7 +1842,7 @@ pub fn phrase_delete_exact(user_db_path: &Path, phrase: &str, bpmf_reading: &str
         Ok(changed)
     })();
     match res {
-        Ok(true) if db.execute("COMMIT").is_ok() => true,
+        Ok(true) if commit_user_db_tx(&db, user_db_path).is_ok() => true,
         _ => {
             let _ = db.execute("ROLLBACK");
             false
@@ -1761,7 +1920,7 @@ pub fn phrase_add_exclusion(user_db_path: &Path, phrase: &str, bpmf_reading: &st
         bump_phrase_epoch_in_tx(&db)?;
         Ok(())
     })();
-    if res.is_ok() && db.execute("COMMIT").is_ok() {
+    if res.is_ok() && commit_user_db_tx(&db, user_db_path).is_ok() {
         true
     } else {
         let _ = db.execute("ROLLBACK");
@@ -1796,7 +1955,7 @@ pub fn phrase_remove_exclusion(user_db_path: &Path, phrase: &str, bpmf_reading: 
         Ok(changed)
     })();
     match res {
-        Ok(true) if db.execute("COMMIT").is_ok() => true,
+        Ok(true) if commit_user_db_tx(&db, user_db_path).is_ok() => true,
         _ => {
             let _ = db.execute("ROLLBACK");
             false
@@ -2453,7 +2612,7 @@ pub fn phrase_import_file(user_db_path: &Path, file_path: &Path) -> bool {
         Ok(())
     })();
 
-    if applied.is_ok() && db.execute("COMMIT").is_ok() {
+    if applied.is_ok() && commit_user_db_tx(&db, user_db_path).is_ok() {
         true
     } else {
         let _ = db.execute("ROLLBACK");
@@ -3286,6 +3445,144 @@ mod tests {
         fs::write(&corrupt, b"not a valid sqlite database file").unwrap();
         assert_eq!(phrase_get_count(&corrupt), -1);
         assert_eq!(phrase_get_all(&corrupt), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_user_db_epoch_sidecar_fast_skips_reloads_on_live_wal_and_falls_back_on_corrupt() {
+        let dir = std::env::temp_dir().join(format!(
+            "kk_db_epoch_sidecar_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("SmartMandarinUserData.db");
+        let sidecar_path = user_db_epoch_sidecar_path(&db_path);
+
+        // 1. Fresh DB initialization seeds 40-byte KKEPOCH1 sidecar at (0, 0, 0).
+        {
+            let _db = open_or_init_user_phrase_db(&db_path, 200).unwrap();
+        }
+        assert_eq!(fs::metadata(&sidecar_path).unwrap().len(), 40);
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((0, 0, 0)));
+
+        let mut cache_a = load_user_cache(&db_path, 200).unwrap();
+        let mut cache_b = load_user_cache(&db_path, 200).unwrap();
+        assert!(cache_a.loaded_from_disk);
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+
+        // 2. Sibling Cantonese commit updates sidecar and triggers immediate reload in cache_a.
+        record_cantonese_candidate_choice(&db_path, "@C:sik", "識", &mut cache_b);
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((1, 0, 0)));
+        assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+        assert_eq!(cache_a.overrides.get("@C:sik").map(|s| s.as_str()), Some("識"));
+        assert_eq!(cache_a.data_version, 1);
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+
+        // 3. Sibling Generic & PhraseBridge commits both update sidecar epochs cleanly.
+        record_generic_candidate_choice(&db_path, "Generic-cj5-hk-cin", "a", "日", &mut cache_b);
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((2, 0, 0)));
+        assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+        assert_eq!(
+            cache_a
+                .generic_orders
+                .get(&("Generic-cj5-hk-cin".to_string(), "a".to_string()))
+                .unwrap()[0]
+                .candidate,
+            "日"
+        );
+        assert!(phrase_add_or_update(&db_path, "飲茶", "粵:jam,caa"));
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((3, 1, 0)));
+        assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+        assert_eq!(cache_a.phrase_epoch, 1);
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+
+        // 4. Live-open sibling WAL connection: commits stay uncheckpointed in `-wal`/`-shm`
+        //    while `commit_user_db_tx` updates `.epoch` under `BEGIN IMMEDIATE`.
+        {
+            let live_sibling = open_or_init_user_phrase_db(&db_path, 200).unwrap();
+            let mut wal_os = db_path.as_os_str().to_os_string();
+            wal_os.push("-wal");
+            let wal_path = PathBuf::from(wal_os);
+            let mut shm_os = db_path.as_os_str().to_os_string();
+            shm_os.push("-shm");
+            let shm_path = PathBuf::from(shm_os);
+
+            let mut cache_live = load_user_cache(&db_path, 200).unwrap();
+            assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_live));
+
+            // Commit #1 into live `-wal` without closing `live_sibling`.
+            live_sibling.execute("BEGIN IMMEDIATE").unwrap();
+            {
+                let mut ins = live_sibling
+                    .prepare(
+                        "INSERT OR REPLACE INTO user_candidate_override_cache (qstring, current) VALUES (?, ?)",
+                    )
+                    .unwrap();
+                ins.bind_text(1, "@C:hou").unwrap();
+                ins.bind_text(2, "好").unwrap();
+                ins.step().unwrap();
+            }
+            bump_data_version_in_tx(&live_sibling).unwrap();
+            commit_user_db_tx(&live_sibling, &db_path).unwrap();
+
+            assert!(wal_path.exists(), "live sibling must keep -wal file present");
+            assert!(shm_path.exists(), "live sibling must keep -shm file present");
+            assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((4, 1, 0)));
+            assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_live));
+            assert_eq!(cache_live.overrides.get("@C:hou").map(|s| s.as_str()), Some("好"));
+            assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_live));
+
+            // Commit #2 into the already-existing live `-wal` without closing `live_sibling`.
+            live_sibling.execute("BEGIN IMMEDIATE").unwrap();
+            {
+                let mut ins = live_sibling
+                    .prepare(
+                        "INSERT OR REPLACE INTO user_candidate_override_cache (qstring, current) VALUES (?, ?)",
+                    )
+                    .unwrap();
+                ins.bind_text(1, "@C:mgoi").unwrap();
+                ins.bind_text(2, "唔該").unwrap();
+                ins.step().unwrap();
+            }
+            bump_data_version_in_tx(&live_sibling).unwrap();
+            commit_user_db_tx(&live_sibling, &db_path).unwrap();
+
+            assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((5, 1, 0)));
+            assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_live));
+            assert_eq!(cache_live.overrides.get("@C:mgoi").map(|s| s.as_str()), Some("唔該"));
+            assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_live));
+        }
+
+        // 5. Corrupt sidecar fails checksum cleanly (`None`) -> falls back to SqliteDb::open_readonly
+        //    without missing commits, and the next write self-heals `.epoch`.
+        let mut bad = fs::read(&sidecar_path).unwrap();
+        bad[10] ^= 0xFF;
+        fs::write(&sidecar_path, &bad).unwrap();
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), None);
+        assert!(
+            check_and_reload_user_cache_if_stale(&db_path, &mut cache_a),
+            "corrupt sidecar must fail open to SqliteDb::open_readonly and reload newer commits"
+        );
+        assert_eq!(cache_a.data_version, 5);
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+
+        // 6. Missing sidecar (e.g. unconditionally removed on a failed COMMIT) also fails open
+        //    to SqliteDb::open_readonly without missing commits, and next write recreates `.epoch`.
+        fs::remove_file(&sidecar_path).unwrap();
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), None);
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+        assert!(
+            !sidecar_path.exists(),
+            "read path must stay 100% side-effect-free and never recreate .epoch"
+        );
+
+        // Next write restores a valid checksummed sidecar automatically.
+        record_cantonese_candidate_choice(&db_path, "@C:zyu", "住", &mut cache_b);
+        assert_eq!(read_user_db_epoch_sidecar(&db_path), Some((6, 1, 0)));
+        assert!(check_and_reload_user_cache_if_stale(&db_path, &mut cache_a));
+        assert_eq!(cache_a.overrides.get("@C:zyu").map(|s| s.as_str()), Some("住"));
 
         let _ = fs::remove_dir_all(&dir);
     }
