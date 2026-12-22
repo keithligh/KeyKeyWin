@@ -9265,6 +9265,67 @@ int main(int argc, char* argv[]) {
                        ctx26.backend.committedHistory.back() == L"\u00A3",
                    "Section 26a: Clicking £ in Category 5 with 6 px mouse jitter commits £ cleanly");
 
+            // CodeRabbit Finding 2: Pressing on a sibling symbol and sliding onto £ cancels activation cleanly
+            // without dragging the window or committing either symbol; pressing on empty frame and releasing on £
+            // also commits nothing.
+            if (sw26.itemRects().size() > 1) {
+                const size_t otherSlot = (poundSlot > 0) ? static_cast<size_t>(poundSlot - 1) : static_cast<size_t>(poundSlot + 1);
+                const RECT orRc = sw26.itemRects()[otherSlot];
+                const int ocx = (orRc.left + orRc.right) / 2;
+                const int ocy = (orRc.top + orRc.bottom) / 2;
+                ctx26.backend.committedHistory.clear();
+                SendMessageW(swHwnd26, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(ocx, ocy));
+                SendMessageW(swHwnd26, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(cx, cy));
+                SendMessageW(swHwnd26, WM_LBUTTONUP, 0, MAKELPARAM(cx, cy));
+                Expect(sw26.isDockedToBar() && ctx26.backend.committedHistory.empty(),
+                       "Section 26a: Sliding from sibling symbol onto £ cancels activation without dragging or committing");
+
+                ctx26.backend.committedHistory.clear();
+                SendMessageW(swHwnd26, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 2));
+                SendMessageW(swHwnd26, WM_LBUTTONUP, 0, MAKELPARAM(cx, cy));
+                Expect(ctx26.backend.committedHistory.empty(),
+                       "Section 26a: Pressing on empty frame and releasing on £ commits nothing");
+
+                // Poet Blocker 1 regression: Rapid 2nd click within GetDoubleClickTime() delivers
+                // WM_LBUTTONDBLCLK + WM_LBUTTONUP under CS_DBLCLKS and MUST still commit £.
+                ctx26.backend.committedHistory.clear();
+                SendMessageW(swHwnd26, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(cx, cy));
+                SendMessageW(swHwnd26, WM_LBUTTONUP, 0, MAKELPARAM(cx, cy));
+                Expect(ctx26.backend.committedHistory.size() == 1 &&
+                           ctx26.backend.committedHistory.back() == L"\u00A3",
+                       "Section 26a: Rapid double-click (WM_LBUTTONDBLCLK + WM_LBUTTONUP) on £ still commits £ cleanly");
+
+                // Poet Blocker 2 regression: Holding LMB on a symbol cell and scrolling via WM_MOUSEWHEEL
+                // MUST cancel the press (not morph it into an empty-frame window drag on subsequent WM_MOUSEMOVE).
+                {
+                    auto rtWheel = KeyKeyEngineRuntime::SharedInstance(nullptr);
+                    auto wheelCats = rtWheel ? rtWheel->symbolCategories() : std::vector<KeyKeySymbolCategory>{};
+                    size_t multiPageCat = wheelCats.size();
+                    for (size_t ci = 0; ci < wheelCats.size(); ++ci) {
+                        if (wheelCats[ci].isButtonList && wheelCats[ci].items.size() > 40) {
+                            multiPageCat = ci;
+                            break;
+                        }
+                    }
+                    if (multiPageCat < wheelCats.size()) {
+                        svc26->symbolWindowMutableForTest().selectCategory(multiPageCat, false);
+                        if (!sw26.itemRects().empty()) {
+                            const RECT r0 = sw26.itemRects()[0];
+                            const int wcx = (r0.left + r0.right) / 2;
+                            const int wcy = (r0.top + r0.bottom) / 2;
+                            ctx26.backend.committedHistory.clear();
+                            SendMessageW(swHwnd26, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(wcx, wcy));
+                            SendMessageW(swHwnd26, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<short>(-WHEEL_DELTA)), 0);
+                            SendMessageW(swHwnd26, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(wcx + 20, wcy));
+                            SendMessageW(swHwnd26, WM_LBUTTONUP, 0, MAKELPARAM(wcx + 20, wcy));
+                            Expect(sw26.isDockedToBar() && ctx26.backend.committedHistory.empty(),
+                                   "Section 26a: WM_MOUSEWHEEL during held symbol press cancels press without dragging or committing");
+                        }
+                        svc26->symbolWindowMutableForTest().selectCategory(5, false);
+                    }
+                }
+            }
+
             // Intentional drag on non-interactive header area still moves SymbolWindow.
             RECT beforeDrag = {};
             GetWindowRect(swHwnd26, &beforeDrag);

@@ -59,9 +59,7 @@ bool SymbolWindow::ensureCreated(HINSTANCE hInst, HWND ownerHwnd) {
             ReleaseCapture();
         }
         DestroyWindow(oldHwnd);
-        m_mouseDown = false;
-        m_pressedInteractive = false;
-        m_dragging = false;
+        cancelPointerPress();
         m_trackingMouseLeave = false;
         m_inDropdownMenu = false;
         m_hoverItem = -1;
@@ -124,11 +122,11 @@ void SymbolWindow::destroy() {
         }
         DestroyWindow(hwnd);
     }
-    m_mouseDown = false;
-    m_pressedInteractive = false;
-    m_dragging = false;
+    cancelPointerPress();
     m_trackingMouseLeave = false;
     m_inDropdownMenu = false;
+    m_hoverItem = -1;
+    m_hoverControl = HoverControl::None;
 }
 
 void SymbolWindow::setOnSymbolSelected(SymbolSelectedCallback cb) {
@@ -335,6 +333,7 @@ void SymbolWindow::show(const std::vector<KeyKeySymbolCategory>& categories,
         return;
     }
 
+    cancelPointerPress();
     m_categories = categories;
     m_themeMode = themeMode;
     m_uiLanguage = uiLanguage;
@@ -386,17 +385,10 @@ void SymbolWindow::show(const std::vector<KeyKeySymbolCategory>& categories,
 }
 
 void SymbolWindow::hide() {
-    if (m_hwnd) {
-        if (GetCapture() == m_hwnd) {
-            ReleaseCapture();
-        }
-        if (IsWindowVisible(m_hwnd)) {
-            ShowWindow(m_hwnd, SW_HIDE);
-        }
+    cancelPointerPress();
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        ShowWindow(m_hwnd, SW_HIDE);
     }
-    m_mouseDown = false;
-    m_pressedInteractive = false;
-    m_dragging = false;
     m_trackingMouseLeave = false;
     m_hoverItem = -1;
     m_hoverControl = HoverControl::None;
@@ -445,6 +437,7 @@ void SymbolWindow::selectCategory(size_t index, bool notify) {
     if (m_categories.empty() || index >= m_categories.size()) {
         return;
     }
+    cancelPointerPress();
     m_selectedCategory = index;
     m_itemPageOffset = 0;
     m_selectedSlot = 0;
@@ -513,28 +506,61 @@ void SymbolWindow::showCategoryDropdownMenu() {
     }
 }
 
-bool SymbolWindow::isInteractivePoint(POINT pt) const {
-    if (PtInRect(&m_closeRect, pt) || PtInRect(&m_dropdownRect, pt)) {
-        return true;
+void SymbolWindow::hitTestPoint(POINT pt, HoverControl& outCtrl, int& outItem) const {
+    outCtrl = HoverControl::None;
+    outItem = -1;
+    if (PtInRect(&m_closeRect, pt)) {
+        outCtrl = HoverControl::Close;
+        return;
+    }
+    if (PtInRect(&m_dropdownRect, pt)) {
+        outCtrl = HoverControl::Dropdown;
+        return;
     }
     if (m_prevItemPageRect.right > m_prevItemPageRect.left && PtInRect(&m_prevItemPageRect, pt)) {
-        return true;
+        outCtrl = HoverControl::PrevItem;
+        return;
     }
     if (m_nextItemPageRect.right > m_nextItemPageRect.left && PtInRect(&m_nextItemPageRect, pt)) {
-        return true;
+        outCtrl = HoverControl::NextItem;
+        return;
     }
     if (m_sendBtnRect.right > m_sendBtnRect.left && PtInRect(&m_sendBtnRect, pt)) {
-        return true;
+        outCtrl = HoverControl::SendBtn;
+        return;
     }
     if (m_editBtnRect.right > m_editBtnRect.left && PtInRect(&m_editBtnRect, pt)) {
-        return true;
+        outCtrl = HoverControl::EditBtn;
+        return;
     }
     for (size_t i = 0; i < m_itemRects.size() && i < m_visibleItemIndices.size(); ++i) {
         if (PtInRect(&m_itemRects[i], pt)) {
-            return true;
+            outItem = static_cast<int>(i);
+            return;
         }
     }
-    return false;
+}
+
+void SymbolWindow::beginPointerPress(HWND hwnd, POINT pt) {
+    m_mouseDown = true;
+    hitTestPoint(pt, m_pressedControl, m_pressedItem);
+    m_dragging = false;
+    m_dragStartScreen = pt;
+    ClientToScreen(hwnd, &m_dragStartScreen);
+    RECT wr = {};
+    GetWindowRect(hwnd, &wr);
+    m_dragWinStart = POINT{wr.left, wr.top};
+    SetCapture(hwnd);
+}
+
+void SymbolWindow::cancelPointerPress() {
+    m_mouseDown = false;
+    m_pressedControl = HoverControl::None;
+    m_pressedItem = -1;
+    m_dragging = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
 }
 
 void SymbolWindow::emitSelectedSymbol(size_t itemIdx) {
@@ -651,6 +677,7 @@ bool SymbolWindow::handleNavigationKey(UINT vk, bool shiftDown, std::wstring& ou
         return false;
     }
 
+    const size_t prevPageOffset = m_itemPageOffset;
     if (cat.isButtonList) {
         m_itemPageOffset = (curGlobal / m_itemsPerPage) * m_itemsPerPage;
     } else {
@@ -659,6 +686,9 @@ bool SymbolWindow::handleNavigationKey(UINT vk, bool shiftDown, std::wstring& ou
         } else if (curGlobal >= m_itemPageOffset + m_itemsPerPage) {
             m_itemPageOffset = curGlobal - m_itemsPerPage + 1;
         }
+    }
+    if (m_itemPageOffset != prevPageOffset) {
+        cancelPointerPress();
     }
     computeLayout(m_layoutDpi);
     m_selectedSlot = static_cast<int>(curGlobal - m_itemPageOffset);
@@ -1095,6 +1125,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     size_t step = cat.isButtonList ? m_itemsPerPage : 3;
                     m_itemPageOffset = (m_itemPageOffset > step) ? (m_itemPageOffset - step) : 0;
                 }
+                cancelPointerPress();
                 computeLayout(m_layoutDpi);
                 render();
             }
@@ -1103,7 +1134,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (m_mouseDown && !m_pressedInteractive) {
+        if (m_mouseDown && m_pressedControl == HoverControl::None && m_pressedItem < 0) {
             POINT scr = pt;
             ClientToScreen(hwnd, &scr);
             int dx = scr.x - m_dragStartScreen.x;
@@ -1145,20 +1176,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         int nextItem = -1;
         HoverControl nextCtrl = HoverControl::None;
-        if (PtInRect(&m_closeRect, pt)) nextCtrl = HoverControl::Close;
-        else if (PtInRect(&m_dropdownRect, pt)) nextCtrl = HoverControl::Dropdown;
-        else if (m_prevItemPageRect.right > m_prevItemPageRect.left && PtInRect(&m_prevItemPageRect, pt)) nextCtrl = HoverControl::PrevItem;
-        else if (m_nextItemPageRect.right > m_nextItemPageRect.left && PtInRect(&m_nextItemPageRect, pt)) nextCtrl = HoverControl::NextItem;
-        else if (m_sendBtnRect.right > m_sendBtnRect.left && PtInRect(&m_sendBtnRect, pt)) nextCtrl = HoverControl::SendBtn;
-        else if (m_editBtnRect.right > m_editBtnRect.left && PtInRect(&m_editBtnRect, pt)) nextCtrl = HoverControl::EditBtn;
-        else {
-            for (size_t i = 0; i < m_itemRects.size(); ++i) {
-                if (PtInRect(&m_itemRects[i], pt)) {
-                    nextItem = static_cast<int>(i);
-                    break;
-                }
-            }
-        }
+        hitTestPoint(pt, nextCtrl, nextItem);
         if (nextItem != m_hoverItem || nextCtrl != m_hoverControl) {
             m_hoverItem = nextItem;
             m_hoverControl = nextCtrl;
@@ -1176,58 +1194,59 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONDOWN: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        m_mouseDown = true;
-        m_pressedInteractive = isInteractivePoint(pt);
-        m_dragging = false;
-        m_dragStartScreen = pt;
-        ClientToScreen(hwnd, &m_dragStartScreen);
-        RECT wr = {};
-        GetWindowRect(hwnd, &wr);
-        m_dragWinStart = POINT{wr.left, wr.top};
-        SetCapture(hwnd);
+        beginPointerPress(hwnd, pt);
         return 0;
     }
     case WM_LBUTTONDBLCLK: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (m_selectedCategory < m_categories.size() && !m_categories[m_selectedCategory].isButtonList) {
-            for (size_t i = 0; i < m_itemRects.size() && i < m_visibleItemIndices.size(); ++i) {
-                if (PtInRect(&m_itemRects[i], pt)) {
-                    m_selectedSlot = static_cast<int>(i);
-                    render();
-                    emitSelectedSymbol(m_visibleItemIndices[i]);
-                    return 0;
-                }
-            }
+        HoverControl dblCtrl = HoverControl::None;
+        int dblItem = -1;
+        hitTestPoint(pt, dblCtrl, dblItem);
+        if (m_selectedCategory < m_categories.size() &&
+            !m_categories[m_selectedCategory].isButtonList &&
+            dblCtrl == HoverControl::None &&
+            dblItem >= 0 &&
+            static_cast<size_t>(dblItem) < m_visibleItemIndices.size()) {
+            cancelPointerPress();
+            m_selectedSlot = dblItem;
+            render();
+            emitSelectedSymbol(m_visibleItemIndices[static_cast<size_t>(dblItem)]);
+            return 0;
         }
+        beginPointerPress(hwnd, pt);
         return 0;
     }
     case WM_LBUTTONUP: {
         const bool hadMouseDown = m_mouseDown;
+        const HoverControl pressedCtrl = m_pressedControl;
+        const int pressedItem = m_pressedItem;
         bool wasDragging = m_dragging;
-        m_mouseDown = false;
-        m_pressedInteractive = false;
-        m_dragging = false;
-        if (GetCapture() == hwnd) {
-            ReleaseCapture();
-        }
+        cancelPointerPress();
         if (!hadMouseDown || wasDragging) {
             return 0;
         }
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (PtInRect(&m_closeRect, pt)) {
+        HoverControl releaseCtrl = HoverControl::None;
+        int releaseItem = -1;
+        hitTestPoint(pt, releaseCtrl, releaseItem);
+        if (releaseCtrl != pressedCtrl || releaseItem != pressedItem ||
+            (pressedCtrl == HoverControl::None && pressedItem < 0)) {
+            return 0;
+        }
+        if (releaseCtrl == HoverControl::Close) {
             hide();
             if (m_onCloseRequested) {
                 m_onCloseRequested();
             }
             return 0;
         }
-        if (PtInRect(&m_dropdownRect, pt)) {
+        if (releaseCtrl == HoverControl::Dropdown) {
             showCategoryDropdownMenu();
             return 0;
         }
         if (m_selectedCategory < m_categories.size()) {
             const auto& cat = m_categories[m_selectedCategory];
-            if (m_prevItemPageRect.right > m_prevItemPageRect.left && PtInRect(&m_prevItemPageRect, pt)) {
+            if (releaseCtrl == HoverControl::PrevItem) {
                 if (m_itemPageOffset > 0) {
                     m_itemPageOffset = (m_itemPageOffset > m_itemsPerPage) ? (m_itemPageOffset - m_itemsPerPage) : 0;
                     computeLayout(m_layoutDpi);
@@ -1235,7 +1254,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
-            if (m_nextItemPageRect.right > m_nextItemPageRect.left && PtInRect(&m_nextItemPageRect, pt)) {
+            if (releaseCtrl == HoverControl::NextItem) {
                 if (m_itemPageOffset + m_itemsPerPage < cat.items.size()) {
                     m_itemPageOffset += m_itemsPerPage;
                     computeLayout(m_layoutDpi);
@@ -1243,35 +1262,31 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
-            if (m_sendBtnRect.right > m_sendBtnRect.left && PtInRect(&m_sendBtnRect, pt)) {
+            if (releaseCtrl == HoverControl::SendBtn) {
                 if (m_selectedSlot >= 0 && m_selectedSlot < static_cast<int>(m_visibleItemIndices.size())) {
                     emitSelectedSymbol(m_visibleItemIndices[static_cast<size_t>(m_selectedSlot)]);
                 }
                 return 0;
             }
-            if (m_editBtnRect.right > m_editBtnRect.left && PtInRect(&m_editBtnRect, pt)) {
+            if (releaseCtrl == HoverControl::EditBtn) {
                 if (m_onEditSnippets) {
                     m_onEditSnippets();
                 }
                 return 0;
             }
-            for (size_t i = 0; i < m_itemRects.size() && i < m_visibleItemIndices.size(); ++i) {
-                if (PtInRect(&m_itemRects[i], pt)) {
-                    m_selectedSlot = static_cast<int>(i);
-                    render();
-                    if (cat.isButtonList) {
-                        emitSelectedSymbol(m_visibleItemIndices[i]);
-                    }
-                    return 0;
+            if (releaseItem >= 0 && static_cast<size_t>(releaseItem) < m_visibleItemIndices.size()) {
+                m_selectedSlot = releaseItem;
+                render();
+                if (cat.isButtonList) {
+                    emitSelectedSymbol(m_visibleItemIndices[static_cast<size_t>(releaseItem)]);
                 }
+                return 0;
             }
         }
         return 0;
     }
     case WM_CAPTURECHANGED:
-        m_mouseDown = false;
-        m_pressedInteractive = false;
-        m_dragging = false;
+        cancelPointerPress();
         return 0;
     case WM_DPICHANGED: {
         UINT newDpi = HIWORD(wp);
@@ -1290,7 +1305,8 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCDESTROY:
         discardD2DResources();
         m_mouseDown = false;
-        m_pressedInteractive = false;
+        m_pressedControl = HoverControl::None;
+        m_pressedItem = -1;
         m_dragging = false;
         m_trackingMouseLeave = false;
         m_inDropdownMenu = false;
