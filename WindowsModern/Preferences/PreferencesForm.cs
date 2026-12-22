@@ -71,6 +71,15 @@ namespace KeyKeyPreferences
         private ComboBox _cmbReverseLookup;
         private ComboBox _cmbUiLang;
         private CheckBox _chkAssociatedPhrase;
+        private ComboBox _cmbAssociatedPhraseMode;
+        private Button _btnImportCustomAssoc;
+        private Button _btnClearCustomAssoc;
+        private Label _lblCustomAssocStatus;
+        private string _pendingCustomAssocText = string.Empty;
+        private int _pendingCustomAssocHeadCount;
+        private int _pendingCustomAssocTailCount;
+        private bool _customAssocHasFileOnDisk;
+        private bool _customAssocDirty;
         private bool _syncingAssociatedPhrase;
         private bool _populatingModules;
 
@@ -121,6 +130,10 @@ namespace KeyKeyPreferences
         private ComboBox _cmbSimplexPunctStyle;
         private ComboBox _cmbSimplexCharSet;
         private CheckBox _chkCjSimplexAssociatedPhrase;
+        private ComboBox _cmbCjSimplexAssociatedPhraseMode;
+        private Button _btnCjImportCustomAssoc;
+        private Button _btnCjClearCustomAssoc;
+        private Label _lblCjCustomAssocStatus;
         private bool _loadingCjSimplex;
 
         // Generic tab controls (Screenshot 2)
@@ -1575,6 +1588,7 @@ namespace KeyKeyPreferences
                 Graphics g = measureGraphics ?? ownedGraphics;
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPrimaryIm, _dpiScale, 260, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbInitialMode, _dpiScale, 200, 360, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbAssociatedPhraseMode, _dpiScale, 220, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbOneKeyTrigger, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimpToggleKey, _dpiScale, 200, 360, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbRepeatCommitKey, _dpiScale, 200, 360, Font, g);
@@ -1592,6 +1606,7 @@ namespace KeyKeyPreferences
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCjCharSet, _dpiScale, 280, 480, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexPunctStyle, _dpiScale, 260, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexCharSet, _dpiScale, 280, 480, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCjSimplexAssociatedPhraseMode, _dpiScale, 220, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbGenPunctStyle, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCandOrientation, _dpiScale, 240, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbTheme, _dpiScale, 240, 420, Font, g);
@@ -1780,19 +1795,23 @@ namespace KeyKeyPreferences
             _chkAssociatedPhrase = new CheckBox { Text = T("啟用聯想詞", "启用联想词", "Enable Associated Phrases"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
             _chkAssociatedPhrase.CheckedChanged += (s, e) =>
             {
-                if (_syncingAssociatedPhrase || _chkCjSimplexAssociatedPhrase == null) return;
-                _syncingAssociatedPhrase = true;
-                try
+                if (!_syncingAssociatedPhrase)
                 {
-                    if (_chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked)
+                    _syncingAssociatedPhrase = true;
+                    try
                     {
-                        _chkCjSimplexAssociatedPhrase.Checked = _chkAssociatedPhrase.Checked;
+                        if (_chkCjSimplexAssociatedPhrase != null &&
+                            _chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked)
+                        {
+                            _chkCjSimplexAssociatedPhrase.Checked = _chkAssociatedPhrase.Checked;
+                        }
+                    }
+                    finally
+                    {
+                        _syncingAssociatedPhrase = false;
                     }
                 }
-                finally
-                {
-                    _syncingAssociatedPhrase = false;
-                }
+                RefreshAssociatedPhraseControlsState();
             };
             _chkSimplified = new CheckBox { Text = T("輸出簡體中文", "输出简体中文", "Output Simplified Chinese"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
 
@@ -1803,6 +1822,30 @@ namespace KeyKeyPreferences
             toggleGrid.Controls.Add(_chkAssociatedPhrase, 0, 2);
             toggleGrid.Controls.Add(_chkSimplified, 1, 2);
             AddRow(basicGrid, null, toggleGrid);
+
+            _cmbAssociatedPhraseMode = CreateAssociatedPhraseModeCombo();
+            _cmbAssociatedPhraseMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (_syncingAssociatedPhrase) return;
+                _syncingAssociatedPhrase = true;
+                try
+                {
+                    string modeKey = PlistStore.NormalizeAssociatedPhraseMode(SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese"));
+                    if (_cmbCjSimplexAssociatedPhraseMode != null)
+                    {
+                        SelectComboByKey(_cmbCjSimplexAssociatedPhraseMode, modeKey);
+                    }
+                }
+                finally
+                {
+                    _syncingAssociatedPhrase = false;
+                }
+            };
+            AddRow(basicGrid, T("聯想詞庫模式：", "联想词库模式：", "Assoc. Phrase Mode:"), _cmbAssociatedPhraseMode);
+            AddRow(
+                basicGrid,
+                T("自訂聯想詞表：", "自定义联想词表：", "Custom Phrase Table:"),
+                BuildCustomAssociatedPhraseRow(out _btnImportCustomAssoc, out _btnClearCustomAssoc, out _lblCustomAssocStatus));
 
             grpBasic.Controls.Add(basicGrid);
             stack.Controls.Add(grpBasic, 0, 1);
@@ -2368,13 +2411,37 @@ namespace KeyKeyPreferences
             };
             _chkCjSimplexAssociatedPhrase.CheckedChanged += (s, e) =>
             {
-                if (_syncingAssociatedPhrase || _chkAssociatedPhrase == null) return;
+                if (!_syncingAssociatedPhrase)
+                {
+                    _syncingAssociatedPhrase = true;
+                    try
+                    {
+                        if (_chkAssociatedPhrase != null &&
+                            _chkAssociatedPhrase.Checked != _chkCjSimplexAssociatedPhrase.Checked)
+                        {
+                            _chkAssociatedPhrase.Checked = _chkCjSimplexAssociatedPhrase.Checked;
+                        }
+                    }
+                    finally
+                    {
+                        _syncingAssociatedPhrase = false;
+                    }
+                }
+                RefreshAssociatedPhraseControlsState();
+            };
+            AddRow(simGrid, null, _chkCjSimplexAssociatedPhrase);
+
+            _cmbCjSimplexAssociatedPhraseMode = CreateAssociatedPhraseModeCombo();
+            _cmbCjSimplexAssociatedPhraseMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (_syncingAssociatedPhrase) return;
                 _syncingAssociatedPhrase = true;
                 try
                 {
-                    if (_chkAssociatedPhrase.Checked != _chkCjSimplexAssociatedPhrase.Checked)
+                    string modeKey = PlistStore.NormalizeAssociatedPhraseMode(SelectedComboKey(_cmbCjSimplexAssociatedPhraseMode, "Cantonese"));
+                    if (_cmbAssociatedPhraseMode != null)
                     {
-                        _chkAssociatedPhrase.Checked = _chkCjSimplexAssociatedPhrase.Checked;
+                        SelectComboByKey(_cmbAssociatedPhraseMode, modeKey);
                     }
                 }
                 finally
@@ -2382,7 +2449,11 @@ namespace KeyKeyPreferences
                     _syncingAssociatedPhrase = false;
                 }
             };
-            AddRow(simGrid, null, _chkCjSimplexAssociatedPhrase);
+            AddRow(simGrid, T("聯想詞庫模式：", "联想词库模式：", "Assoc. Phrase Mode:"), _cmbCjSimplexAssociatedPhraseMode);
+            AddRow(
+                simGrid,
+                T("自訂聯想詞表：", "自定义联想词表：", "Custom Phrase Table:"),
+                BuildCustomAssociatedPhraseRow(out _btnCjImportCustomAssoc, out _btnCjClearCustomAssoc, out _lblCjCustomAssocStatus));
 
             _grpSimplex.Controls.Add(simGrid);
             stack.Controls.Add(_grpSimplex, 0, 3);
@@ -2400,6 +2471,193 @@ namespace KeyKeyPreferences
 
             page.Controls.Add(stack);
             return page;
+        }
+
+        private ComboBox CreateAssociatedPhraseModeCombo()
+        {
+            var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(240) };
+            cmb.Items.AddRange(new object[]
+            {
+                new KeyValuePair<string, string>("Cantonese", T("廣東話口語優先（預設）", "广东话口语优先（默认）", "Cantonese Everyday (Default)")),
+                new KeyValuePair<string, string>("Written", T("傳統書面語", "传统书面语", "Traditional Written Chinese"))
+            });
+            cmb.DisplayMember = "Value";
+            return cmb;
+        }
+
+        private FlowLayoutPanel BuildCustomAssociatedPhraseRow(out Button btnImport, out Button btnClear, out Label lblStatus)
+        {
+            var flow = SuspendBox(new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+
+            btnImport = new Button
+            {
+                Text = T("匯入詞表...", "导入词表...", "Import..."),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = SSize(72, 26),
+                Padding = SPad(6, 1, 6, 1),
+                UseMnemonic = false,
+                Margin = SPad(0, 1, 6, 1)
+            };
+            btnImport.Click += (s, e) => ImportCustomAssociatedPhrasesInteractive();
+
+            btnClear = new Button
+            {
+                Text = T("重設", "重置", "Reset"),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = SSize(60, 26),
+                Padding = SPad(6, 1, 6, 1),
+                UseMnemonic = false,
+                Margin = SPad(0, 1, 6, 1)
+            };
+            btnClear.Click += (s, e) => ClearCustomAssociatedPhrasesInteractive();
+
+            lblStatus = new Label
+            {
+                Text = T("未設定（使用內建詞庫）", "未设置（使用内置词库）", "None (built-in lexicon)"),
+                AutoSize = true,
+                UseMnemonic = false,
+                ForeColor = SystemColors.GrayText,
+                Margin = SPad(2, 5, 2, 2)
+            };
+
+            flow.Controls.Add(btnImport);
+            flow.Controls.Add(btnClear);
+            flow.Controls.Add(lblStatus);
+            return flow;
+        }
+
+        private void RefreshAssociatedPhraseControlsState()
+        {
+            bool assocOn = _chkAssociatedPhrase != null && _chkAssociatedPhrase.Checked;
+            bool hasCustom = _pendingCustomAssocHeadCount > 0 && !string.IsNullOrEmpty(_pendingCustomAssocText);
+            bool canClear = hasCustom || _customAssocHasFileOnDisk;
+
+            if (_cmbAssociatedPhraseMode != null) _cmbAssociatedPhraseMode.Enabled = assocOn;
+            if (_cmbCjSimplexAssociatedPhraseMode != null) _cmbCjSimplexAssociatedPhraseMode.Enabled = assocOn;
+            if (_btnImportCustomAssoc != null) _btnImportCustomAssoc.Enabled = assocOn;
+            if (_btnCjImportCustomAssoc != null) _btnCjImportCustomAssoc.Enabled = assocOn;
+            if (_btnClearCustomAssoc != null) _btnClearCustomAssoc.Enabled = assocOn && canClear;
+            if (_btnCjClearCustomAssoc != null) _btnCjClearCustomAssoc.Enabled = assocOn && canClear;
+
+            string statusText;
+            if (hasCustom)
+            {
+                statusText = T(
+                    "已載入 " + _pendingCustomAssocHeadCount + " 個字頭（" + _pendingCustomAssocTailCount + " 組詞尾，優先套用）",
+                    "已加载 " + _pendingCustomAssocHeadCount + " 个字头（" + _pendingCustomAssocTailCount + " 组词尾，优先套用）",
+                    _pendingCustomAssocHeadCount + " heads (" + _pendingCustomAssocTailCount + " tails, top priority)");
+            }
+            else if (_customAssocHasFileOnDisk)
+            {
+                statusText = T(
+                    "偵測到格式無效的自訂檔（可重設）",
+                    "检测到格式无效的自定义文件（可重置）",
+                    "Invalid custom file on disk (can reset)");
+            }
+            else
+            {
+                statusText = T("未設定（使用內建詞庫）", "未设置（使用内置词库）", "None (built-in lexicon)");
+            }
+
+            if (_lblCustomAssocStatus != null) _lblCustomAssocStatus.Text = statusText;
+            if (_lblCjCustomAssocStatus != null) _lblCjCustomAssocStatus.Text = statusText;
+        }
+
+        private bool TryStageCustomAssociatedPhrasesFromFile(string sourcePath, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            {
+                error = T("找不到指定的自訂聯想詞檔案。", "找不到指定的自定义联想词文件。", "Selected custom associated-phrase file was not found.");
+                return false;
+            }
+            byte[] bytes;
+            try
+            {
+                FileInfo fi = new FileInfo(sourcePath);
+                if (fi.Length > PlistStore.CustomAssociatedPhrasesMaxBytes)
+                {
+                    error = T("檔案超過 4 MiB 上限。", "文件超过 4 MiB 上限。", "File exceeds the 4 MiB size limit.");
+                    return false;
+                }
+                bytes = File.ReadAllBytes(sourcePath);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+
+            string normalized;
+            int heads;
+            int tails;
+            if (!PlistStore.TryParseCustomAssociatedPhrasesBytes(bytes, out normalized, out heads, out tails, out error))
+            {
+                return false;
+            }
+
+            _pendingCustomAssocText = normalized;
+            _pendingCustomAssocHeadCount = heads;
+            _pendingCustomAssocTailCount = tails;
+            _customAssocDirty = true;
+            RefreshAssociatedPhraseControlsState();
+            MarkDirty();
+            return true;
+        }
+
+        private void ImportCustomAssociatedPhrasesInteractive()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = T("匯入自訂聯想詞表", "导入自定义联想词表", "Import Custom Associated Phrases Table");
+                ofd.Filter = T(
+                    "文字檔案 (*.txt;*.tsv;*.csv)|*.txt;*.tsv;*.csv|所有檔案 (*.*)|*.*",
+                    "文本文件 (*.txt;*.tsv;*.csv)|*.txt;*.tsv;*.csv|所有文件 (*.*)|*.*",
+                    "Text Files (*.txt;*.tsv;*.csv)|*.txt;*.tsv;*.csv|All Files (*.*)|*.*");
+                ofd.CheckFileExists = true;
+                if (ofd.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+                string err;
+                if (!TryStageCustomAssociatedPhrasesFromFile(ofd.FileName, out err))
+                {
+                    MessageBox.Show(
+                        this,
+                        T("無法匯入自訂聯想詞表：", "无法导入自定义联想词表：", "Could not import custom associated-phrase table: ") + err,
+                        T("匯入失敗", "导入失败", "Import Failed"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void ClearCustomAssociatedPhrasesInteractive()
+        {
+            if (_pendingCustomAssocHeadCount == 0 &&
+                string.IsNullOrEmpty(_pendingCustomAssocText) &&
+                !_customAssocHasFileOnDisk)
+            {
+                return;
+            }
+            _pendingCustomAssocText = string.Empty;
+            _pendingCustomAssocHeadCount = 0;
+            _pendingCustomAssocTailCount = 0;
+            _customAssocHasFileOnDisk = false;
+            _customAssocDirty = true;
+            RefreshAssociatedPhraseControlsState();
+            MarkDirty();
         }
 
         private ComboBox CreatePunctuationStyleCombo(int initialWidthBase = 280)
@@ -4446,7 +4704,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.25",
+                Text = "KeyKey  1.0.26",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5870,11 +6128,28 @@ namespace KeyKeyPreferences
                 {
                     _chkCjSimplexAssociatedPhrase.Checked = _chkAssociatedPhrase.Checked;
                 }
+                string assocMode = PlistStore.NormalizeAssociatedPhraseMode(_generalDoc.GetString("AssociatedPhraseMode", "Cantonese"));
+                if (_cmbAssociatedPhraseMode != null)
+                {
+                    SelectComboByKey(_cmbAssociatedPhraseMode, assocMode);
+                }
+                if (_cmbCjSimplexAssociatedPhraseMode != null)
+                {
+                    SelectComboByKey(_cmbCjSimplexAssociatedPhraseMode, assocMode);
+                }
+                PlistStore.LoadCustomAssociatedPhrasesState(
+                    _userDir,
+                    out _pendingCustomAssocText,
+                    out _pendingCustomAssocHeadCount,
+                    out _pendingCustomAssocTailCount,
+                    out _customAssocHasFileOnDisk);
+                _customAssocDirty = false;
             }
             finally
             {
                 _syncingAssociatedPhrase = false;
             }
+            RefreshAssociatedPhraseControlsState();
             _chkBopomofoCorrection.Checked = aroundFilters.Contains("BopomofoCorrection");
             _chkShowNotify.Checked = _generalDoc.GetBool("ShouldUseNotifyWindow", false);
             if (_cmbPhraseReadingMode != null)
@@ -6070,6 +6345,9 @@ namespace KeyKeyPreferences
             string rev = SelectedComboKey(_cmbReverseLookup, "");
             if (!string.IsNullOrEmpty(rev)) aroundFilters.Add(rev);
             _generalDoc.SetArray("ActivatedAroundFilters", aroundFilters);
+            _generalDoc.SetString(
+                "AssociatedPhraseMode",
+                PlistStore.NormalizeAssociatedPhraseMode(SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese")));
 
             string cantoSel = _cmbCantoSelKeys.SelectedItem != null ? _cmbCantoSelKeys.SelectedItem.ToString() : "1234567890";
             _cantoneseDoc.SetString("RomanizationScheme", SelectedComboKey(_cmbCantoScheme, "NewYale"));
@@ -6120,6 +6398,13 @@ namespace KeyKeyPreferences
             {
                 PlistStore.SaveUserCannedCategoriesAtomic(_userDir, _userCannedCategories);
                 _userCannedDirty = false;
+            }
+
+            if (_customAssocDirty)
+            {
+                PlistStore.SaveCustomAssociatedPhrasesAtomic(_userDir, _pendingCustomAssocText);
+                _customAssocHasFileOnDisk = !string.IsNullOrWhiteSpace(_pendingCustomAssocText);
+                _customAssocDirty = false;
             }
 
             PlistStore.SignalConfigReload(_userDir);
@@ -7461,6 +7746,48 @@ namespace KeyKeyPreferences
             return true;
         }
 
+        public string GetAssociatedPhraseModeForTest()
+        {
+            return PlistStore.NormalizeAssociatedPhraseMode(SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese"));
+        }
+
+        public void SetAssociatedPhraseEnabledForTest(bool enabled)
+        {
+            if (_chkAssociatedPhrase != null)
+            {
+                _chkAssociatedPhrase.Checked = enabled;
+            }
+        }
+
+        public void SetAssociatedPhraseModeForTest(string modeKey)
+        {
+            if (_cmbAssociatedPhraseMode != null)
+            {
+                SelectComboByKey(_cmbAssociatedPhraseMode, PlistStore.NormalizeAssociatedPhraseMode(modeKey));
+            }
+        }
+
+        public bool TryStageCustomAssociatedPhrasesFileForTest(string sourcePath, out string error)
+        {
+            return TryStageCustomAssociatedPhrasesFromFile(sourcePath, out error);
+        }
+
+        public bool IsClearCustomAssociatedPhrasesEnabledForTest()
+        {
+            return _btnClearCustomAssoc != null && _btnClearCustomAssoc.Enabled &&
+                   _btnCjClearCustomAssoc != null && _btnCjClearCustomAssoc.Enabled;
+        }
+
+        public void ClearCustomAssociatedPhrasesForTest()
+        {
+            ClearCustomAssociatedPhrasesInteractive();
+        }
+
+        public int GetCustomAssociatedPhraseHeadCountForTest()
+        {
+            return _pendingCustomAssocHeadCount;
+        }
+
         public bool TestKeyKeySoulAndHkFidelityUiForTest()
         {
             // 1. Verify HK-first toolbar order & icon ID mapping (index 5 stays Phrases)
@@ -7571,19 +7898,34 @@ namespace KeyKeyPreferences
             }
 
             // 4. Verify Cangjie/Quick tab binds live to active generation (5代 vs 3代) independently
-            //    and two-way mirrors the AssociatedPhrase toggle with the General tab.
+            //    and two-way mirrors the AssociatedPhrase toggle + lexicon mode selector with General.
             SelectPage(_tabCangjieSimplex);
             if (_chkCjSimplexAssociatedPhrase == null ||
-                _chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked)
+                _cmbAssociatedPhraseMode == null ||
+                _cmbCjSimplexAssociatedPhraseMode == null ||
+                _chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked ||
+                SelectedComboKey(_cmbCjSimplexAssociatedPhraseMode, "") != SelectedComboKey(_cmbAssociatedPhraseMode, ""))
             {
                 return false;
             }
             bool origAssoc = _chkAssociatedPhrase.Checked;
-            _chkCjSimplexAssociatedPhrase.Checked = !origAssoc;
-            bool assocMirroredToGeneral = (_chkAssociatedPhrase.Checked == !origAssoc);
+            string origAssocMode = SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese");
+            _chkCjSimplexAssociatedPhrase.Checked = true;
+            bool assocEnabledSynced = _chkAssociatedPhrase.Checked &&
+                                      _cmbAssociatedPhraseMode.Enabled &&
+                                      _cmbCjSimplexAssociatedPhraseMode.Enabled;
+            SelectComboByKey(_cmbCjSimplexAssociatedPhraseMode, "Written");
+            bool modeMirroredToGeneral = SelectedComboKey(_cmbAssociatedPhraseMode, "") == "Written";
+            SelectComboByKey(_cmbAssociatedPhraseMode, "Cantonese");
+            bool modeMirroredToQuick = SelectedComboKey(_cmbCjSimplexAssociatedPhraseMode, "") == "Cantonese";
+            _chkCjSimplexAssociatedPhrase.Checked = false;
+            bool assocDisabledSynced = !_chkAssociatedPhrase.Checked &&
+                                       !_cmbAssociatedPhraseMode.Enabled &&
+                                       !_cmbCjSimplexAssociatedPhraseMode.Enabled;
             _chkAssociatedPhrase.Checked = origAssoc;
-            bool assocMirroredToQuick = (_chkCjSimplexAssociatedPhrase.Checked == origAssoc);
-            if (!assocMirroredToGeneral || !assocMirroredToQuick) return false;
+            SelectComboByKey(_cmbAssociatedPhraseMode, origAssocMode);
+            if (!assocEnabledSynced || !modeMirroredToGeneral || !modeMirroredToQuick || !assocDisabledSynced)
+                return false;
             SelectComboByKey(_cmbCjGeneration, "5");
             bool origSimDyn = _chkSimplexDynamicFreq.Checked;
             bool origSimSpace = _chkSimplexSpaceFirst.Checked;

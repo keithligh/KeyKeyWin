@@ -136,11 +136,16 @@ namespace KeyKeyPreferences
 
         private static bool DecodeCinBytes(byte[] bytes, out string text, out string error)
         {
+            return TryDecodeTraditionalTextBytes(bytes, out text, out error);
+        }
+
+        public static bool TryDecodeTraditionalTextBytes(byte[] bytes, out string text, out string error)
+        {
             text = null;
             error = null;
             if (bytes == null || bytes.Length == 0)
             {
-                error = "The .cin file is empty.";
+                error = "The text file is empty.";
                 return false;
             }
 
@@ -149,7 +154,7 @@ namespace KeyKeyPreferences
             {
                 if (HasNulByte(bytes, 3))
                 {
-                    error = "Binary NUL byte detected in UTF-8 .cin file.";
+                    error = "Binary NUL byte detected in UTF-8 file.";
                     return false;
                 }
                 try
@@ -165,11 +170,22 @@ namespace KeyKeyPreferences
             }
 
             // 2. UTF-16LE BOM
-            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE && (bytes.Length % 2 == 0))
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
             {
+                if (bytes.Length % 2 != 0)
+                {
+                    error = "Truncated UTF-16LE encoding.";
+                    return false;
+                }
                 try
                 {
                     text = new UnicodeEncoding(false, true, true).GetString(bytes, 2, bytes.Length - 2);
+                    if (text.IndexOf('\0') >= 0)
+                    {
+                        text = null;
+                        error = "Binary NUL code unit detected in UTF-16LE file.";
+                        return false;
+                    }
                     return true;
                 }
                 catch (DecoderFallbackException)
@@ -180,11 +196,22 @@ namespace KeyKeyPreferences
             }
 
             // 3. UTF-16BE BOM
-            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF && (bytes.Length % 2 == 0))
+            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
             {
+                if (bytes.Length % 2 != 0)
+                {
+                    error = "Truncated UTF-16BE encoding.";
+                    return false;
+                }
                 try
                 {
                     text = new UnicodeEncoding(true, true, true).GetString(bytes, 2, bytes.Length - 2);
+                    if (text.IndexOf('\0') >= 0)
+                    {
+                        text = null;
+                        error = "Binary NUL code unit detected in UTF-16BE file.";
+                        return false;
+                    }
                     return true;
                 }
                 catch (DecoderFallbackException)
@@ -197,7 +224,7 @@ namespace KeyKeyPreferences
             // Reject raw binary NUL bytes
             if (HasNulByte(bytes, 0))
             {
-                error = "Binary NUL byte detected; file is not a valid text .cin table.";
+                error = "Binary NUL byte detected; file is not a valid plain-text file.";
                 return false;
             }
 

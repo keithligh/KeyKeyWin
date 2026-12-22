@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.25-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.26-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -1086,10 +1086,38 @@ fn contains_unsolicited_assoc_profanity(word: &str) -> bool {
     FILTERED_SUBSTRS.iter().any(|&s| word.contains(s))
 }
 
+fn is_colloquial_excluded_from_written(phrase: &str) -> bool {
+    const SPOKEN_CHARS: &[char] = &[
+        '哋', '唔', '咪', '咁', '囉', '吓', '偈', '𨋢', '掂', '嘢', '咗', '啲', '嘅', '喺', '冇',
+        '嚟', '畀', '俾', '晒', '啩', '喎', '吖', '㗎', '咩', '佢', '揾', '搵', '諗', '睇', '攞',
+        '拎', '撳', '噏', '唞', '嗌', '嗰',
+    ];
+    if phrase.chars().any(|c| SPOKEN_CHARS.contains(&c)) {
+        return true;
+    }
+    const SPOKEN_SUBSTRS: &[&str] = &[
+        "點解", "點樣", "點算", "點知", "點會", "點去", "點做", "邊個", "邊度", "邊處", "執笠",
+        "埋單", "收工", "吹水", "傾計", "搞錯", "公仔",
+    ];
+    if SPOKEN_SUBSTRS.iter().any(|&s| phrase.contains(s)) {
+        return true;
+    }
+    const TRAILING_PARTICLES: &[char] = &[
+        '呀', '啦', '啊', '吧', '呢', '喔', '嘛', '囉', '喎', '㗎', '吖', '喇', '嘞', '噉',
+    ];
+    if let Some(last) = phrase.chars().last() {
+        if TRAILING_PARTICLES.contains(&last) {
+            return true;
+        }
+    }
+    false
+}
+
 fn build_associated_phrases(
     unigrams: &BTreeMap<String, BTreeMap<String, (f32, f32)>>,
 ) -> BTreeMap<String, String> {
     const ASSOC_MAX_TAILS_PER_HEAD: usize = 72;
+    const WRITTEN_MAND_FLOOR: f32 = -7.50;
 
     // Curated core Hong Kong Cantonese colloquial continuations placed strictly ahead of
     // statistical phrases so everyday HK starters (`唔`, `冇`, `傾`, `埋`, `執`, `搭`, `睇`, etc.)
@@ -1123,28 +1151,26 @@ fn build_associated_phrases(
         }
     }
 
-    // Unified written Traditional Chinese + Hong Kong Cantonese scoring:
-    //   - Collect best probability per distinct 2..=5 CJK phrase from both `@C:` Cantonese
-    //     (`prob > -6.20`) and general Traditional Chinese (`prob > -6.50`), filtering unsolicited
-    //     profanity substrings strictly for after-commit popups (main `unigrams` stays intact).
-    //   - Score by `max(canto_prob, mand_prob) + both_bonus + len_adj` so universal written + HK
-    //     compounds (`我們`, `你們`, `問題`, `問卷`, `電腦`, `不是`, `不過`) rank cleanly alongside
-    //     everyday HK continuations (`我哋`, `你哋`, `香港`) without spoken clauses evicting them.
+    // Dual-mode associated_phrases cooking:
+    //   1) Default Cantonese Everyday (`<head>`): unified written Traditional Chinese (`> -6.50`)
+    //      + Hong Kong Cantonese (`@C:` > -6.20) scoring, keeping `HK_ASSOC_ANCHORS` first and
+    //      preserving exact v1.0.25 Cantonese rankings.
+    //   2) Traditional Written Chinese (`@W:<head>`): built strictly from non-`@` written
+    //      Traditional Chinese `unigrams` (`> -7.50`, preserving leading-`_` 79x79 Bopomofo keys
+    //      via `is_special_lexicon_key`) + `+0.30` shared-HK dictionary (`canto_best`) boost +
+    //      `-0.45` non-lexical `兒`-hua penalty, excluding Cantonese vernacular characters,
+    //      colloquial compounds (e.g. `執笠`, keeping formal `斗笠`), and trailing particles.
     let mut canto_best: HashMap<String, f32> = HashMap::new();
     let mut mand_best: HashMap<String, f32> = HashMap::new();
+    let mut written_mand_best: HashMap<String, f32> = HashMap::new();
     for (q, vals) in unigrams {
         let is_canto = q.starts_with(CANTONESE_KEY_PREFIX) && !q.starts_with("@C:@ny:");
         if !is_canto && is_special_lexicon_key(q) {
             continue;
         }
-        let score_floor = if is_canto { -6.20f32 } else { -6.50f32 };
-        let target_map = if is_canto {
-            &mut canto_best
-        } else {
-            &mut mand_best
-        };
+        let min_floor = if is_canto { -6.20f32 } else { WRITTEN_MAND_FLOOR };
         for (cur, &(prob, _)) in vals {
-            if prob <= score_floor
+            if prob <= min_floor
                 || contains_legacy_brand(cur)
                 || contains_unsolicited_assoc_profanity(cur)
             {
@@ -1155,14 +1181,37 @@ fn build_associated_phrases(
                 && chars.len() <= 5
                 && chars.iter().all(|&c| is_cjk_char(c))
             {
-                target_map
-                    .entry(cur.clone())
-                    .and_modify(|p| {
-                        if prob > *p {
-                            *p = prob;
-                        }
-                    })
-                    .or_insert(prob);
+                if is_canto {
+                    canto_best
+                        .entry(cur.clone())
+                        .and_modify(|p| {
+                            if prob > *p {
+                                *p = prob;
+                            }
+                        })
+                        .or_insert(prob);
+                } else {
+                    if prob > -6.50f32 {
+                        mand_best
+                            .entry(cur.clone())
+                            .and_modify(|p| {
+                                if prob > *p {
+                                    *p = prob;
+                                }
+                            })
+                            .or_insert(prob);
+                    }
+                    if !is_colloquial_excluded_from_written(cur) {
+                        written_mand_best
+                            .entry(cur.clone())
+                            .and_modify(|p| {
+                                if prob > *p {
+                                    *p = prob;
+                                }
+                            })
+                            .or_insert(prob);
+                    }
+                }
             }
         }
     }
@@ -1213,6 +1262,66 @@ fn build_associated_phrases(
         let head = head_ch.to_string();
         let list = by_head.entry(head.clone()).or_default();
         if list.len() < ASSOC_MAX_TAILS_PER_HEAD && seen.insert((head, tail.clone())) {
+            list.push(tail);
+        }
+    }
+
+    let mut written_phrases: Vec<(f32, usize, String)> = written_mand_best
+        .into_iter()
+        .map(|(phrase, mp)| {
+            let hk_shared_bonus = if canto_best.contains_key(&phrase) {
+                0.30f32
+            } else {
+                0.0f32
+            };
+            let erhua_penalty = if phrase.ends_with('兒')
+                && !matches!(
+                    phrase.as_str(),
+                    "嬰兒"
+                        | "兒童"
+                        | "幼兒"
+                        | "兒女"
+                        | "兒子"
+                        | "女兒"
+                        | "胎兒"
+                        | "孤兒"
+                        | "小兒"
+                        | "新生兒"
+                        | "健兒"
+                        | "寵兒"
+                ) {
+                -0.45f32
+            } else {
+                0.0f32
+            };
+            let char_len = phrase.chars().count();
+            let len_adj = match char_len {
+                2 => 0.20f32,
+                3 => 0.0f32,
+                _ => -0.20f32,
+            };
+            (mp + hk_shared_bonus + erhua_penalty + len_adj, char_len, phrase)
+        })
+        .collect();
+    written_phrases.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    for (_, _, phrase) in written_phrases {
+        let mut chars = phrase.chars();
+        let Some(head_ch) = chars.next() else {
+            continue;
+        };
+        let tail: String = chars.collect();
+        if tail.is_empty() {
+            continue;
+        }
+        let head_key = format!("@W:{head_ch}");
+        let list = by_head.entry(head_key.clone()).or_default();
+        if list.len() < ASSOC_MAX_TAILS_PER_HEAD && seen.insert((head_key, tail.clone())) {
             list.push(tail);
         }
     }

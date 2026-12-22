@@ -5066,6 +5066,147 @@ int main(int argc, char* argv[]) {
                    "Section 35b: AssociatedPhrase[問] surfaces 題/卷/答/候 with zero profanity leaks");
             s35->handleOVKey(OVKeyCode::Esc, 0);
 
+            // 35b-2 (v1.0.26): Switch AssociatedPhraseMode -> Written, verify pure formal written
+            // Traditional Chinese continuations (and formal 斗笠 preserved), then test CustomAssociatedPhrases.txt
+            // prepend/dedup precedence + live hot-reload + delete/reset back to Cantonese.
+            {
+                auto writeLoaderPlist35 = [&](const std::string& assocMode) {
+                    std::ofstream pfs(c35User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+                    pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        << "<plist version=\"1.0\"><dict>\n"
+                        << "  <key>PrimaryInputMethod</key><string>Generic-cj5-hk-cin</string>\n"
+                        << "  <key>OneKeyTriggerKey</key><string>`</string>\n"
+                        << "  <key>AssociatedPhraseMode</key><string>" << assocMode << "</string>\n"
+                        << "  <key>ActivatedAroundFilters</key><array>\n"
+                        << "    <string>AssociatedPhrase</string>\n"
+                        << "    <string>ReverseLookup-Generic-NewYale-cin</string>\n"
+                        << "  </array>\n"
+                        << "</dict></plist>\n";
+                };
+
+                writeLoaderPlist35("Written");
+                rt35.checkAndReloadConfigIfNeeded(true);
+
+                auto commitCj5AndGetAssoc = [&](const std::string& cjCode, const std::wstring& expectedChar) {
+                    s35->handleOVKey(OVKeyCode::Esc, 0);
+                    for (char ch : cjCode) {
+                        s35->handleOVKey(static_cast<uint32_t>(ch), 0);
+                    }
+                    KeyKeyStepResult res = s35->handleOVKey(OVKeyCode::Space, 0);
+                    if (res.committedText.empty() && res.candidateVisible) {
+                        res = s35->handleOVKey('1', 0);
+                    }
+                    Expect(res.committedText == expectedChar,
+                           std::string("Section 35b-2: Cangjie 5 HK ") + cjCode + " commits expected starter");
+                    return res;
+                };
+
+                KeyKeyStepResult wWo = commitCj5AndGetAssoc("hqi", L"\u6211"); // 我
+                Expect(wWo.candidateVisible && !wWo.candidates.empty() &&
+                           wWo.candidates[0] == L"\u5011" &&
+                           hasCandidate(wWo.candidates, L"\u570B") &&
+                           !hasCandidate(wWo.allCandidates, L"\u54CB") &&
+                           !hasCandidate(wWo.allCandidates, L"\u4FC2") &&
+                           !hasCandidate(wWo.allCandidates, L"\u5605"),
+                       "Section 35b-2: Written mode[我] leads with 們, includes 國, excludes 哋/係/嘅");
+
+                KeyKeyStepResult wDui = commitCj5AndGetAssoc("tgdi", L"\u5C0D"); // 對
+                Expect(wDui.candidateVisible && !wDui.candidates.empty() &&
+                           wDui.candidates[0] == L"\u65BC" &&
+                           hasCandidate(wDui.candidates, L"\u8C61") &&
+                           hasCandidate(wDui.candidates, L"\u65B9") &&
+                           !hasCandidate(wDui.allCandidates, L"\u5514\u4F4F"),
+                       "Section 35b-2: Written mode[對] leads with 於/象/方 and excludes 唔住");
+
+                KeyKeyStepResult wDim = commitCj5AndGetAssoc("wfyr", L"\u9EDE"); // 點
+                Expect(wDim.candidateVisible &&
+                           hasCandidate(wDim.candidates, L"\u982D") &&
+                           hasCandidate(wDim.candidates, L"\u5FC3") &&
+                           !hasCandidate(wDim.allCandidates, L"\u89E3") &&
+                           !hasCandidate(wDim.allCandidates, L"\u6A23") &&
+                           !hasCandidate(wDim.allCandidates, L"\u7B97"),
+                       "Section 35b-2: Written mode[點] surfaces 頭/心 and excludes colloquial 解/樣/算");
+
+                KeyKeyStepResult wCha = commitCj5AndGetAssoc("tod", L"\u8336"); // 茶
+                Expect(wCha.candidateVisible && !wCha.candidates.empty() &&
+                           wCha.candidates[0] == L"\u8449" &&
+                           hasCandidate(wCha.candidates, L"\u58FA") &&
+                           !hasCandidate(wCha.candidates, L"\u9910\u5EF3") &&
+                           !hasCandidate(wCha.candidates, L"\u6A13") &&
+                           !hasCandidate(wCha.allCandidates, L"\u8A18"),
+                       "Section 35b-2: Written mode[茶] leads Page 1 with 葉/壺, removes Cantonese Page-1 anchors 餐廳/樓, and excludes 記");
+
+                KeyKeyStepResult wHai = commitCj5AndGetAssoc("ohvf", L"\u4FC2"); // 係
+                Expect(wHai.candidateVisible &&
+                           hasCandidate(wHai.candidates, L"\u6578") &&
+                           hasCandidate(wHai.candidates, L"\u70BA") &&
+                           !hasCandidate(wHai.allCandidates, L"\u54AA") &&
+                           !hasCandidate(wHai.allCandidates, L"\u5481") &&
+                           !hasCandidate(wHai.allCandidates, L"\u5514\u4FC2") &&
+                           !hasCandidate(wHai.allCandidates, L"\u56C9"),
+                       "Section 35b-2: Written mode[係] surfaces formal 數/為 and excludes 咪/咁/唔係/囉");
+
+                KeyKeyStepResult wTai = commitCj5AndGetAssoc("bucnh", L"\u7747"); // 睇
+                Expect(!hasCandidate(wTai.allCandidates, L"\u5413") &&
+                           !hasCandidate(wTai.allCandidates, L"\u5514\u5230"),
+                       "Section 35b-2: Written mode[睇] suppresses colloquial Cantonese 吓/唔到");
+
+                KeyKeyStepResult wDou = commitCj5AndGetAssoc("yj", L"\u6597"); // 斗
+                Expect(wDou.candidateVisible && hasCandidate(wDou.allCandidates, L"\u7B20"),
+                       "Section 35b-2: Written mode[斗] preserves formal written 斗笠");
+
+                struct WrittenCheck {
+                    const char* cjCode;
+                    const wchar_t* head;
+                    const wchar_t* expectedTail;
+                    const char* label;
+                };
+                const WrittenCheck formalChecks[] = {
+                    {"vihi",  L"\u5E7E", L"\u4E4E", "幾->乎"},
+                    {"onf",   L"\u4F60", L"\u597D", "你->好"},
+                    {"mmok",  L"\u653F", L"\u5E9C", "政->府"},
+                    {"nonhe", L"\u767C", L"\u5C55", "發->展"},
+                    {"vfmvm", L"\u7D93", L"\u6FDF", "經->濟"},
+                    {"ifg",   L"\u793E", L"\u6703", "社->會"},
+                    {"hbnd",  L"\u5B78", L"\u751F", "學->生"},
+                    {"ci",    L"\u516C", L"\u53F8", "公->司"},
+                    {"hda",   L"\u9999", L"\u6E2F", "香->港"},
+                    {"mblwu", L"\u96FB", L"\u8166", "電->腦"},
+                    {"anr",   L"\u554F", L"\u984C", "問->題"},
+                };
+                for (const auto& fc : formalChecks) {
+                    KeyKeyStepResult r = commitCj5AndGetAssoc(fc.cjCode, fc.head);
+                    Expect(r.candidateVisible && hasCandidate(r.candidates, fc.expectedTail),
+                           std::string("Section 35b-2: Written mode formal starter ") + fc.label);
+                }
+
+                // CustomAssociatedPhrases.txt live hot-reload + prepend precedence + delete/reset.
+                std::filesystem::path customAssocFile = c35User / "CustomAssociatedPhrases.txt";
+                {
+                    std::ofstream cfs(customAssocFile, std::ios::binary);
+                    cfs << "\xE6\x88\x91\t\xE5\x9C\x8B,\xE5\xAE\xB6\n"
+                        << "\xE6\x88\x91\xE5\x80\x91\n";
+                }
+                rt35.checkAndReloadConfigIfNeeded(true);
+                KeyKeyStepResult custWo = commitCj5AndGetAssoc("hqi", L"\u6211");
+                Expect(custWo.candidateVisible && custWo.candidates.size() >= 4 &&
+                           custWo.candidates[0] == L"\u570B" &&
+                           custWo.candidates[1] == L"\u5BB6" &&
+                           custWo.candidates[2] == L"\u5011" &&
+                           !hasCandidate(custWo.allCandidates, L"\u54CB"),
+                       "Section 35b-2: CustomAssociatedPhrases.txt prepends 國/家/們 in exact user order over Written mode");
+
+                std::filesystem::remove(customAssocFile, ec);
+                writeLoaderPlist35("Cantonese");
+                rt35.checkAndReloadConfigIfNeeded(true);
+                KeyKeyStepResult restoredWo = commitCj5AndGetAssoc("hqi", L"\u6211");
+                Expect(restoredWo.candidateVisible && !restoredWo.candidates.empty() &&
+                           restoredWo.candidates[0] == L"\u54CB" &&
+                           hasCandidate(restoredWo.candidates, L"\u5011"),
+                       "Section 35b-2: Clearing CustomAssociatedPhrases.txt and switching back to Cantonese restores 哋/們");
+                s35->handleOVKey(OVKeyCode::Esc, 0);
+            }
+
             // 35c. OneKey `chda` surfaces HK Cangjie 5 + Quick 5 + Cantonese Yale metadata (not Mandarin-only fallback).
             s35->handleOVKey('`', 0);
             KeyKeyStepResult okC;

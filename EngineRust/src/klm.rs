@@ -471,7 +471,7 @@ impl LexiconStore {
             }
         }
 
-        let mut version = String::from("1.0.25-win11");
+        let mut version = String::from("1.0.26-win11");
         if db.has_table("cooked_information")? {
             if let Ok(mut st) = db.prepare("SELECT value FROM cooked_information WHERE key = 'version' LIMIT 1") {
                 if let Ok(StepResult::Row) = st.step() {
@@ -1129,6 +1129,21 @@ impl LexiconStore {
             }
         }
         Vec::new()
+    }
+
+    pub fn find_associated_tails_with_mode(
+        &self,
+        head_char: &str,
+        written_mode: bool,
+    ) -> Vec<String> {
+        if written_mode {
+            let mut key = String::with_capacity(3 + head_char.len());
+            key.push_str("@W:");
+            key.push_str(head_char);
+            self.find_associated_tails(&key)
+        } else {
+            self.find_associated_tails(head_char)
+        }
     }
 
     fn lookup_tc2sc_in_range(&self, range: (usize, usize), key: &str) -> Option<&str> {

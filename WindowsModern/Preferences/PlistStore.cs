@@ -535,6 +535,329 @@ namespace KeyKeyPreferences
             }
         }
 
+        public const string CustomAssociatedPhrasesFileName = "CustomAssociatedPhrases.txt";
+        public const int AssociatedPhraseMaxTailsPerHead = 72;
+        public const int CustomAssociatedPhrasesMaxBytes = 4 * 1024 * 1024;
+
+        public static string PathForCustomAssociatedPhrases(string userDir)
+        {
+            return Path.Combine(userDir, CustomAssociatedPhrasesFileName);
+        }
+
+        public static string NormalizeAssociatedPhraseMode(string raw)
+        {
+            string trimmed = raw != null ? raw.Trim() : string.Empty;
+            return string.Equals(trimmed, "Written", StringComparison.OrdinalIgnoreCase)
+                ? "Written"
+                : "Cantonese";
+        }
+
+        private static bool IsCustomAssocTrimWhitespace(char ch)
+        {
+            return char.IsWhiteSpace(ch) || ch == '\u3000';
+        }
+
+        private static bool IsCustomAssocHeadDelimiter(char ch)
+        {
+            return ch == ' ' || ch == '\t' || ch == '\u3000' || ch == '=' || ch == ':' || ch == '\uFF1A' ||
+                   ch == ',' || ch == '\uFF0C' || ch == '\u3001';
+        }
+
+        private static readonly char[] CustomAssocTailSeparators = new[] { ',', '\uFF0C', '\u3001', '\t', ' ', '\u3000' };
+
+        private static int CountUnicodeScalarsStrict(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            int count = 0;
+            for (int i = 0; i < s.Length; ++i)
+            {
+                char c = s[i];
+                if (char.IsControl(c)) return -1;
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1])) return -1;
+                    ++i;
+                }
+                else if (char.IsLowSurrogate(c))
+                {
+                    return -1;
+                }
+                ++count;
+            }
+            return count;
+        }
+
+        public static bool TryParseCustomAssociatedPhrasesBytes(
+            byte[] bytes,
+            out string normalizedUtf8,
+            out int headCount,
+            out int tailCount,
+            out string error)
+        {
+            normalizedUtf8 = string.Empty;
+            headCount = 0;
+            tailCount = 0;
+            error = null;
+
+            if (bytes == null || bytes.Length == 0)
+            {
+                error = "The custom associated-phrase file is empty.";
+                return false;
+            }
+            if (bytes.Length > CustomAssociatedPhrasesMaxBytes)
+            {
+                error = "The custom associated-phrase file exceeds the 4 MiB size limit.";
+                return false;
+            }
+
+            string decoded;
+            if (!CinHelper.TryDecodeTraditionalTextBytes(bytes, out decoded, out error))
+            {
+                return false;
+            }
+
+            var headOrder = new List<string>();
+            var headMap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var headSeen = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+            int lineNum = 0;
+            using (var reader = new StringReader(decoded))
+            {
+                string rawLine;
+                while ((rawLine = reader.ReadLine()) != null)
+                {
+                    ++lineNum;
+                    string line = lineNum == 1 ? rawLine.TrimStart('\uFEFF') : rawLine;
+                    int start = 0;
+                    int end = line.Length;
+                    while (start < end && IsCustomAssocTrimWhitespace(line[start])) ++start;
+                    while (end > start && IsCustomAssocTrimWhitespace(line[end - 1])) --end;
+                    if (start >= end)
+                        continue;
+
+                    string trimmed = line.Substring(start, end - start);
+                    if (trimmed.StartsWith("#", StringComparison.Ordinal) ||
+                        trimmed.StartsWith(";", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("//", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    char firstCh = trimmed[0];
+                    int headLen = 1;
+                    if (char.IsControl(firstCh))
+                    {
+                        error = "Line " + lineNum + " contains an invalid control character.";
+                        return false;
+                    }
+                    if (char.IsHighSurrogate(firstCh))
+                    {
+                        if (trimmed.Length < 2 || !char.IsLowSurrogate(trimmed[1]))
+                        {
+                            error = "Line " + lineNum + " contains an unpaired UTF-16 surrogate.";
+                            return false;
+                        }
+                        headLen = 2;
+                    }
+                    else if (char.IsLowSurrogate(firstCh))
+                    {
+                        error = "Line " + lineNum + " contains an unpaired UTF-16 surrogate.";
+                        return false;
+                    }
+
+                    if (trimmed.Length <= headLen)
+                    {
+                        error = "Line " + lineNum + " is incomplete (expected a 2+ character phrase or 'head<TAB>tail1,tail2').";
+                        return false;
+                    }
+
+                    string head = trimmed.Substring(0, headLen);
+                    string afterHead = trimmed.Substring(headLen);
+
+                    List<string> tails;
+                    HashSet<string> seen;
+                    if (!headMap.TryGetValue(head, out tails))
+                    {
+                        tails = new List<string>();
+                        seen = new HashSet<string>(StringComparer.Ordinal);
+                        headOrder.Add(head);
+                        headMap[head] = tails;
+                        headSeen[head] = seen;
+                    }
+                    else
+                    {
+                        seen = headSeen[head];
+                    }
+
+                    if (IsCustomAssocHeadDelimiter(afterHead[0]))
+                    {
+                        int rPos = 0;
+                        while (rPos < afterHead.Length && IsCustomAssocHeadDelimiter(afterHead[rPos])) ++rPos;
+                        if (rPos >= afterHead.Length)
+                        {
+                            error = "Line " + lineNum + " has no continuation tails after the delimiter.";
+                            return false;
+                        }
+                        string rest = afterHead.Substring(rPos);
+                        string[] parts = rest.Split(CustomAssocTailSeparators, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length == 0)
+                        {
+                            error = "Line " + lineNum + " has no valid continuation tails.";
+                            return false;
+                        }
+                        for (int i = 0; i < parts.Length; ++i)
+                        {
+                            string tok = parts[i];
+                            int tokScalars = CountUnicodeScalarsStrict(tok);
+                            if (tokScalars <= 0 || tokScalars > 16)
+                            {
+                                error = "Line " + lineNum + " contains an invalid or overly long tail (>16 characters).";
+                                return false;
+                            }
+                            if (tails.Count < AssociatedPhraseMaxTailsPerHead && seen.Add(tok))
+                            {
+                                tails.Add(tok);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < afterHead.Length; ++i)
+                        {
+                            if (IsCustomAssocTrimWhitespace(afterHead[i]) ||
+                                Array.IndexOf(CustomAssocTailSeparators, afterHead[i]) >= 0)
+                            {
+                                error = "Line " + lineNum + " contains unexpected whitespace or delimiter inside a phrase.";
+                                return false;
+                            }
+                        }
+                        int tailScalars = CountUnicodeScalarsStrict(afterHead);
+                        if (tailScalars <= 0 || tailScalars > 16)
+                        {
+                            error = "Line " + lineNum + " contains an invalid or overly long phrase (>17 characters).";
+                            return false;
+                        }
+                        if (tails.Count < AssociatedPhraseMaxTailsPerHead && seen.Add(afterHead))
+                        {
+                            tails.Add(afterHead);
+                        }
+                    }
+                }
+            }
+
+            var sb = new StringBuilder();
+            int totalHeads = 0;
+            int totalTails = 0;
+            for (int i = 0; i < headOrder.Count; ++i)
+            {
+                string h = headOrder[i];
+                List<string> list = headMap[h];
+                if (list.Count == 0) continue;
+                ++totalHeads;
+                totalTails += list.Count;
+                sb.Append(h);
+                sb.Append('\t');
+                sb.Append(string.Join(",", list.ToArray()));
+                sb.Append('\n');
+            }
+
+            if (totalHeads == 0 || totalTails == 0)
+            {
+                error = "No valid associated-phrase entries were found in the file.";
+                return false;
+            }
+
+            normalizedUtf8 = sb.ToString();
+            headCount = totalHeads;
+            tailCount = totalTails;
+            return true;
+        }
+
+        public static void LoadCustomAssociatedPhrasesState(
+            string userDir,
+            out string normalizedUtf8,
+            out int headCount,
+            out int tailCount,
+            out bool fileExistsOnDisk)
+        {
+            normalizedUtf8 = string.Empty;
+            headCount = 0;
+            tailCount = 0;
+            string path = PathForCustomAssociatedPhrases(userDir);
+            fileExistsOnDisk = File.Exists(path);
+            if (!fileExistsOnDisk)
+                return;
+            try
+            {
+                byte[] raw = File.ReadAllBytes(path);
+                string err;
+                if (!TryParseCustomAssociatedPhrasesBytes(raw, out normalizedUtf8, out headCount, out tailCount, out err))
+                {
+                    normalizedUtf8 = string.Empty;
+                    headCount = 0;
+                    tailCount = 0;
+                }
+            }
+            catch
+            {
+                normalizedUtf8 = string.Empty;
+                headCount = 0;
+                tailCount = 0;
+            }
+        }
+
+        public static void SaveCustomAssociatedPhrasesAtomic(string userDir, string normalizedUtf8)
+        {
+            string path = PathForCustomAssociatedPhrases(userDir);
+            if (string.IsNullOrWhiteSpace(normalizedUtf8))
+            {
+                try
+                {
+                    if (File.Exists(path))
+                        File.Delete(path);
+                }
+                catch { }
+                return;
+            }
+
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            // Write sibling .tmp directly inside %APPDATA%\KeyKey so NTFS inherits S-1-15-2-1
+            // AppContainer read DACLs (never staging via %TEMP%).
+            string tmp = path + "." + Process.GetCurrentProcess().Id + "." + Environment.TickCount + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, normalizedUtf8, new UTF8Encoding(false));
+                for (int attempt = 0; attempt <= 10; ++attempt)
+                {
+                    try
+                    {
+                        ReplaceOrMoveFileAtomic(tmp, path);
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
+
         public static void SignalConfigReload(string optionalUserDir = null)
         {
             try

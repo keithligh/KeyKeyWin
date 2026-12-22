@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.25.0")]
-[assembly: AssemblyFileVersion("1.0.25.0")]
-[assembly: AssemblyInformationalVersion("1.0.25-win11-2026")]
+[assembly: AssemblyVersion("1.0.26.0")]
+[assembly: AssemblyFileVersion("1.0.26.0")]
+[assembly: AssemblyInformationalVersion("1.0.26-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -544,6 +544,140 @@ namespace KeyKeyPreferences
                 if (PlistStore.Load(st5Plist).GetBool("UseNumpadStrokeKeys", true))
                 {
                     throw new Exception("Generic-stroke5-cin UseNumpadStrokeKeys=false reset did not persist cleanly.");
+                }
+
+                // 1e. Verify AssociatedPhraseMode persistence ("Cantonese" default -> "Written" -> reset)
+                //     and CustomAssociatedPhrases.txt parsing across UTF-8, UTF-16LE/BE, CP950, Plane-2 surrogate pairs,
+                //     malformed rejection, atomic save, reload, and clear/reset.
+                {
+                    string parseErr;
+                    string normOut;
+                    int hCnt, tCnt;
+                    if (PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes(""), out normOut, out hCnt, out tCnt, out parseErr))
+                        throw new Exception("TryParseCustomAssociatedPhrasesBytes accepted empty file.");
+                    if (PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes("我=\n"), out normOut, out hCnt, out tCnt, out parseErr))
+                        throw new Exception("TryParseCustomAssociatedPhrasesBytes accepted empty-tail delimiter line.");
+                    if (PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes("我\n"), out normOut, out hCnt, out tCnt, out parseErr))
+                        throw new Exception("TryParseCustomAssociatedPhrasesBytes accepted lone single-character line.");
+                    if (PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes("\u6211\u5011,\u5927\u5BB6\n"), out normOut, out hCnt, out tCnt, out parseErr))
+                        throw new Exception("TryParseCustomAssociatedPhrasesBytes accepted embedded comma in single-phrase line.");
+
+                    // Standard CSV (`head,t1,t2`), long >16-char CSV row, Chinese comma `，`, enumeration comma `、`, and round-trip idempotency
+                    string csvSample = "\u6211,\u5011,\u570B,\u5BB6\n\u6211,\u5011,\u7684,\u89BA\u5F97,\u570B,\u60F3,\u662F,\u81EA\u5DF1,\u5728,\u4E0D\n\u4F60\uFF0C\u597D\uFF0C\u5011\n\u4ED6\u3001\u5011\u3001\u4EBA\n";
+                    if (!PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes(csvSample), out normOut, out hCnt, out tCnt, out parseErr) ||
+                        hCnt != 3 || tCnt != 14 ||
+                        !normOut.Contains("\u6211\t\u5011,\u570B,\u5BB6,\u7684,\u89BA\u5F97,\u60F3,\u662F,\u81EA\u5DF1,\u5728,\u4E0D\n") ||
+                        !normOut.Contains("\u4F60\t\u597D,\u5011\n") ||
+                        !normOut.Contains("\u4ED6\t\u5011,\u4EBA\n"))
+                    {
+                        throw new Exception("CSV/Chinese-comma custom associated-phrase parse failed: " + parseErr);
+                    }
+                    string roundTripOut;
+                    int rtHeads, rtTails;
+                    if (!PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes(normOut), out roundTripOut, out rtHeads, out rtTails, out parseErr) ||
+                        roundTripOut != normOut || rtHeads != hCnt || rtTails != tCnt)
+                    {
+                        throw new Exception("Normalized custom associated-phrase output did not round-trip idempotently: " + parseErr);
+                    }
+
+                    // Mixed UTF-8 (with BOM + comments + Format A + Format B + Plane-2 HKSCS surrogate pair 𨋢)
+                    string utf8Sample = "\uFEFF# comment\n; comment\n// comment\n\u6211\t\u570B,\u5BB6\n\u6211\u5011\n\u642D\U000282E2\n\U000282E2\t\u9580\n";
+                    if (!PlistStore.TryParseCustomAssociatedPhrasesBytes(Encoding.UTF8.GetBytes(utf8Sample), out normOut, out hCnt, out tCnt, out parseErr) ||
+                        hCnt != 3 || tCnt != 5 || !normOut.Contains("\u6211\t\u570B,\u5BB6,\u5011") || !normOut.Contains("\U000282E2\t\u9580"))
+                    {
+                        throw new Exception("UTF-8/Plane-2 custom associated-phrase parse failed: " + parseErr);
+                    }
+
+                    // UTF-16LE with BOM
+                    byte[] u16le = new UnicodeEncoding(false, true).GetPreamble();
+                    byte[] u16leBody = new UnicodeEncoding(false, false).GetBytes("\u6211=\u5BB6,\u570B\n");
+                    byte[] u16leFull = new byte[u16le.Length + u16leBody.Length];
+                    Buffer.BlockCopy(u16le, 0, u16leFull, 0, u16le.Length);
+                    Buffer.BlockCopy(u16leBody, 0, u16leFull, u16le.Length, u16leBody.Length);
+                    if (!PlistStore.TryParseCustomAssociatedPhrasesBytes(u16leFull, out normOut, out hCnt, out tCnt, out parseErr) ||
+                        hCnt != 1 || tCnt != 2 || !normOut.StartsWith("\u6211\t\u5BB6,\u570B"))
+                    {
+                        throw new Exception("UTF-16LE custom associated-phrase parse failed: " + parseErr);
+                    }
+
+                    // UTF-16BE with BOM
+                    byte[] u16be = new UnicodeEncoding(true, true).GetPreamble();
+                    byte[] u16beBody = new UnicodeEncoding(true, false).GetBytes("\u6211\u570B\n\u6211\u5BB6\n");
+                    byte[] u16beFull = new byte[u16be.Length + u16beBody.Length];
+                    Buffer.BlockCopy(u16be, 0, u16beFull, 0, u16be.Length);
+                    Buffer.BlockCopy(u16beBody, 0, u16beFull, u16be.Length, u16beBody.Length);
+                    if (!PlistStore.TryParseCustomAssociatedPhrasesBytes(u16beFull, out normOut, out hCnt, out tCnt, out parseErr) ||
+                        hCnt != 1 || tCnt != 2 || !normOut.StartsWith("\u6211\t\u570B,\u5BB6"))
+                    {
+                        throw new Exception("UTF-16BE custom associated-phrase parse failed: " + parseErr);
+                    }
+
+                    // Big5/CP950 (`我` = 0xA7 0xDA, `家` = 0xAE 0x61, `國` = 0xB0 0xEA)
+                    byte[] cp950Sample = new byte[] { 0xA7, 0xDA, (byte)'\t', 0xAE, 0x61, (byte)',', 0xB0, 0xEA, (byte)'\n' };
+                    string cp950Path = Path.Combine(isolatedDir, "custom_assoc_cp950.txt");
+                    File.WriteAllBytes(cp950Path, cp950Sample);
+
+                    using (var assocForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                    {
+                        if (assocForm.GetAssociatedPhraseModeForTest() != "Cantonese" ||
+                            assocForm.GetCustomAssociatedPhraseHeadCountForTest() != 0)
+                        {
+                            throw new Exception("AssociatedPhraseMode should default to Cantonese with 0 custom heads.");
+                        }
+                        assocForm.SetAssociatedPhraseEnabledForTest(true);
+                        assocForm.SetAssociatedPhraseModeForTest("Written");
+                        if (!assocForm.TryStageCustomAssociatedPhrasesFileForTest(cp950Path, out parseErr) ||
+                            assocForm.GetCustomAssociatedPhraseHeadCountForTest() != 1)
+                        {
+                            throw new Exception("Failed to stage CP950 custom associated-phrase file: " + parseErr);
+                        }
+                        assocForm.SaveSettings();
+                    }
+
+                    var savedGenAssoc = PlistStore.Load(PlistStore.PathForModule(isolatedDir));
+                    string customOnDisk = PlistStore.PathForCustomAssociatedPhrases(isolatedDir);
+                    if (savedGenAssoc.GetString("AssociatedPhraseMode", "") != "Written" ||
+                        !File.Exists(customOnDisk) ||
+                        !File.ReadAllText(customOnDisk, new UTF8Encoding(false)).Contains("\u6211\t\u5BB6,\u570B"))
+                    {
+                        throw new Exception("AssociatedPhraseMode=Written or CustomAssociatedPhrases.txt did not persist cleanly.");
+                    }
+
+                    using (var assocReload = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                    {
+                        if (assocReload.GetAssociatedPhraseModeForTest() != "Written" ||
+                            assocReload.GetCustomAssociatedPhraseHeadCountForTest() != 1)
+                        {
+                            throw new Exception("Reloaded PreferencesForm did not restore AssociatedPhraseMode=Written and custom assoc count.");
+                        }
+                        assocReload.ClearCustomAssociatedPhrasesForTest();
+                        assocReload.SetAssociatedPhraseModeForTest("Cantonese");
+                        assocReload.SaveSettings();
+                    }
+
+                    if (PlistStore.Load(PlistStore.PathForModule(isolatedDir)).GetString("AssociatedPhraseMode", "") != "Cantonese" ||
+                        File.Exists(customOnDisk))
+                    {
+                        throw new Exception("Clearing CustomAssociatedPhrases.txt or resetting AssociatedPhraseMode did not persist.");
+                    }
+
+                    // Corrupt hand-edited CustomAssociatedPhrases.txt on disk must keep Reset enabled and delete cleanly.
+                    File.WriteAllText(customOnDisk, "\u6211=\n", new UTF8Encoding(false));
+                    using (var corruptForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                    {
+                        corruptForm.SetAssociatedPhraseEnabledForTest(true);
+                        if (!corruptForm.IsClearCustomAssociatedPhrasesEnabledForTest())
+                        {
+                            throw new Exception("Reset buttons should stay enabled when an unreadable CustomAssociatedPhrases.txt exists on disk.");
+                        }
+                        corruptForm.ClearCustomAssociatedPhrasesForTest();
+                        corruptForm.SaveSettings();
+                    }
+                    if (File.Exists(customOnDisk))
+                    {
+                        throw new Exception("Clearing a corrupt hand-edited CustomAssociatedPhrases.txt on disk did not remove the file.");
+                    }
+                    try { File.Delete(cp950Path); } catch { }
                 }
 
                 // 2. Verify invalid .cin without %chardef is rejected cleanly.

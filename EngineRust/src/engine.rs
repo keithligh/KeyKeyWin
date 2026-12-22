@@ -380,6 +380,122 @@ impl GenericImConfig {
     }
 }
 
+pub const CUSTOM_ASSOC_FILENAME: &str = "CustomAssociatedPhrases.txt";
+pub const ASSOC_MAX_TAILS_PER_HEAD: usize = 72;
+const MAX_CUSTOM_ASSOC_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssociatedPhraseMode {
+    Cantonese,
+    Written,
+}
+
+impl AssociatedPhraseMode {
+    pub fn from_plist_str(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("Written") {
+            Self::Written
+        } else {
+            Self::Cantonese
+        }
+    }
+
+    pub fn as_plist_str(self) -> &'static str {
+        match self {
+            Self::Cantonese => "Cantonese",
+            Self::Written => "Written",
+        }
+    }
+}
+
+pub fn parse_custom_associated_phrases_bytes(
+    bytes: &[u8],
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    if bytes.is_empty() {
+        return Err("empty custom associated-phrase file".to_string());
+    }
+    if bytes.len() > MAX_CUSTOM_ASSOC_BYTES {
+        return Err("custom associated-phrase file exceeds 4 MiB limit".to_string());
+    }
+    let decoded = CinTable::decode_cin_bytes(bytes)?;
+    if decoded.contains('\0') {
+        return Err("binary NUL character in custom associated-phrase file".to_string());
+    }
+    Ok(parse_custom_associated_phrases_str(&decoded))
+}
+
+pub fn parse_custom_associated_phrases_str(content: &str) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let is_trim_ws = |c: char| c.is_whitespace() || c == '\u{3000}';
+    let is_head_delim = |c: char| {
+        matches!(
+            c,
+            ' ' | '\t' | '\u{3000}' | '=' | ':' | '：' | ',' | '，' | '、'
+        )
+    };
+    let is_tail_sep = |c: char| {
+        matches!(c, ',' | '，' | '、' | '\t' | ' ' | '\u{3000}')
+    };
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let mut line = raw_line;
+        if idx == 0 {
+            line = line.trim_start_matches('\u{FEFF}');
+        }
+        let trimmed = line.trim_matches(is_trim_ws);
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with(';')
+            || trimmed.starts_with("//")
+        {
+            continue;
+        }
+        let mut chars = trimmed.chars();
+        let Some(head_ch) = chars.next() else {
+            continue;
+        };
+        if head_ch.is_control() || is_trim_ws(head_ch) {
+            continue;
+        }
+        let after_head = &trimmed[head_ch.len_utf8()..];
+        if after_head.is_empty() {
+            continue;
+        }
+        let head_key = head_ch.to_string();
+        if after_head.starts_with(is_head_delim) {
+            let rest = after_head.trim_start_matches(is_head_delim);
+            if rest.is_empty() {
+                continue;
+            }
+            let entry = map.entry(head_key).or_default();
+            for token in rest.split(is_tail_sep) {
+                if token.is_empty()
+                    || token.chars().count() > 16
+                    || token.chars().any(|c| c.is_control())
+                {
+                    continue;
+                }
+                if entry.len() < ASSOC_MAX_TAILS_PER_HEAD && !entry.iter().any(|x| x == token) {
+                    entry.push(token.to_string());
+                }
+            }
+        } else {
+            if after_head.chars().count() > 16
+                || after_head
+                    .chars()
+                    .any(|c| c.is_control() || is_trim_ws(c) || is_tail_sep(c))
+            {
+                continue;
+            }
+            let entry = map.entry(head_key).or_default();
+            if entry.len() < ASSOC_MAX_TAILS_PER_HEAD && !entry.iter().any(|x| x == after_head) {
+                entry.push(after_head.to_string());
+            }
+        }
+    }
+    map.retain(|_, v| !v.is_empty());
+    map
+}
+
 pub struct EngineRuntime {
     data_dir: PathBuf,
     user_dir: PathBuf,
@@ -395,6 +511,8 @@ pub struct EngineRuntime {
     symbol_categories: Mutex<Option<Vec<SymbolCategory>>>,
     user_canned_stamp: Option<(u64, u64)>,
     user_canned_txt_stamp: Option<(u64, u64)>,
+    custom_assoc_stamp: Option<(u64, u64)>,
+    custom_assoc: BTreeMap<String, Vec<String>>,
     last_reload_check_tick: u64,
     last_tracked_module_id: String,
 }
@@ -457,6 +575,9 @@ impl EngineRuntime {
         let user_canned_stamp = win_ffi::file_write_stamp(&user_dir.join("UserCannedMessages.plist"));
         let user_canned_txt_stamp =
             win_ffi::file_write_stamp(&user_dir.join("UserCannedMessages.txt"));
+        let custom_assoc_path = user_dir.join(CUSTOM_ASSOC_FILENAME);
+        let custom_assoc_stamp = win_ffi::file_write_stamp(&custom_assoc_path);
+        let custom_assoc = Self::load_custom_associated_phrases_file(&custom_assoc_path);
 
         let mut rt = Self {
             data_dir,
@@ -473,6 +594,8 @@ impl EngineRuntime {
             symbol_categories: Mutex::new(None),
             user_canned_stamp,
             user_canned_txt_stamp,
+            custom_assoc_stamp,
+            custom_assoc,
             last_reload_check_tick: 0,
             last_tracked_module_id: String::new(),
         };
@@ -760,6 +883,54 @@ impl EngineRuntime {
             .any(|x| x == filter_id)
     }
 
+    pub fn associated_phrase_mode(&self) -> AssociatedPhraseMode {
+        AssociatedPhraseMode::from_plist_str(
+            self.loader_plist
+                .root()
+                .get_str("AssociatedPhraseMode")
+                .unwrap_or("Cantonese"),
+        )
+    }
+
+    fn load_custom_associated_phrases_file(path: &Path) -> BTreeMap<String, Vec<String>> {
+        let Ok(meta) = fs::metadata(path) else {
+            return BTreeMap::new();
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_ASSOC_BYTES as u64 {
+            return BTreeMap::new();
+        }
+        let Ok(bytes) = fs::read(path) else {
+            return BTreeMap::new();
+        };
+        parse_custom_associated_phrases_bytes(&bytes).unwrap_or_default()
+    }
+
+    pub fn lookup_associated_tails(&self, head_char: &str) -> Vec<String> {
+        let written = self.associated_phrase_mode() == AssociatedPhraseMode::Written;
+        let builtin = self
+            .lexicon
+            .find_associated_tails_with_mode(head_char, written);
+        let Some(custom) = self.custom_assoc.get(head_char) else {
+            return builtin;
+        };
+        if custom.is_empty() {
+            return builtin;
+        }
+        let mut merged = Vec::with_capacity(
+            (custom.len() + builtin.len()).min(ASSOC_MAX_TAILS_PER_HEAD),
+        );
+        let mut seen: HashSet<String> = HashSet::with_capacity(ASSOC_MAX_TAILS_PER_HEAD);
+        for t in custom.iter().chain(builtin.iter()) {
+            if merged.len() >= ASSOC_MAX_TAILS_PER_HEAD {
+                break;
+            }
+            if !t.is_empty() && seen.insert(t.clone()) {
+                merged.push(t.clone());
+            }
+        }
+        merged
+    }
+
     pub fn convert_output_filters(&self, input: &str) -> String {
         if input.is_empty() || !self.is_simplified_chinese_enabled() {
             return input.to_string();
@@ -828,12 +999,17 @@ impl EngineRuntime {
         let canned_changed = cur_canned_stamp != self.user_canned_stamp
             || cur_canned_txt_stamp != self.user_canned_txt_stamp;
 
+        let custom_assoc_path = self.user_dir.join(CUSTOM_ASSOC_FILENAME);
+        let cur_custom_assoc_stamp = win_ffi::file_write_stamp(&custom_assoc_path);
+        let custom_assoc_changed = cur_custom_assoc_stamp != self.custom_assoc_stamp;
+
         let prev_locale = self.locale.clone();
         let appearance_updated = loader_changed
             || module_changed
             || cins_changed
             || reconciled
             || canned_changed
+            || custom_assoc_changed
             || force
             || signaled;
         if appearance_updated {
@@ -846,6 +1022,10 @@ impl EngineRuntime {
                 .symbol_categories
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if custom_assoc_changed || force || signaled {
+            self.custom_assoc_stamp = cur_custom_assoc_stamp;
+            self.custom_assoc = Self::load_custom_associated_phrases_file(&custom_assoc_path);
         }
 
         // Cross-process DEF-002 epoch sync for SmartMandarinUserData.db (phrases, bigrams, generic MRU order)
@@ -2252,7 +2432,7 @@ impl EngineSession {
         {
             if let Some(last_ch) = raw_text.chars().last() {
                 if !last_ch.is_ascii() {
-                    let tails = rt.lexicon.find_associated_tails(&last_ch.to_string());
+                    let tails = rt.lookup_associated_tails(&last_ch.to_string());
                     if !tails.is_empty() {
                         self.candidates = CandidateState::Associated(tails);
                         // Honest Shift+1..9 badges (`!@#$%^&*(` rendered as `⇧1..⇧9` in CandidateWindow).
@@ -12868,6 +13048,210 @@ abc 乙
             "Locked panel must accept UIOJKL `o` (`丿`) to auto-commit and start a fresh `丿` reading, got {:?}",
             s_locked_o
         );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_associated_phrase_modes_and_custom_override_hot_reload() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_assoc_modes_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        fs::create_dir_all(&db_dir).unwrap();
+
+        let cj_cin = CinTable::parse_str(
+            "Generic-cj5-hk-cin",
+            "%gen_inp\n%ename Cangjie5\n%tcname 倉頡五代\n%selkey 123456789\n%keyname begin\nh 竹\nq 手\ni 戈\nt 廿\ng 土\nd 木\n%keyname end\n%chardef begin\nhqi 我\ntgdi 對\n%chardef end\n",
+        )
+        .unwrap();
+        let bpmf_cin = CinTable::parse_str(
+            "Mandarin-bpmf-cin",
+            "%gen_inp\n%ename BPMF\n%selkey 123456789\n%keyname begin\ns ㄋ\n%keyname end\n%chardef begin\ns 你\n%chardef end\n",
+        )
+        .unwrap();
+        let mut assoc = BTreeMap::new();
+        assoc.insert("我".to_string(), "哋,係,們,覺得,國".to_string());
+        assoc.insert("@W:我".to_string(), "們,的,覺得,國,想".to_string());
+        assoc.insert("對".to_string(), "唔住,於,象".to_string());
+        assoc.insert("@W:對".to_string(), "於,象,方".to_string());
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.26-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc,
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![bpmf_cin, cj_cin],
+            canned_messages_xml:
+                "<plist><dict><key>CannedMessages</key><array></array></dict></plist>".to_string(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+
+        let user_dir = root.join("user");
+        fs::create_dir_all(&user_dir).unwrap();
+        let loader_plist = user_dir.join("com.keykeywin.KeyKey.plist");
+        fs::write(
+            &loader_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>PrimaryInputMethod</key><string>Generic-cj5-hk-cin</string>\n<key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n</dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        let commit_cj = |sess: &mut EngineSession, rt: &mut EngineRuntime, code: &str, expected: &str| {
+            sess.handle_ov_key(rt, KEY_ESC, 0, "");
+            for b in code.bytes() {
+                sess.handle_ov_key(rt, b as u32, 0, "");
+            }
+            let snap = sess.handle_ov_key(rt, KEY_SPACE, 0, "");
+            assert_eq!(snap.committed_text, expected);
+            snap
+        };
+
+        // 1. Default (unset AssociatedPhraseMode) uses Cantonese Everyday mode.
+        assert_eq!(rt.associated_phrase_mode(), AssociatedPhraseMode::Cantonese);
+        let c_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert!(c_snap.candidate_visible);
+        assert_eq!(c_snap.candidates.first().map(String::as_str), Some("哋"));
+        assert!(c_snap.candidates.iter().any(|c| c == "們"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 2. Switching AssociatedPhraseMode -> Written + live reload switches immediately to @W: table.
+        fs::write(
+            &loader_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>PrimaryInputMethod</key><string>Generic-cj5-hk-cin</string>\n<key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n<key>AssociatedPhraseMode</key><string>Written</string>\n</dict></plist>\n",
+        )
+        .unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, false));
+        assert_eq!(rt.associated_phrase_mode(), AssociatedPhraseMode::Written);
+        let w_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert!(w_snap.candidate_visible);
+        assert_eq!(w_snap.candidates.first().map(String::as_str), Some("們"));
+        assert!(!w_snap.candidates.iter().any(|c| c == "哋" || c == "係"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        let dui_w = commit_cj(&mut sess, &mut rt, "tgdi", "對");
+        assert_eq!(dui_w.candidates.first().map(String::as_str), Some("於"));
+        assert!(!dui_w.candidates.iter().any(|c| c == "唔住"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 3. CustomAssociatedPhrases.txt (UTF-8, UTF-16LE BOM, UTF-16BE BOM, Big5/CP950) prepends
+        //    user tails in exact order with deduplication ahead of active built-in mode.
+        let custom_path = user_dir.join(CUSTOM_ASSOC_FILENAME);
+        let mixed_text = "# comment\n; comment\n// comment\n我\t國,家\n我們\n我的\n我 國\n";
+        fs::write(&custom_path, mixed_text.as_bytes()).unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, false));
+        let u8_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert_eq!(
+            &u8_snap.candidates[..5],
+            &["國", "家", "們", "的", "覺得"]
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // UTF-16LE with BOM
+        let mut u16le = vec![0xFFu8, 0xFEu8];
+        for u in "我=家,國\n".encode_utf16() {
+            u16le.extend_from_slice(&u.to_le_bytes());
+        }
+        fs::write(&custom_path, &u16le).unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, false));
+        let le_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert_eq!(&le_snap.candidates[..3], &["家", "國", "們"]);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // UTF-16BE with BOM
+        let mut u16be = vec![0xFEu8, 0xFFu8];
+        for u in "我國\n我家\n".encode_utf16() {
+            u16be.extend_from_slice(&u.to_be_bytes());
+        }
+        fs::write(&custom_path, &u16be).unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, false));
+        let be_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert_eq!(&be_snap.candidates[..3], &["國", "家", "們"]);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Big5/CP950 (`我` = 0xA7 0xDA, `國` = 0xB0 0xEA, `家` = 0xAE 0x61)
+        let cp950_bytes: Vec<u8> = vec![
+            0xA7, 0xDA, b'\t', 0xAE, 0x61, b',', 0xB0, 0xEA, b'\n',
+        ];
+        fs::write(&custom_path, &cp950_bytes).unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, false));
+        let cp_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert_eq!(&cp_snap.candidates[..3], &["家", "國", "們"]);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // CSV & Chinese comma delimiters (`head,t1,t2`, long >16-char CSV row, `head，t1，t2`, `head、t1、t2`),
+        // Format-B embedded-separator rejection (`我們,大家`), and normalized round-trip idempotency.
+        let csv_parsed = parse_custom_associated_phrases_str(
+            "我,們,國,家\n我,們,的,覺得,國,想,是,自己,在,不\n你，好，們\n他、們、人\n我們,大家\n",
+        );
+        assert_eq!(
+            csv_parsed.get("我").map(|v| v.as_slice()),
+            Some(&[
+                "們".to_string(),
+                "國".to_string(),
+                "家".to_string(),
+                "的".to_string(),
+                "覺得".to_string(),
+                "想".to_string(),
+                "是".to_string(),
+                "自己".to_string(),
+                "在".to_string(),
+                "不".to_string(),
+            ][..])
+        );
+        assert_eq!(
+            csv_parsed.get("你").map(|v| v.as_slice()),
+            Some(&["好".to_string(), "們".to_string()][..])
+        );
+        assert_eq!(
+            csv_parsed.get("他").map(|v| v.as_slice()),
+            Some(&["們".to_string(), "人".to_string()][..])
+        );
+        assert!(
+            !csv_parsed
+                .get("我")
+                .unwrap()
+                .iter()
+                .any(|t| t.contains(',') || t == "大家"),
+            "Format-B line containing embedded tail separator must be rejected"
+        );
+        let mut serialized = String::new();
+        for (h, tails) in &csv_parsed {
+            serialized.push_str(h);
+            serialized.push('\t');
+            serialized.push_str(&tails.join(","));
+            serialized.push('\n');
+        }
+        assert_eq!(
+            parse_custom_associated_phrases_str(&serialized),
+            csv_parsed,
+            "Normalized custom associated-phrase output must round-trip idempotently"
+        );
+
+        // 4. Deleting CustomAssociatedPhrases.txt + reload immediately restores pure built-in mode.
+        fs::remove_file(&custom_path).unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, false));
+        let reset_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+        assert_eq!(reset_snap.candidates.first().map(String::as_str), Some("們"));
+        assert!(!reset_snap.candidates.iter().any(|c| c == "家"));
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         sess.deactivate(&mut rt);

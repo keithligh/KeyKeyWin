@@ -468,6 +468,57 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
             raise RuntimeError(
                 f"associated_phrases['傾'] must start with Cantonese '偈,', got {assoc_king}"
             )
+        assoc_canto_rows = cur.execute(
+            "SELECT COUNT(*) FROM associated_phrases WHERE headchar NOT LIKE '@%'"
+        ).fetchone()[0]
+        assoc_written_rows = cur.execute(
+            "SELECT COUNT(*) FROM associated_phrases WHERE headchar LIKE '@W:%'"
+        ).fetchone()[0]
+        min_canto_assoc = 1 if from_source_only else 4000
+        min_written_assoc = 1 if from_source_only else 3500
+        if assoc_canto_rows < min_canto_assoc or assoc_written_rows < min_written_assoc:
+            raise RuntimeError(
+                f"associated_phrases dual-mode floor failed: canto={assoc_canto_rows} (min {min_canto_assoc}), "
+                f"written={assoc_written_rows} (min {min_written_assoc})"
+            )
+        if not from_source_only:
+            assoc_wo = cur.execute(
+                "SELECT data FROM associated_phrases WHERE headchar = '我'"
+            ).fetchone()
+            wo_tails = assoc_wo[0].split(",") if assoc_wo else []
+            if not wo_tails or wo_tails[0] != "哋" or "們" not in wo_tails[:9]:
+                raise RuntimeError(
+                    f"associated_phrases['我'] (Cantonese) must start with '哋' and include '們' on page 1, got {wo_tails[:9]}"
+                )
+            assoc_w_wo = cur.execute(
+                "SELECT data FROM associated_phrases WHERE headchar = '@W:我'"
+            ).fetchone()
+            w_wo_tails = assoc_w_wo[0].split(",") if assoc_w_wo else []
+            if (
+                not w_wo_tails
+                or w_wo_tails[0] != "們"
+                or "國" not in w_wo_tails[:9]
+                or any(c in w_wo_tails for c in ("哋", "係", "嘅"))
+            ):
+                raise RuntimeError(
+                    f"associated_phrases['@W:我'] (Written) must lead with '們', include '國', and exclude Cantonese particles, got {w_wo_tails[:12]}"
+                )
+            assoc_w_dui = cur.execute(
+                "SELECT data FROM associated_phrases WHERE headchar = '@W:對'"
+            ).fetchone()
+            w_dui_tails = assoc_w_dui[0].split(",") if assoc_w_dui else []
+            if not w_dui_tails or w_dui_tails[0] != "於" or "唔住" in w_dui_tails:
+                raise RuntimeError(
+                    f"associated_phrases['@W:對'] (Written) must lead with '於' without '唔住', got {w_dui_tails[:12]}"
+                )
+            assoc_w_dim = cur.execute(
+                "SELECT data FROM associated_phrases WHERE headchar = '@W:點'"
+            ).fetchone()
+            w_dim_tails = assoc_w_dim[0].split(",") if assoc_w_dim else []
+            if not w_dim_tails or any(c in w_dim_tails for c in ("解", "樣", "算")):
+                raise RuntimeError(
+                    f"associated_phrases['@W:點'] (Written) must exclude Cantonese '解/樣/算', got {w_dim_tails[:12]}"
+                )
         if not from_source_only:
             canto_count = cur.execute(
                 "SELECT COUNT(*) FROM unigrams WHERE qstring LIKE '@C:%'"
@@ -518,7 +569,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Output path for KeyKey.db")
     parser.add_argument("--klm-output", default=None, help="Output path for KeyKeyLexicon.klm")
     parser.add_argument("--cache-dir", default=None, help="Cache directory for pinned corpus artifacts")
-    parser.add_argument("--version", default="1.0.25-win11-2026", help="Cooked lexicon version string")
+    parser.add_argument("--version", default="1.0.26-win11-2026", help="Cooked lexicon version string")
     parser.add_argument("--from-source-only", action="store_true", help="Skip network corpus; cook strictly from built-in MIT fallback tables")
     args = parser.parse_args()
 
