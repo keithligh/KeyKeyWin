@@ -527,6 +527,46 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
                 raise RuntimeError(
                     f"Full lexicon build missing Cantonese corpus: only {canto_count} '@C:%' rows (minimum 50000)"
                 )
+            for cj3_k, cj3_v in (
+                ("dlwv", "樓"),
+                ("mwyl", "面"),
+                ("rhhe", "嚟"),
+                ("jjyt", "𨋢"),
+            ):
+                found = cur.execute(
+                    'SELECT COUNT(*) FROM "Generic-cj-cin" WHERE key = ? AND value = ?',
+                    (cj3_k, cj3_v),
+                ).fetchone()[0]
+                if found < 1:
+                    raise RuntimeError(
+                        f'Generic-cj-cin must contain ({cj3_k!r}, {cj3_v!r}), found {found}'
+                    )
+            for q3_k, q3_v in (
+                ("dv", "樓"),
+                ("ml", "面"),
+                ("re", "嚟"),
+                ("jt", "𨋢"),
+                ("rv", "𠵱"),
+                ("ru", "𡃁"),
+                ("be", "𥄫"),
+                ("rl", "𠮶"),
+            ):
+                found = cur.execute(
+                    'SELECT COUNT(*) FROM "Generic-simplex-cin" WHERE key = ? AND value = ?',
+                    (q3_k, q3_v),
+                ).fetchone()[0]
+                if found < 1:
+                    raise RuntimeError(
+                        f'Generic-simplex-cin must contain ({q3_k!r}, {q3_v!r}), found {found}'
+                    )
+            q3_hi_first = cur.execute(
+                'SELECT value FROM "Generic-simplex-cin" WHERE key = ? ORDER BY rowid ASC LIMIT 1',
+                ("hi",),
+            ).fetchone()
+            if not q3_hi_first or q3_hi_first[0] != "凡":
+                raise RuntimeError(
+                    f"Generic-simplex-cin 'hi' #1 must remain '凡', got {q3_hi_first}"
+                )
         ver = cur.execute("SELECT value FROM cooked_information WHERE key = 'version'").fetchone()
         if not ver or not ver[0]:
             raise RuntimeError("Missing version in cooked_information")
@@ -569,7 +609,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Output path for KeyKey.db")
     parser.add_argument("--klm-output", default=None, help="Output path for KeyKeyLexicon.klm")
     parser.add_argument("--cache-dir", default=None, help="Cache directory for pinned corpus artifacts")
-    parser.add_argument("--version", default="1.0.26-win11-2026", help="Cooked lexicon version string")
+    parser.add_argument("--version", default="1.0.27-win11-2026", help="Cooked lexicon version string")
     parser.add_argument("--from-source-only", action="store_true", help="Skip network corpus; cook strictly from built-in MIT fallback tables")
     args = parser.parse_args()
 

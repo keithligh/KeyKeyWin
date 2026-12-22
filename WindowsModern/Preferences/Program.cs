@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.26.0")]
-[assembly: AssemblyFileVersion("1.0.26.0")]
-[assembly: AssemblyInformationalVersion("1.0.26-win11-2026")]
+[assembly: AssemblyVersion("1.0.27.0")]
+[assembly: AssemblyFileVersion("1.0.27.0")]
+[assembly: AssemblyInformationalVersion("1.0.27-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -511,6 +511,46 @@ namespace KeyKeyPreferences
                 {
                     throw new Exception("Generic-cj-cin plist did not write canonical OVIMGeneric keys.");
                 }
+                // 1c-2. Verify all 4 built-in CJ/Quick plists default UseCharactersSupportedByEncoding to "BIG5-HKSCS",
+                //       non-CJ/Quick built-ins stay unfiltered "", and an explicit "" (All Unicode) override round-trips across reload.
+                foreach (string cjOrQuickId in new[] { "Generic-cj-cin", "Generic-simplex-cin", "Generic-cj5-hk-cin", "Generic-simplex5-hk-cin" })
+                {
+                    var mdoc = PlistStore.Load(PlistStore.PathForModule(isolatedDir, cjOrQuickId));
+                    if (mdoc.GetString("UseCharactersSupportedByEncoding", "MISSING") != "BIG5-HKSCS")
+                    {
+                        throw new Exception(cjOrQuickId + " must default UseCharactersSupportedByEncoding to BIG5-HKSCS, got: " + mdoc.GetString("UseCharactersSupportedByEncoding", "MISSING"));
+                    }
+                }
+                foreach (string nonCjId in new[] { "Generic-Relaxhk-cin", "Generic-NewYale-cin", "Generic-stroke5-cin" })
+                {
+                    var ndoc = PlistStore.Load(PlistStore.PathForModule(isolatedDir, nonCjId));
+                    if (ndoc.GetString("UseCharactersSupportedByEncoding", string.Empty) != string.Empty)
+                    {
+                        throw new Exception(nonCjId + " must keep UseCharactersSupportedByEncoding empty (All Unicode).");
+                    }
+                }
+                using (var allUniForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    allUniForm.SelectCangjieGenerationForTest("3");
+                    allUniForm.SetCangjieCharSetForTest(string.Empty);
+                    allUniForm.SaveSettings();
+                }
+                var cjAllUniDoc = PlistStore.Load(cjPlist);
+                if (!cjAllUniDoc.Strings.ContainsKey("UseCharactersSupportedByEncoding") ||
+                    cjAllUniDoc.GetString("UseCharactersSupportedByEncoding", "BAD") != string.Empty)
+                {
+                    throw new Exception("Explicit All Unicode ('') choice on Generic-cj-cin did not persist as empty string.");
+                }
+                using (var reloadAllUniForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    reloadAllUniForm.SelectCangjieGenerationForTest("3");
+                    if (reloadAllUniForm.GetCangjieCharSetForTest() != string.Empty)
+                    {
+                        throw new Exception("Reloading Generic-cj-cin clobbered explicit All Unicode ('') back to: " + reloadAllUniForm.GetCangjieCharSetForTest());
+                    }
+                    reloadAllUniForm.SetCangjieCharSetForTest("BIG5-HKSCS");
+                    reloadAllUniForm.SaveSettings();
+                }
 
                 // 1d. Verify Generic-stroke5-cin defaults UseNumpadStrokeKeys=false and persists opt-in toggle cleanly.
                 string st5Plist = PlistStore.PathForModule(isolatedDir, "Generic-stroke5-cin");
@@ -798,8 +838,9 @@ namespace KeyKeyPreferences
                 var radCjPlist = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "Generic-my_personal_rad-cin"));
                 if (radCjPlist.GetBool("ComposeWhileTyping", true) ||
                     radCjPlist.GetInt("MaximumRadicalLength", 0) != 5 ||
-                    !radCjPlist.GetBool("SendFirstCandidateWithSpaceWithOnePageList", false))
-                    throw new Exception("my_personal_rad.cin did not detect Cangjie radicals and seed *cj*cin defaults.");
+                    !radCjPlist.GetBool("SendFirstCandidateWithSpaceWithOnePageList", false) ||
+                    radCjPlist.GetString("UseCharactersSupportedByEncoding", "BAD") != string.Empty)
+                    throw new Exception("my_personal_rad.cin did not detect Cangjie radicals and seed *cj*cin defaults with unfiltered All Unicode encoding.");
                 CinHelper.RemoveInstalledCin(isolatedDir, "Generic-my_personal_rad-cin");
 
                 // CP950 Big5 .cin test (`香港` = 0xAD 0xBB 0xB4 0xE4)
@@ -846,17 +887,17 @@ namespace KeyKeyPreferences
                     }
 
                     // Importing a new .cin before clicking Apply/OK must preserve the unsaved unchecked built-ins
-                    // AND preserve an active Gen 3 binding in the Cangjie/Quick tab!
-                    customForm.SelectCangjieGenerationForTest("3");
+                    // AND preserve a non-default Gen 5 binding in the Cangjie/Quick tab!
+                    customForm.SelectCangjieGenerationForTest("5");
                     if (!customForm.InstallCinAndRefreshForTest(extraCinSrc))
                     {
                         throw new Exception("InstallCinAndRefreshForTest failed for ExtraTmp.cin.");
                     }
-                    if (!customForm.IsCangjieGenerationBoundToForTest("3"))
+                    if (!customForm.IsCangjieGenerationBoundToForTest("5"))
                     {
-                        throw new Exception("RefreshAfterCinInventoryChanged silently reset _cjDoc/_simplexDoc away from Gen 3.");
+                        throw new Exception("RefreshAfterCinInventoryChanged silently reset _cjDoc/_simplexDoc away from Gen 5.");
                     }
-                    customForm.SelectCangjieGenerationForTest("5");
+                    customForm.SelectCangjieGenerationForTest("3");
                     if (customForm.IsModuleEnabledForTest("SmartCantonese") ||
                         customForm.IsModuleEnabledForTest("Generic-Relaxhk-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-NewYale-cin") ||

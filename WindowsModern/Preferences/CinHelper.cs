@@ -64,6 +64,15 @@ namespace KeyKeyPreferences
                 { "u", "山" }, { "v", "女" }, { "w", "田" }, { "y", "卜" }
             };
 
+        public static bool IsBuiltInCangjieOrQuickModule(string moduleId)
+        {
+            if (string.IsNullOrEmpty(moduleId)) return false;
+            return string.Equals(moduleId, "Generic-cj-cin", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(moduleId, "Generic-simplex-cin", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(moduleId, "Generic-cj5-hk-cin", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(moduleId, "Generic-simplex5-hk-cin", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool IsCangjieLikeCin(string moduleId, CinTableInfo info)
         {
             string id = moduleId ?? string.Empty;
@@ -651,22 +660,6 @@ namespace KeyKeyPreferences
                 },
                 new CinTableInfo
                 {
-                    ModuleId = "Generic-simplex5-hk-cin",
-                    TCName = "速成五代（香港）",
-                    SCName = "速成五代（香港）",
-                    EName = "Quick 5 (HK)",
-                    IsBuiltIn = true
-                },
-                new CinTableInfo
-                {
-                    ModuleId = "Generic-cj5-hk-cin",
-                    TCName = "倉頡五代（香港）",
-                    SCName = "仓颉五代（香港）",
-                    EName = "Cangjie 5 (HK)",
-                    IsBuiltIn = true
-                },
-                new CinTableInfo
-                {
                     ModuleId = "Generic-simplex-cin",
                     TCName = "速成三代",
                     SCName = "速成三代",
@@ -679,6 +672,22 @@ namespace KeyKeyPreferences
                     TCName = "倉頡三代",
                     SCName = "仓颉三代",
                     EName = "Cangjie 3",
+                    IsBuiltIn = true
+                },
+                new CinTableInfo
+                {
+                    ModuleId = "Generic-simplex5-hk-cin",
+                    TCName = "速成五代（香港）",
+                    SCName = "速成五代（香港）",
+                    EName = "Quick 5 (HK)",
+                    IsBuiltIn = true
+                },
+                new CinTableInfo
+                {
+                    ModuleId = "Generic-cj5-hk-cin",
+                    TCName = "倉頡五代（香港）",
+                    SCName = "仓颉五代（香港）",
+                    EName = "Cangjie 5 (HK)",
                     IsBuiltIn = true
                 },
                 new CinTableInfo
@@ -829,7 +838,12 @@ namespace KeyKeyPreferences
             if (seedCangjieExtras)
             {
                 if (!doc.Strings.ContainsKey("UseOverrideTable")) doc.SetString("UseOverrideTable", string.Empty);
-                if (!doc.Strings.ContainsKey("UseCharactersSupportedByEncoding")) doc.SetString("UseCharactersSupportedByEncoding", string.Empty);
+                if (!doc.Strings.ContainsKey("UseCharactersSupportedByEncoding"))
+                {
+                    doc.SetString(
+                        "UseCharactersSupportedByEncoding",
+                        IsBuiltInCangjieOrQuickModule(moduleId) ? "BIG5-HKSCS" : string.Empty);
+                }
             }
             if (isStroke5)
             {
@@ -1121,10 +1135,10 @@ namespace KeyKeyPreferences
                 "SmartCantonese",
                 "Generic-Relaxhk-cin",
                 "Generic-NewYale-cin",
-                "Generic-simplex5-hk-cin",
-                "Generic-cj5-hk-cin",
                 "Generic-simplex-cin",
                 "Generic-cj-cin",
+                "Generic-simplex5-hk-cin",
+                "Generic-cj5-hk-cin",
                 "Generic-stroke5-cin",
                 "SmartMandarin",
                 "TraditionalMandarin"

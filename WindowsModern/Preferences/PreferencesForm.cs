@@ -114,8 +114,8 @@ namespace KeyKeyPreferences
         private ComboBox _cmbCjGeneration;
         private GroupBox _grpCj;
         private GroupBox _grpSimplex;
-        private string _activeCjModuleId = "Generic-cj5-hk-cin";
-        private string _activeSimplexModuleId = "Generic-simplex5-hk-cin";
+        private string _activeCjModuleId = "Generic-cj-cin";
+        private string _activeSimplexModuleId = "Generic-simplex-cin";
         private CheckBox _chkCjCommitAtMax;
         private CheckBox _chkCjDynamicFreq;
         private CheckBox _chkCjAutoCompose;
@@ -617,10 +617,10 @@ namespace KeyKeyPreferences
             }
             string cjKey = (!string.IsNullOrEmpty(_activeCjModuleId) && _genericDocs.ContainsKey(_activeCjModuleId))
                 ? _activeCjModuleId
-                : "Generic-cj5-hk-cin";
+                : "Generic-cj-cin";
             string simKey = (!string.IsNullOrEmpty(_activeSimplexModuleId) && _genericDocs.ContainsKey(_activeSimplexModuleId))
                 ? _activeSimplexModuleId
-                : "Generic-simplex5-hk-cin";
+                : "Generic-simplex-cin";
             _cjDoc = _genericDocs[cjKey];
             _simplexDoc = _genericDocs[simKey];
             _userCannedCategories = PlistStore.LoadUserCannedCategories(_userDir);
@@ -2238,21 +2238,21 @@ namespace KeyKeyPreferences
             _cmbCjGeneration = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(320) };
             _cmbCjGeneration.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("5", T("香港五代（倉頡五代／速成五代）", "香港五代（仓颉五代／速成五代）", "Hong Kong Gen 5 (Cangjie 5 / Quick 5)")),
-                new KeyValuePair<string, string>("3", T("經典三代（倉頡三代／速成三代）", "经典三代（仓颉三代／速成三代）", "Classic Gen 3 (Cangjie 3 / Quick 3)"))
+                new KeyValuePair<string, string>("3", T("經典三代（倉頡三代／速成三代）", "经典三代（仓颉三代／速成三代）", "Classic Gen 3 (Cangjie 3 / Quick 3)")),
+                new KeyValuePair<string, string>("5", T("香港五代（倉頡五代／速成五代）", "香港五代（仓颉五代／速成五代）", "Hong Kong Gen 5 (Cangjie 5 / Quick 5)"))
             });
             _cmbCjGeneration.DisplayMember = "Value";
             _cmbCjGeneration.SelectedIndexChanged += (s, e) =>
             {
                 if (_suppressDirty || _loadingCjSimplex) return;
-                RebindCangjieSimplexGeneration(SelectedComboKey(_cmbCjGeneration, "5"));
+                RebindCangjieSimplexGeneration(SelectedComboKey(_cmbCjGeneration, "3"));
             };
             AddRow(genBar, T("設定目標版本：", "设置目标版本：", "Configure Generation:"), _cmbCjGeneration);
             stack.Controls.Add(genBar, 0, 1);
 
             _grpCj = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)"),
+                Text = T("倉頡三代（經典 KeyKey）", "仓颉三代（经典 KeyKey）", "Cangjie 3 (Classic KeyKey)"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
@@ -2335,7 +2335,7 @@ namespace KeyKeyPreferences
 
             _grpSimplex = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)"),
+                Text = T("速成三代（經典 KeyKey）", "速成三代（经典 KeyKey）", "Quick 3 (Classic KeyKey)"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
@@ -2691,8 +2691,8 @@ namespace KeyKeyPreferences
             var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(initialWidthBase) };
             cmb.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("", T("全部 Unicode 字元（預設）", "全部 Unicode 字符（默认）", "All Unicode Characters (Default)")),
-                new KeyValuePair<string, string>("BIG5-HKSCS", T("常用字集（Big5 + 香港 HKSCS，隱藏生僻字）", "常用字符集（Big5 + 香港 HKSCS，隐藏生僻字）", "Big5 + Hong Kong HKSCS (Hide Rare Ext-A/B+)")),
+                new KeyValuePair<string, string>("BIG5-HKSCS", T("常用字集（Big5 + 香港 HKSCS，隱藏生僻字，預設）", "常用字符集（Big5 + 香港 HKSCS，隐藏生僻字，默认）", "Big5 + Hong Kong HKSCS (Hide Rare Ext-A/B+, Default)")),
+                new KeyValuePair<string, string>("", T("全部 Unicode 字元", "全部 Unicode 字符", "All Unicode Characters")),
                 new KeyValuePair<string, string>("BIG-5", T("僅傳統 Big5 字集", "仅传统 Big5 字符集", "Traditional Big5 Only"))
             });
             cmb.DisplayMember = "Value";
@@ -4704,7 +4704,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.26",
+                Text = "KeyKey  1.0.27",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5564,10 +5564,10 @@ namespace KeyKeyPreferences
             add("SmartCantonese", T("智慧粵語（新耶魯／耶魯）", "智慧粤语（新耶鲁／耶鲁）", "Smart Cantonese (NewYale / Yale)"));
             add("Generic-Relaxhk-cin", T("鬆馳粵拼 (RelaxHK)", "松驰粤拼 (RelaxHK)", "RelaxHK Cantonese (鬆馳粵拼)"));
             add("Generic-NewYale-cin", T("新耶魯 (NewYale)", "新耶鲁 (NewYale)", "NewYale Cantonese (新耶魯)"));
-            add("Generic-simplex5-hk-cin", T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)"));
-            add("Generic-cj5-hk-cin", T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)"));
             add("Generic-simplex-cin", T("速成三代", "速成三代", "Quick 3"));
             add("Generic-cj-cin", T("倉頡三代", "仓颉三代", "Cangjie 3"));
+            add("Generic-simplex5-hk-cin", T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)"));
+            add("Generic-cj5-hk-cin", T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)"));
             add("Generic-stroke5-cin", T("五筆畫", "五笔画", "5-Stroke"));
             add("SmartMandarin", T("好打注音", "好打注音", "Smart Phonetic"));
             add("TraditionalMandarin", T("傳統注音", "传统注音", "Traditional Phonetic"));
@@ -5691,8 +5691,8 @@ namespace KeyKeyPreferences
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Cantonese-SidneyLau", T("反查劉錫祥拼音 (Sidney Lau)", "反查刘锡祥拼音 (Sidney Lau)", "Reverse Lookup: Sidney Lau")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Cantonese-EduHK", T("反查教育學院拼音 (EduHK)", "反查教育学院拼音 (EduHK)", "Reverse Lookup: EduHK / ILE")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-Relaxhk-cin", T("反查鬆馳粵拼 (RelaxHK)", "反查松驰粤拼 (RelaxHK)", "Reverse Lookup: RelaxHK Cantonese")));
-            _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-cj5-hk-cin", T("反查倉頡五代（香港）", "反查仓颉五代（香港）", "Reverse Lookup: Cangjie 5 (HK)")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-cj-cin", T("反查倉頡三代", "反查仓颉三代", "Reverse Lookup: Cangjie 3")));
+            _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-cj5-hk-cin", T("反查倉頡五代（香港）", "反查仓颉五代（香港）", "Reverse Lookup: Cangjie 5 (HK)")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-stroke5-cin", T("反查五筆畫", "反查五笔画", "Reverse Lookup: 5-Stroke")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Mandarin-bpmf-cin", T("反查注音讀音", "反查注音读音", "Reverse Lookup: Bopomofo")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin", T("反查漢語拼音", "反查汉语拼音", "Reverse Lookup: Hanyu Pinyin")));
@@ -6048,7 +6048,8 @@ namespace KeyKeyPreferences
                     string cjMatchOne = _cjDoc.GetString("MatchOneChar", "?");
                     _chkCjWildcard.Checked = !string.IsNullOrEmpty(cjMatchZero) || !string.IsNullOrEmpty(cjMatchOne);
                     SelectPunctuationStyleCombo(_cmbCjPunctStyle, _cjDoc.GetString("UseOverrideTable", string.Empty));
-                    SelectCharacterSetCombo(_cmbCjCharSet, _cjDoc.GetString("UseCharactersSupportedByEncoding", string.Empty));
+                    string cjDefEnc = CinHelper.IsBuiltInCangjieOrQuickModule(_activeCjModuleId) ? "BIG5-HKSCS" : string.Empty;
+                    SelectCharacterSetCombo(_cmbCjCharSet, _cjDoc.GetString("UseCharactersSupportedByEncoding", cjDefEnc));
                 }
                 if (_simplexDoc != null)
                 {
@@ -6065,7 +6066,8 @@ namespace KeyKeyPreferences
                     _chkSimplexAutoCompose.Checked = simAuto;
                     _chkSimplexClearOnError.Checked = simClear;
                     SelectPunctuationStyleCombo(_cmbSimplexPunctStyle, _simplexDoc.GetString("UseOverrideTable", string.Empty));
-                    SelectCharacterSetCombo(_cmbSimplexCharSet, _simplexDoc.GetString("UseCharactersSupportedByEncoding", string.Empty));
+                    string simDefEnc = CinHelper.IsBuiltInCangjieOrQuickModule(_activeSimplexModuleId) ? "BIG5-HKSCS" : string.Empty;
+                    SelectCharacterSetCombo(_cmbSimplexCharSet, _simplexDoc.GetString("UseCharactersSupportedByEncoding", simDefEnc));
                 }
             }
             finally
@@ -6206,12 +6208,12 @@ namespace KeyKeyPreferences
             string tradEnc = _tradDoc.GetString("UseCharactersSupportedByEncoding", string.Empty);
             _chkTradAllowNonBig5.Checked = !string.Equals(tradEnc, "BIG-5", StringComparison.OrdinalIgnoreCase);
 
-            // Cangjie & Quick (independent Gen 5 HK vs Classic Gen 3 selector)
+            // Cangjie & Quick (independent Classic Gen 3 vs Gen 5 HK selector; default Gen 3 unless Primary IM is Gen 5)
             string primaryImForGen = _generalDoc.GetString("PrimaryInputMethod", PlistStore.DefaultPrimaryInputMethod);
-            string initCjGen = (string.Equals(primaryImForGen, "Generic-cj-cin", StringComparison.Ordinal) ||
-                                string.Equals(primaryImForGen, "Generic-simplex-cin", StringComparison.Ordinal))
-                ? "3"
-                : "5";
+            string initCjGen = (string.Equals(primaryImForGen, "Generic-cj5-hk-cin", StringComparison.Ordinal) ||
+                                string.Equals(primaryImForGen, "Generic-simplex5-hk-cin", StringComparison.Ordinal))
+                ? "5"
+                : "3";
             SelectComboByKey(_cmbCjGeneration, initCjGen);
             RebindCangjieSimplexGeneration(initCjGen);
 
@@ -6436,7 +6438,7 @@ namespace KeyKeyPreferences
             if (activeIndex < 0) activeIndex = 0;
             string savedFilter = _txtPhraseFilter != null ? _txtPhraseFilter.Text : string.Empty;
             string savedGenericId = _activeGenericModuleId;
-            string savedCjGen = _cmbCjGeneration != null ? SelectedComboKey(_cmbCjGeneration, "5") : "5";
+            string savedCjGen = _cmbCjGeneration != null ? SelectedComboKey(_cmbCjGeneration, "3") : "3";
             string savedNewPhrase = _txtNewPhrase != null ? _txtNewPhrase.Text : string.Empty;
             string savedNewReading = _txtNewReading != null ? _txtNewReading.Text : string.Empty;
             string savedReadingMode = _cmbPhraseReadingMode != null ? SelectedComboKey(_cmbPhraseReadingMode, "Cantonese") : "Cantonese";
@@ -6588,10 +6590,10 @@ namespace KeyKeyPreferences
             }
             string cjKey = (!string.IsNullOrEmpty(_activeCjModuleId) && _genericDocs.ContainsKey(_activeCjModuleId))
                 ? _activeCjModuleId
-                : "Generic-cj5-hk-cin";
+                : "Generic-cj-cin";
             string simKey = (!string.IsNullOrEmpty(_activeSimplexModuleId) && _genericDocs.ContainsKey(_activeSimplexModuleId))
                 ? _activeSimplexModuleId
-                : "Generic-simplex5-hk-cin";
+                : "Generic-simplex-cin";
             _cjDoc = _genericDocs[cjKey];
             _simplexDoc = _genericDocs[simKey];
             var staleKeys = new List<string>();
@@ -7264,8 +7266,9 @@ namespace KeyKeyPreferences
             _chkShiftToggle.Checked = origShift;
             _chkCapsLockAlpha.Checked = origCaps;
 
-            // 2. Cangjie & Quick independent Gen 5 vs Gen 3 editing (zero blind cross-generation overwrite)
+            // 2. Cangjie & Quick independent Gen 3 vs Gen 5 editing (zero blind cross-generation overwrite)
             SelectPage(_tabCangjieSimplex);
+            string origCjGen = SelectedComboKey(_cmbCjGeneration, "3");
             SelectComboByKey(_cmbCjGeneration, "5");
             string origPunct5 = SelectedComboKey(_cmbCjPunctStyle, "");
             string origSimPunct5 = SelectedComboKey(_cmbSimplexPunctStyle, "");
@@ -7273,21 +7276,21 @@ namespace KeyKeyPreferences
             string origSim5Enc = EffectiveCharacterSetKey(_cmbSimplexCharSet);
             string origPunct3 = _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "");
             string origSimPunct3 = _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "");
-            string origCj3Enc = _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "");
-            string origSim3Enc = _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "");
+            string origCj3Enc = _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "BIG5-HKSCS");
+            string origSim3Enc = _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "BIG5-HKSCS");
             SelectComboByKey(_cmbCjPunctStyle, "Punctuations-cj-mixedwidth-cin");
             SelectComboByKey(_cmbSimplexPunctStyle, "Punctuations-cj-halfwidth-cin");
-            SelectCharacterSetCombo(_cmbCjCharSet, "BIG5-HKSCS");
+            SelectCharacterSetCombo(_cmbCjCharSet, "");
             SelectCharacterSetCombo(_cmbSimplexCharSet, "BIG-5");
             bool gen5Isolated =
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-mixedwidth-cin" &&
                 _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "") == origPunct3 &&
                 _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
                 _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "") == origSimPunct3 &&
-                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG5-HKSCS" &&
-                _genericDocs["Generic-simplex5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG-5" &&
-                _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "") == origCj3Enc &&
-                _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "") == origSim3Enc;
+                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == "" &&
+                _genericDocs["Generic-simplex5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == "BIG-5" &&
+                _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origCj3Enc &&
+                _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origSim3Enc;
             // Verify custom non-preset UseCharactersSupportedByEncoding preservation via Tag without mutating Items
             SelectCharacterSetCombo(_cmbCjCharSet, "CUSTOM-ENC");
             bool customEncPreserved =
@@ -7303,18 +7306,18 @@ namespace KeyKeyPreferences
             if (_chkSimplexDynamicFreq.Checked) return false; // Classic Quick 3 defaults to fixed order
             SelectComboByKey(_cmbCjPunctStyle, "Punctuations-cj-halfwidth-cin");
             SelectComboByKey(_cmbSimplexPunctStyle, "Punctuations-cj-mixedwidth-cin");
-            SelectCharacterSetCombo(_cmbCjCharSet, "BIG5-HKSCS");
+            SelectCharacterSetCombo(_cmbCjCharSet, "");
             bool gen3UpdatedOnlyGen3 =
                 _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "") == origPunct5 &&
                 _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-mixedwidth-cin" &&
                 _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "") == origSimPunct5 &&
-                _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG5-HKSCS" &&
-                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "") == origCj5Enc;
+                _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == "" &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origCj5Enc;
             SelectComboByKey(_cmbCjPunctStyle, origPunct3);
             SelectComboByKey(_cmbSimplexPunctStyle, origSimPunct3);
             SelectCharacterSetCombo(_cmbCjCharSet, origCj3Enc);
-            SelectComboByKey(_cmbCjGeneration, "5");
+            SelectComboByKey(_cmbCjGeneration, origCjGen);
             if (!gen3UpdatedOnlyGen3) return false;
 
             // 2b. Cantonese & Generic tab punctuation style controls
@@ -7330,10 +7333,11 @@ namespace KeyKeyPreferences
             {
                 int origGenIdx = _lstGenericModules.SelectedIndex;
                 int targetGenIdx = 0;
+                string targetSimId = _activeSimplexModuleId;
                 for (int i = 0; i < _lstGenericModules.Items.Count; ++i)
                 {
                     ModuleListItem item = _lstGenericModules.Items[i] as ModuleListItem;
-                    if (item != null && string.Equals(item.Id, "Generic-simplex5-hk-cin", StringComparison.Ordinal))
+                    if (item != null && string.Equals(item.Id, targetSimId, StringComparison.Ordinal))
                     {
                         targetGenIdx = i;
                         break;
@@ -7344,7 +7348,7 @@ namespace KeyKeyPreferences
                 string origGenPunct = _genericDocs[genId].GetString("UseOverrideTable", "");
                 SelectComboByKey(_cmbGenPunctStyle, "Punctuations-cj-halfwidth-cin");
                 bool genPunctOk = _genericDocs[genId].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
-                    (!string.Equals(genId, "Generic-simplex5-hk-cin", StringComparison.Ordinal) ||
+                    (!string.Equals(genId, targetSimId, StringComparison.Ordinal) ||
                      SelectedComboKey(_cmbSimplexPunctStyle, "") == "Punctuations-cj-halfwidth-cin");
                 SelectComboByKey(_cmbGenPunctStyle, origGenPunct);
                 if (origGenIdx >= 0 && origGenIdx < _lstGenericModules.Items.Count)
@@ -7560,6 +7564,16 @@ namespace KeyKeyPreferences
                    string.Equals(_activeSimplexModuleId, wantSimId, StringComparison.Ordinal) &&
                    _genericDocs.ContainsKey(wantCjId) && ReferenceEquals(_cjDoc, _genericDocs[wantCjId]) &&
                    _genericDocs.ContainsKey(wantSimId) && ReferenceEquals(_simplexDoc, _genericDocs[wantSimId]);
+        }
+
+        public void SetCangjieCharSetForTest(string enc)
+        {
+            SelectCharacterSetCombo(_cmbCjCharSet, enc ?? string.Empty);
+        }
+
+        public string GetCangjieCharSetForTest()
+        {
+            return EffectiveCharacterSetKey(_cmbCjCharSet);
         }
 
         public bool SelectPageByIndexForTest(int index)
@@ -7813,10 +7827,10 @@ namespace KeyKeyPreferences
                 _moduleListIds[0] != "SmartCantonese" ||
                 _moduleListIds[1] != "Generic-Relaxhk-cin" ||
                 _moduleListIds[2] != "Generic-NewYale-cin" ||
-                _moduleListIds[3] != "Generic-simplex5-hk-cin" ||
-                _moduleListIds[4] != "Generic-cj5-hk-cin" ||
-                _moduleListIds[5] != "Generic-simplex-cin" ||
-                _moduleListIds[6] != "Generic-cj-cin" ||
+                _moduleListIds[3] != "Generic-simplex-cin" ||
+                _moduleListIds[4] != "Generic-cj-cin" ||
+                _moduleListIds[5] != "Generic-simplex5-hk-cin" ||
+                _moduleListIds[6] != "Generic-cj5-hk-cin" ||
                 _moduleListIds[7] != "Generic-stroke5-cin")
             {
                 return false;
@@ -7839,11 +7853,15 @@ namespace KeyKeyPreferences
                 SelectedComboKey(_cmbCantoSpaceMode, "") != "SendCandidate" ||
                 _lblPhraseScopeNote == null || string.IsNullOrWhiteSpace(_lblPhraseScopeNote.Text)) return false;
             int revJpIdx = -1;
+            int revCj3Idx = -1;
+            int revCj5Idx = -1;
             int revBuiltInCount = 0;
             for (int ri = 0; ri < _cmbReverseLookup.Items.Count; ++ri)
             {
                 var rkv = (KeyValuePair<string, string>)_cmbReverseLookup.Items[ri];
                 if (rkv.Key == "ReverseLookup-Cantonese-Jyutping") revJpIdx = ri;
+                if (rkv.Key == "ReverseLookup-Generic-cj-cin") revCj3Idx = ri;
+                if (rkv.Key == "ReverseLookup-Generic-cj5-hk-cin") revCj5Idx = ri;
                 if (!rkv.Key.StartsWith("ReverseLookup-Generic-", StringComparison.Ordinal) ||
                     rkv.Key == "ReverseLookup-Generic-NewYale-cin" ||
                     rkv.Key == "ReverseLookup-Generic-Relaxhk-cin" ||
@@ -7854,7 +7872,7 @@ namespace KeyKeyPreferences
                     revBuiltInCount++;
                 }
             }
-            if (revJpIdx != revBuiltInCount - 1) return false;
+            if (revJpIdx != revBuiltInCount - 1 || revCj3Idx < 0 || revCj5Idx < 0 || revCj3Idx >= revCj5Idx) return false;
 
             // 3b. Verify bundled Keith Li RelaxHK & NewYale remarks and live auto-compose defaults in Generic tab
             SelectPage(_tabGeneric);
@@ -7926,16 +7944,40 @@ namespace KeyKeyPreferences
             SelectComboByKey(_cmbAssociatedPhraseMode, origAssocMode);
             if (!assocEnabledSynced || !modeMirroredToGeneral || !modeMirroredToQuick || !assocDisabledSynced)
                 return false;
-            SelectComboByKey(_cmbCjGeneration, "5");
-            bool origSimDyn = _chkSimplexDynamicFreq.Checked;
-            bool origSimSpace = _chkSimplexSpaceFirst.Checked;
-            bool origCjDyn = _chkCjDynamicFreq.Checked;
-            bool origGen3SimDyn = _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false);
-            _chkCjDynamicFreq.Checked = !origCjDyn;
+            // Default generation selector must start on Classic Gen 3 ("3") with BIG5-HKSCS selected first
+            if (!IsCangjieGenerationBoundToForTest("3") ||
+                _cmbCjGeneration.Items.Count < 2 ||
+                !string.Equals(((KeyValuePair<string, string>)_cmbCjGeneration.Items[0]).Key, "3", StringComparison.Ordinal) ||
+                !string.Equals(((KeyValuePair<string, string>)_cmbCjCharSet.Items[0]).Key, "BIG5-HKSCS", StringComparison.Ordinal) ||
+                EffectiveCharacterSetKey(_cmbCjCharSet) != "BIG5-HKSCS" ||
+                EffectiveCharacterSetKey(_cmbSimplexCharSet) != "BIG5-HKSCS")
+            {
+                return false;
+            }
+            bool origGen3SimDyn = _chkSimplexDynamicFreq.Checked;
+            bool origGen3CjDyn = _chkCjDynamicFreq.Checked;
+            bool origSimDyn = _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", true);
+            _chkCjDynamicFreq.Checked = !origGen3CjDyn;
             bool cjDidNotClobberSimplex = _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == origGen3SimDyn;
-            _chkCjDynamicFreq.Checked = origCjDyn;
+            _chkCjDynamicFreq.Checked = origGen3CjDyn;
             if (!cjDidNotClobberSimplex) return false;
 
+            _chkSimplexDynamicFreq.Checked = !origGen3SimDyn;
+            bool gen3Synced = _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == !origGen3SimDyn &&
+                              _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", true) == origSimDyn;
+            _chkSimplexDynamicFreq.Checked = origGen3SimDyn;
+            if (!gen3Synced) return false;
+
+            // Switching to Gen 5 should not mark dirty and should independently edit Quick 5 HK
+            ClearDirty();
+            SelectComboByKey(_cmbCjGeneration, "5");
+            if (IsApplyEnabledForTest() ||
+                EffectiveCharacterSetKey(_cmbCjCharSet) != "BIG5-HKSCS" ||
+                EffectiveCharacterSetKey(_cmbSimplexCharSet) != "BIG5-HKSCS")
+            {
+                return false;
+            }
+            bool origSimSpace = _chkSimplexSpaceFirst.Checked;
             _chkSimplexDynamicFreq.Checked = !origSimDyn;
             _chkSimplexSpaceFirst.Checked = !origSimSpace;
             bool hkSynced = _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", origSimDyn) == !origSimDyn &&
@@ -7943,18 +7985,8 @@ namespace KeyKeyPreferences
                             _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == origGen3SimDyn;
             _chkSimplexDynamicFreq.Checked = origSimDyn;
             _chkSimplexSpaceFirst.Checked = origSimSpace;
-            if (!hkSynced) return false;
-
-            // Switching to Gen 3 should not mark dirty and should independently edit Quick 3
-            ClearDirty();
             SelectComboByKey(_cmbCjGeneration, "3");
-            if (IsApplyEnabledForTest()) return false;
-            _chkSimplexDynamicFreq.Checked = !origGen3SimDyn;
-            bool gen3Synced = _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == !origGen3SimDyn &&
-                              _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", origSimDyn) == origSimDyn;
-            _chkSimplexDynamicFreq.Checked = origGen3SimDyn;
-            SelectComboByKey(_cmbCjGeneration, "5");
-            if (!gen3Synced) return false;
+            if (!hkSynced) return false;
 
             // 5. Verify built-in symbols populate tab 6 (when system lexicon exists) and stay read-only
             if (File.Exists(_systemDbPath))

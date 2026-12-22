@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.26-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.27-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -1531,6 +1531,10 @@ fn parse_and_clean_cangjie3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTab
             ("omnr", &["何"][..]),
             ("rmhqo", &["跌"][..]),
             ("ywgv", &["裏"][..]),
+            ("dlwv", &["樓"][..]),
+            ("mwyl", &["面"][..]),
+            ("rhhe", &["嚟"][..]),
+            ("jjyt", &["𨋢"][..]),
             ("?", &["？"][..]),
             ("*", &["＊", "†", "‡", "§"][..]),
             ("#", &["＃"][..]),
@@ -1641,10 +1645,14 @@ fn parse_and_clean_cangjie3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTab
     Ok(table)
 }
 
-/// Cleans MIT OpenVanilla `simplex-ext.cin` (`Generic-simplex-cin`, 速成三代 / Quick 3):
-/// sets authentic names, strips Unicode PUA tofu entries, deduplicates within each quick code
-/// under NFC while preserving classic Quick 3 candidate order (`hi #1 == 凡`).
-fn parse_and_clean_quick3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTable, String> {
+/// Cleans MIT OpenVanilla `simplex-ext.cin` (`Generic-simplex-cin`, 速成三代 / Quick 3) and backfills
+/// missing single-char pure-alpha non-`z` entries (including ~1,000 HKSCS / Plane-2 HK characters) from
+/// cleaned `Generic-cj-cin` by `first + last` radical strictly AFTER existing `simplex-ext.cin` buckets
+/// so classic Quick 3 candidate order (`hi #1 == 凡`, `dv == 樓`, `ml == 面`) never shifts.
+fn parse_and_clean_quick3_cin(
+    openvanilla_dir: Option<&Path>,
+    cj3_table: &CinTable,
+) -> Result<CinTable, String> {
     let Some(path) = openvanilla_dir
         .map(|d| d.join("simplex-ext.cin"))
         .filter(|p| p.is_file())
@@ -1657,6 +1665,10 @@ fn parse_and_clean_quick3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTable
             ("of", &["伙", "你", "係"][..]),
             ("ha", &["香"][..]),
             ("eu", &["港"][..]),
+            ("dv", &["樓"][..]),
+            ("ml", &["面"][..]),
+            ("re", &["嚟"][..]),
+            ("jt", &["𨋢"][..]),
         ] {
             entries.insert(k.to_string(), vals.iter().map(|s| s.to_string()).collect());
         }
@@ -1691,8 +1703,16 @@ fn parse_and_clean_quick3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTable
     table.scname = "速成三代".to_string();
 
     let mut dropped_pua = 0usize;
+    let mut backfilled_from_cj3 = 0usize;
     let mut clean_entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut bucket_nfc_maps: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    let mut existing_nfc: HashSet<String> = HashSet::new();
+
+    // Pass 1: Clean OpenVanilla `simplex-ext.cin` verbatim while recording covered NFC values.
     for (k, vals) in std::mem::take(&mut table.entries) {
+        let is_alpha_non_z = !k.is_empty()
+            && k.bytes().all(|b| b.is_ascii_lowercase())
+            && !k.starts_with('z');
         let mut bucket = Vec::new();
         let mut nfc_pos: HashMap<String, usize> = HashMap::new();
         for v in vals {
@@ -1700,18 +1720,60 @@ fn parse_and_clean_quick3_cin(openvanilla_dir: Option<&Path>) -> Result<CinTable
                 dropped_pua += 1;
                 continue;
             }
+            if is_alpha_non_z {
+                existing_nfc.insert(normalize_nfc(&v));
+            }
             push_bucket_dedup_nfc(&mut bucket, &mut nfc_pos, v);
         }
         if !bucket.is_empty() {
+            bucket_nfc_maps.insert(k.clone(), nfc_pos);
             clean_entries.insert(k, bucket);
         }
     }
+
+    // Pass 2: Append missing single-char pure-alpha non-`z` entries from cleaned `Generic-cj-cin`
+    // by first+last radical so Quick 3 reaches 1:1 HKSCS parity without shifting existing slots.
+    for (cj_key, vals) in &cj3_table.entries {
+        if cj_key.is_empty()
+            || cj_key.starts_with('z')
+            || !cj_key.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            continue;
+        }
+        let kb = cj_key.as_bytes();
+        let qk = if kb.len() == 1 {
+            cj_key.clone()
+        } else {
+            let mut s = String::with_capacity(2);
+            s.push(kb[0] as char);
+            s.push(kb[kb.len() - 1] as char);
+            s
+        };
+        for v in vals {
+            if v.chars().count() != 1 || is_private_use_tofu(v) || contains_legacy_brand(v) {
+                continue;
+            }
+            let nfc = normalize_nfc(v);
+            if existing_nfc.contains(&nfc) {
+                continue;
+            }
+            let bucket = clean_entries.entry(qk.clone()).or_default();
+            let nfc_pos = bucket_nfc_maps.entry(qk.clone()).or_default();
+            let before_len = bucket.len();
+            push_bucket_dedup_nfc(bucket, nfc_pos, v.clone());
+            if bucket.len() > before_len {
+                backfilled_from_cj3 += 1;
+            }
+        }
+    }
+
     table.entries = clean_entries;
     table.rebuild_structural_punct_mask();
     rebuild_cin_reverse(&mut table);
     println!(
-        "[KeyKeyDbCooker] Cleaned Generic-simplex-cin (MIT OpenVanilla Quick 3): dropped_pua={}, codes={}",
+        "[KeyKeyDbCooker] Cleaned Generic-simplex-cin (MIT OpenVanilla Quick 3 + CJ3 HKSCS backfill): dropped_pua={}, backfilled_from_cj3={}, codes={}",
         dropped_pua,
+        backfilled_from_cj3,
         table.entries.len()
     );
     Ok(table)
@@ -3765,9 +3827,11 @@ fn run() -> Result<(), String> {
     // Import system .cin tables (MIT OpenVanilla Cangjie 3 & Quick 3 + pure-Rust MIT auxiliary tables)
     let mut system_cins = Vec::new();
     let mut system_cin_val_idx = Vec::new();
-    system_cins.push(parse_and_clean_cangjie3_cin(args.openvanilla_dir.as_deref())?);
+    let cj3_table = parse_and_clean_cangjie3_cin(args.openvanilla_dir.as_deref())?;
+    let quick3_table = parse_and_clean_quick3_cin(args.openvanilla_dir.as_deref(), &cj3_table)?;
+    system_cins.push(cj3_table);
     system_cin_val_idx.push(true);
-    system_cins.push(parse_and_clean_quick3_cin(args.openvanilla_dir.as_deref())?);
+    system_cins.push(quick3_table);
     system_cin_val_idx.push(false);
     system_cins.push(build_halfwidth_punctuations_cin());
     system_cin_val_idx.push(false);

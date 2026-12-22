@@ -1,6 +1,6 @@
 [package]
 name = "keykey_engine"
-version = "1.0.26"
+version = "1.0.27"
 authors = ["Keith Li <https://keithli.com>"]
 edition = "2021"
 license = "MIT"

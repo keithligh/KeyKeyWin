@@ -255,9 +255,21 @@ struct GenericImConfig {
     use_uiojkl_stroke_keys: bool,
 }
 
+pub fn is_builtin_cangjie_or_quick_module(module_id: &str) -> bool {
+    module_id.eq_ignore_ascii_case("Generic-cj-cin")
+        || module_id.eq_ignore_ascii_case("Generic-simplex-cin")
+        || module_id.eq_ignore_ascii_case("Generic-cj5-hk-cin")
+        || module_id.eq_ignore_ascii_case("Generic-simplex5-hk-cin")
+}
+
 impl GenericImConfig {
     fn defaults_for(module_id: &str) -> Self {
         let lower = module_id.to_ascii_lowercase();
+        let default_encoding = if is_builtin_cangjie_or_quick_module(module_id) {
+            "BIG5-HKSCS".to_string()
+        } else {
+            String::new()
+        };
         if lower == "generic-relaxhk-cin" {
             // Keith Li's personal RelaxHK Cantonese (鬆馳粵拼): live auto-compose + dynamic usage-frequency.
             Self {
@@ -305,7 +317,7 @@ impl GenericImConfig {
                 use_space_as_first_candidate: false,
                 send_first_with_space_one_page: false,
                 use_override_table: String::new(),
-                use_encoding: String::new(),
+                use_encoding: default_encoding,
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
             }
@@ -338,7 +350,7 @@ impl GenericImConfig {
                 use_space_as_first_candidate: false,
                 send_first_with_space_one_page: true,
                 use_override_table: String::new(),
-                use_encoding: String::new(),
+                use_encoding: default_encoding,
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
             }
@@ -354,7 +366,7 @@ impl GenericImConfig {
                 use_space_as_first_candidate: false,
                 send_first_with_space_one_page: false,
                 use_override_table: String::new(),
-                use_encoding: String::new(),
+                use_encoding: default_encoding,
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
             }
@@ -720,20 +732,20 @@ impl EngineRuntime {
             push_im(&mut list, "Generic-NewYale-cin", ny_name);
         }
 
-        if let Some(q5_name) = self.cin_localized_name_without_decode("Generic-simplex5-hk-cin", loc) {
-            push_im(&mut list, "Generic-simplex5-hk-cin", q5_name);
-        }
-
-        if let Some(cj5_name) = self.cin_localized_name_without_decode("Generic-cj5-hk-cin", loc) {
-            push_im(&mut list, "Generic-cj5-hk-cin", cj5_name);
-        }
-
         if let Some(sx_name) = self.cin_localized_name_without_decode("Generic-simplex-cin", loc) {
             push_im(&mut list, "Generic-simplex-cin", sx_name);
         }
 
         if let Some(cj_name) = self.cin_localized_name_without_decode("Generic-cj-cin", loc) {
             push_im(&mut list, "Generic-cj-cin", cj_name);
+        }
+
+        if let Some(q5_name) = self.cin_localized_name_without_decode("Generic-simplex5-hk-cin", loc) {
+            push_im(&mut list, "Generic-simplex5-hk-cin", q5_name);
+        }
+
+        if let Some(cj5_name) = self.cin_localized_name_without_decode("Generic-cj5-hk-cin", loc) {
+            push_im(&mut list, "Generic-cj5-hk-cin", cj5_name);
         }
 
         if let Some(st5_name) = self.cin_localized_name_without_decode("Generic-stroke5-cin", loc) {
@@ -3709,11 +3721,17 @@ impl EngineSession {
                         jp_meta = Some(format!("{lbl_jp}:{}", jp_parts.join(" ")));
                     }
                 }
-                if let Some(tbl) = cj5.as_ref().or(cj3.as_ref()) {
-                    let rads = tbl.reverse_lookup_radicals(&cand_text);
-                    if !rads.is_empty() {
-                        meta.push(format!("{lbl_cj}:{}", rads[0]));
+                let mut cj_rads = cj3
+                    .as_ref()
+                    .map(|t| t.reverse_lookup_radicals(&cand_text))
+                    .unwrap_or_default();
+                if cj_rads.is_empty() {
+                    if let Some(ref tbl) = cj5 {
+                        cj_rads = tbl.reverse_lookup_radicals(&cand_text);
                     }
+                }
+                if !cj_rads.is_empty() {
+                    meta.push(format!("{lbl_cj}:{}", cj_rads[0]));
                 }
                 if let Some(ref tbl) = st5 {
                     let rads = tbl.reverse_lookup_radicals(&cand_text);
@@ -3810,21 +3828,19 @@ impl EngineSession {
                 }
             }
             if found_chars.is_empty() {
-                if let Some(cj5) = rt.lookup_cin_table("Generic-cj5-hk-cin") {
-                    found_chars = lookup_cin(&cj5, raw_rad_keys);
-                }
-            }
-            if found_chars.is_empty() {
                 if let Some(cj) = rt.lookup_cin_table("Generic-cj-cin") {
                     found_chars = lookup_cin(&cj, raw_rad_keys);
                 }
             }
-            let cj = rt
-                .lookup_cin_table("Generic-cj5-hk-cin")
-                .or_else(|| rt.lookup_cin_table("Generic-cj-cin"));
-            let simp = rt
-                .lookup_cin_table("Generic-simplex5-hk-cin")
-                .or_else(|| rt.lookup_cin_table("Generic-simplex-cin"));
+            if found_chars.is_empty() {
+                if let Some(cj5) = rt.lookup_cin_table("Generic-cj5-hk-cin") {
+                    found_chars = lookup_cin(&cj5, raw_rad_keys);
+                }
+            }
+            let cj3 = rt.lookup_cin_table("Generic-cj-cin");
+            let cj5 = rt.lookup_cin_table("Generic-cj5-hk-cin");
+            let simp3 = rt.lookup_cin_table("Generic-simplex-cin");
+            let simp5 = rt.lookup_cin_table("Generic-simplex5-hk-cin");
             let lbl_yale = ui_loc.pick("耶魯", "耶鲁", "Yale");
             let lbl_cj = ui_loc.pick("倉頡", "仓颉", "Cangjie");
             let lbl_simp = ui_loc.pick("速成", "速成", "Quick");
@@ -3838,17 +3854,29 @@ impl EngineSession {
                         meta.push(format!("{}:{}", cin.localized_name(&rt.locale), rads[0]));
                     }
                 }
-                if let Some(ref tbl) = cj {
-                    let rads = tbl.reverse_lookup_radicals(&ch);
-                    if !rads.is_empty() {
-                        meta.push(format!("{lbl_cj}:{}", rads[0]));
+                let mut cj_rads = cj3
+                    .as_ref()
+                    .map(|t| t.reverse_lookup_radicals(&ch))
+                    .unwrap_or_default();
+                if cj_rads.is_empty() {
+                    if let Some(ref tbl) = cj5 {
+                        cj_rads = tbl.reverse_lookup_radicals(&ch);
                     }
                 }
-                if let Some(ref tbl) = simp {
-                    let rads = tbl.reverse_lookup_radicals(&ch);
-                    if !rads.is_empty() {
-                        meta.push(format!("{lbl_simp}:{}", rads[0]));
+                if !cj_rads.is_empty() {
+                    meta.push(format!("{lbl_cj}:{}", cj_rads[0]));
+                }
+                let mut simp_rads = simp3
+                    .as_ref()
+                    .map(|t| t.reverse_lookup_radicals(&ch))
+                    .unwrap_or_default();
+                if simp_rads.is_empty() {
+                    if let Some(ref tbl) = simp5 {
+                        simp_rads = tbl.reverse_lookup_radicals(&ch);
                     }
+                }
+                if !simp_rads.is_empty() {
+                    meta.push(format!("{lbl_simp}:{}", simp_rads[0]));
                 }
                 let mut has_canto_reading = false;
                 if ch.chars().count() == 1 {
@@ -9668,7 +9696,7 @@ go 哥
 
         let cj3 = CinTable::parse_str(
             "Generic-cj-cin",
-            "%gen_inp\n%ename Cangjie 3\n%cname 倉頡三代\n%endkey ?*#\n%keyname begin\no 人\nf 火\nn 弓\nh 竹\nv 女\na 日\n? ？\n* ＊\n# ＃\n%keyname end\n%chardef begin\n? ？\n* ＊\n* †\n# ＃\noaaf 罕\nof 伙\nonf 你\nohvf 係\nogf 焦\n%chardef end\n",
+            "%gen_inp\n%ename Cangjie 3\n%cname 倉頡三代\n%endkey ?*#\n%keyname begin\no 人\nf 火\nn 弓\nh 竹\nv 女\na 日\n? ？\n* ＊\n# ＃\n%keyname end\n%chardef begin\n? ？\n* ＊\n* †\n* §\n# ＃\noaaf 罕\nof 伙\nonf 你\nohvf 係\nogf 焦\n%chardef end\n",
         )
         .unwrap();
         let quick3 = CinTable::parse_str(
@@ -9722,8 +9750,8 @@ go 哥
         assert_eq!(qm.committed_text, "？", "Idle `?` in Cangjie 3 must commit ？ rather than wildcard-expanding");
         let star = sess.handle_ov_key(&mut rt, b'*' as u32, 0, "");
         assert!(
-            star.candidate_visible && star.candidates == vec!["＊", "†"],
-            "Idle `*` in Cangjie 3 must present [＊, †] rather than scanning all entries, got {:?}",
+            star.candidate_visible && star.candidates == vec!["＊", "§"],
+            "Idle `*` in Cangjie 3 (default BIG5-HKSCS) must present [＊, §] rather than scanning all entries, got {:?}",
             star.candidates
         );
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
@@ -12436,7 +12464,7 @@ abc 乙
 
         let cj5_cin = CinTable::parse_str(
             "Generic-cj5-hk-cin",
-            "%gen_inp\n%ename Cangjie5HK\n%tcname 倉頡五代（香港）\n%selkey 1234567890\n%keyname begin\na 日\n%keyname end\n%chardef begin\naa 日\naa 邨\naa 啲\naa 着\naa 𨋢\naa \u{2D957}\naa \u{32EB4}\naa 昌\naa 晶\naa 昍\naa 暑\naa 間\n%chardef end\n",
+            "%gen_inp\n%ename Cangjie5HK\n%tcname 倉頡五代（香港）\n%selkey 1234567890\n%keyname begin\na 日\n%keyname end\n%chardef begin\naa 日\naa 邨\naa 啲\naa 着\naa 𨋢\naa \u{2D957}\naa \u{32EB4}\naa 昌\naa 晶\naa 昍\naa 暑\naa 間\naa 晴\n%chardef end\n",
         )
         .unwrap();
 
@@ -12533,29 +12561,12 @@ abc 乙
         assert!(alpha_np.handled && alpha_np.committed_text.is_empty() && alpha_np.composing_text.ends_with('5'));
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
-        // 3. Issue #16: Generic-cj5-hk-cin `UseCharactersSupportedByEncoding` = "" vs "BIG5-HKSCS" vs "BIG-5",
+        // 3. Issue #16 + v1.0.27: Generic-cj5-hk-cin defaults `UseCharactersSupportedByEncoding` to
+        //    "BIG5-HKSCS" when unset, honors explicit "" (All Unicode) and "BIG-5" (CP950),
         //    plus universal Numpad '+' / '-' paging in Generic open candidate panel.
         assert!(rt.set_primary_input_method("Generic-cj5-hk-cin"));
-        // (a) Default "" -> all 12 items (incl. rare Ext-G/H `𭥗`, `𲺴`) and Numpad +/- paging works
-        for b in b"aa" {
-            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
-        }
-        let open_all = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
-        assert_eq!(open_all.all_candidates.len(), 12);
-        assert_eq!(open_all.page_count, 2);
-        let gen_p2 = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
-        assert_eq!(gen_p2.current_page, 1);
-        let gen_p1 = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
-        assert_eq!(gen_p1.current_page, 0);
-        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
-
-        // (b) "BIG5-HKSCS" -> keeps CP950 + HKSCS (`日`, `邨`, `啲`, `着`, `𨋢`, ... = 10 items), drops rare `𭥗`/`𲺴`
-        fs::write(
-            user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseCharactersSupportedByEncoding</key><string>BIG5-HKSCS</string></dict></plist>\n",
-        )
-        .unwrap();
-        rt.check_and_reload_config_if_needed(true, false);
+        // (a) Default (unset plist) -> "BIG5-HKSCS" keeps CP950 + HKSCS (`日`, `邨`, `啲`, `着`, `𨋢`, ... = 11 items),
+        //     drops rare Ext-G/H `𭥗`/`𲺴`, and Numpad +/- paging works across its 2 pages (selkey = 10/page).
         for b in b"aa" {
             sess.handle_ov_key(&mut rt, *b as u32, 0, "");
         }
@@ -12567,10 +12578,31 @@ abc 乙
         assert!(open_hkscs.all_candidates.contains(&"𨋢".to_string()));
         assert!(!open_hkscs.all_candidates.contains(&"\u{2D957}".to_string()));
         assert!(!open_hkscs.all_candidates.contains(&"\u{32EB4}".to_string()));
-        assert_eq!(open_hkscs.all_candidates.len(), 10);
+        assert_eq!(open_hkscs.all_candidates.len(), 11);
+        assert_eq!(open_hkscs.page_count, 2);
+        let gen_p2 = sess.handle_ov_key(&mut rt, b'+' as u32, MOD_NUMLOCK, "");
+        assert_eq!(gen_p2.current_page, 1);
+        let gen_p1 = sess.handle_ov_key(&mut rt, b'-' as u32, MOD_NUMLOCK, "");
+        assert_eq!(gen_p1.current_page, 0);
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
-        // (c) "BIG-5" -> keeps strictly CP950 (`日`, `昌`, `晶`, `昍`, `暑`, `間` = 6 items), hides HKSCS & rare
+        // (b) Explicit "" -> All Unicode (all 13 items incl. rare Ext-G/H `𭥗`, `𲺴`)
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseCharactersSupportedByEncoding</key><string></string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let open_all = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(open_all.all_candidates.len(), 13);
+        assert!(open_all.all_candidates.contains(&"\u{2D957}".to_string()));
+        assert!(open_all.all_candidates.contains(&"\u{32EB4}".to_string()));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // (c) "BIG-5" -> keeps strictly CP950 (`日`, `昌`, `晶`, `昍`, `暑`, `間`, `晴` = 7 items), hides HKSCS & rare
         fs::write(
             user_dir.join("com.keykeywin.KeyKey.Generic-cj5-hk-cin.plist"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseCharactersSupportedByEncoding</key><string>BIG-5</string></dict></plist>\n",
@@ -12586,7 +12618,7 @@ abc 乙
         assert!(!open_big5.all_candidates.contains(&"啲".to_string()));
         assert!(!open_big5.all_candidates.contains(&"𨋢".to_string()));
         assert!(!open_big5.all_candidates.contains(&"\u{2D957}".to_string()));
-        assert_eq!(open_big5.all_candidates.len(), 6);
+        assert_eq!(open_big5.all_candidates.len(), 7);
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         // 4. Generic live-compose Numpad +/- paging locks the live candidate panel cleanly
@@ -13353,6 +13385,174 @@ abc 乙
         let reset_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
         assert_eq!(reset_snap.candidates.first().map(String::as_str), Some("們"));
         assert!(!reset_snap.candidates.iter().any(|c| c == "家"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1027_cangjie3_primary_order_and_big5_hkscs_defaults() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_engine_v1027_cj3_hkscs_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        // 1. Default encoding isolation across built-in CJ/Quick vs non-CJ/Quick & custom .cin IDs
+        for id in [
+            "Generic-cj-cin",
+            "Generic-simplex-cin",
+            "Generic-cj5-hk-cin",
+            "Generic-simplex5-hk-cin",
+        ] {
+            assert!(is_builtin_cangjie_or_quick_module(id));
+            assert_eq!(GenericImConfig::defaults_for(id).use_encoding, "BIG5-HKSCS");
+        }
+        assert!(!GenericImConfig::defaults_for("Generic-simplex-cin").use_dynamic_frequency);
+        assert!(GenericImConfig::defaults_for("Generic-simplex5-hk-cin").use_dynamic_frequency);
+        for id in [
+            "Generic-Relaxhk-cin",
+            "Generic-NewYale-cin",
+            "Generic-stroke5-cin",
+            "Generic-MyCustomCj-cin",
+            "Generic-MyCustomSimplex-cin",
+            "Generic-HK-cin",
+        ] {
+            assert!(!is_builtin_cangjie_or_quick_module(id));
+            assert_eq!(GenericImConfig::defaults_for(id).use_encoding, "");
+        }
+
+        let cj3 = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie 3\n%cname 倉頡三代\n%selkey 123456789\n%keyname begin\na 日\nd 木\ne 水\nh 竹\nj 十\nl 中\nm 一\nr 口\nt 廿\nv 女\nw 田\ny 卜\n%keyname end\n%chardef begin\naa 昌\naa 邨\naa \u{2D957}\ndlwv 樓\nmwyl 面\nrhhe 嚟\njjyt 𨋢\n%chardef end\n",
+        )
+        .unwrap();
+        let quick3 = CinTable::parse_str(
+            "Generic-simplex-cin",
+            "%gen_inp\n%ename Quick 3\n%cname 速成三代\n%selkey 123456789\n%keyname begin\na 日\nd 木\ne 水\nh 竹\ni 戈\nj 十\nl 中\nm 一\nr 口\nt 廿\nv 女\n%keyname end\n%chardef begin\nhi 凡\nhi 鬼\ndv 樓\nml 面\nre 嚟\njt 𨋢\njt \u{2D957}\n%chardef end\n",
+        )
+        .unwrap();
+        let cj5 = CinTable::parse_str(
+            "Generic-cj5-hk-cin",
+            "%gen_inp\n%ename Cangjie 5 (HK)\n%cname 倉頡五代（香港）\n%selkey 123456789\n%keyname begin\na 日\nd 木\nl 中\nm 一\ns 尸\nv 女\nw 田\n%keyname end\n%chardef begin\ndllv 樓\ndlav 樓\nmwsl 面\naa 昌\naa \u{2D957}\n%chardef end\n",
+        )
+        .unwrap();
+        let quick5 = CinTable::parse_str(
+            "Generic-simplex5-hk-cin",
+            "%gen_inp\n%ename Quick 5 (HK)\n%cname 速成五代（香港）\n%selkey 123456789\n%keyname begin\na 日\nj 十\nt 廿\n%keyname end\n%chardef begin\naa 昌\naa \u{2D957}\njt 𨋢\n%chardef end\n",
+        )
+        .unwrap();
+
+        let bpmf_cin = CinTable::parse_str(
+            "Mandarin-bpmf-cin",
+            "%gen_inp\n%ename BPMF\n%selkey 123456789\n%keyname begin\ns ㄋ\n%keyname end\n%chardef begin\ns 你\n%chardef end\n",
+        )
+        .unwrap();
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.27-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![bpmf_cin, cj3, quick3, cj5, quick5],
+            canned_messages_xml:
+                "<plist><dict><key>CannedMessages</key><array></array></dict></plist>".to_string(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string()).unwrap();
+
+        // 2. available_input_methods lists Quick 3 & Cangjie 3 strictly ahead of Quick 5 & Cangjie 5 HK
+        let ids: Vec<String> = rt
+            .available_input_methods()
+            .into_iter()
+            .map(|m| m.identifier)
+            .collect();
+        let idx_q3 = ids.iter().position(|id| id == "Generic-simplex-cin").unwrap();
+        let idx_cj3 = ids.iter().position(|id| id == "Generic-cj-cin").unwrap();
+        let idx_q5 = ids.iter().position(|id| id == "Generic-simplex5-hk-cin").unwrap();
+        let idx_cj5 = ids.iter().position(|id| id == "Generic-cj5-hk-cin").unwrap();
+        assert!(idx_q3 < idx_cj3 && idx_cj3 < idx_q5 && idx_q5 < idx_cj5);
+
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 3. Under default no-plist BIG5-HKSCS, CJ3 composes classic codes + HK chars and hides Ext-F 𭥗
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        for &(code, want) in &[("dlwv", "樓"), ("mwyl", "面"), ("rhhe", "嚟"), ("jjyt", "𨋢")] {
+            for b in code.bytes() {
+                sess.handle_ov_key(&mut rt, b as u32, 0, "");
+            }
+            let r = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+            assert_eq!(r.committed_text, want, "CJ3 {code} must commit {want}");
+        }
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let cj3_aa = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(cj3_aa.all_candidates, vec!["昌".to_string(), "邨".to_string()]);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 4. Explicit "" overrides CJ3 back to All Unicode (restoring 𭥗)
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-cj-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseCharactersSupportedByEncoding</key><string></string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"aa" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let cj3_all = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(cj3_all.all_candidates.contains(&"\u{2D957}".to_string()));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 5. Quick 3 defaults to BIG5-HKSCS (jt commits 𨋢 directly after filtering 𭥗; hi #1 == 凡)
+        assert!(rt.set_primary_input_method("Generic-simplex-cin"));
+        sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+        let q3_hi = sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        assert_eq!(q3_hi.candidates.first().map(String::as_str), Some("凡"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        let q3_jt = sess.handle_ov_key(&mut rt, b't' as u32, 0, "");
+        assert_eq!(q3_jt.committed_text, "𨋢");
+
+        // 6. CJ5 HK still works cleanly (`dllv`/`dlav` -> `樓`, `mwsl` -> `面`) under default BIG5-HKSCS
+        assert!(rt.set_primary_input_method("Generic-cj5-hk-cin"));
+        for &(code, want) in &[("dllv", "樓"), ("dlav", "樓"), ("mwsl", "面")] {
+            for b in code.bytes() {
+                sess.handle_ov_key(&mut rt, b as u32, 0, "");
+            }
+            let r = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+            assert_eq!(r.committed_text, want, "CJ5 HK {code} must commit {want}");
+        }
+
+        // 7. OneKey fallback (`cdlwv` from SmartCantonese) prefers CJ3 ahead of CJ5 HK -> finds `樓`
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>SmartCantonese</string><key>OneKeyTriggerKey</key><string>`</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        let mut ok_res = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"cdlwv" {
+            ok_res = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(
+            ok_res.candidates.iter().any(|c| c.starts_with('樓')),
+            "OneKey `cdlwv` must resolve CJ3 樓, got {:?}",
+            ok_res.candidates
+        );
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         sess.deactivate(&mut rt);

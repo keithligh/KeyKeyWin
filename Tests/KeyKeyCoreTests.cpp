@@ -5040,9 +5040,11 @@ int main(int argc, char* argv[]) {
             for (char ch : std::string("hqi")) {
                 s35->handleOVKey(static_cast<uint32_t>(ch), 0);
             }
-            s35->handleOVKey(OVKeyCode::Space, 0);
-            KeyKeyStepResult cjWo = s35->handleOVKey('1', 0);
-            Expect(cjWo.committedText == L"\u6211", "Section 35b: Cangjie 5 HK hqi + Space + 1 commits 我");
+            KeyKeyStepResult cjWo = s35->handleOVKey(OVKeyCode::Space, 0);
+            if (cjWo.committedText.empty() && cjWo.candidateVisible) {
+                cjWo = s35->handleOVKey('1', 0);
+            }
+            Expect(cjWo.committedText == L"\u6211", "Section 35b: Cangjie 5 HK hqi + Space commits 我");
             Expect(cjWo.candidateVisible &&
                        hasCandidate(cjWo.candidates, L"\u54CB") &&
                        hasCandidate(cjWo.candidates, L"\u5011") &&
@@ -5207,7 +5209,8 @@ int main(int argc, char* argv[]) {
                 s35->handleOVKey(OVKeyCode::Esc, 0);
             }
 
-            // 35c. OneKey `chda` surfaces HK Cangjie 5 + Quick 5 + Cantonese Yale metadata (not Mandarin-only fallback).
+            // 35c. OneKey `chda` surfaces Cangjie 3 (fallback Gen 5) + Quick 3 + Cantonese Yale metadata,
+            //      and OneKey `cdlwv` from SmartCantonese resolves classic Cangjie 3 `樓`.
             s35->handleOVKey('`', 0);
             KeyKeyStepResult okC;
             for (char ch : std::string("chda")) {
@@ -5217,7 +5220,18 @@ int main(int argc, char* argv[]) {
                    okC.candidates[0].find(L"\u9999") == 0 &&
                    okC.candidates[0].find(L"\u5009\u9821:\u7AF9\u6728\u65E5") != std::wstring::npos &&
                    okC.candidates[0].find(L"\u8036\u9B6F:") != std::wstring::npos,
-                   "Section 35c: OneKey `chda` lists 香 with HK Cangjie 5 and Cantonese Yale reading metadata");
+                   "Section 35c: OneKey `chda` lists 香 with Cangjie and Cantonese Yale reading metadata");
+            s35->handleOVKey(OVKeyCode::Esc, 0);
+
+            Expect(rt35.setPrimaryInputMethod("SmartCantonese"), "Section 35c-2: Switch to SmartCantonese for OneKey CJ3 fallback");
+            s35->handleOVKey('`', 0);
+            KeyKeyStepResult okCj3;
+            for (char ch : std::string("cdlwv")) {
+                okCj3 = s35->handleOVKey(static_cast<uint32_t>(ch), 0);
+            }
+            Expect(okCj3.candidateVisible && !okCj3.candidates.empty() &&
+                   okCj3.candidates[0].find(L"\u6A13") == 0,
+                   "Section 35c-2: OneKey `cdlwv` falls back to Cangjie 3 first and surfaces 樓");
             s35->handleOVKey(OVKeyCode::Esc, 0);
         }
 
@@ -5367,6 +5381,101 @@ int main(int argc, char* argv[]) {
             auto cj5HkscsAa = queryGenericCands("Generic-cj5-hk-cin", "BIG5-HKSCS", "aa");
             Expect(containsCand(cj5HkscsAa, L"\u660C") && !containsCand(cj5HkscsAa, L"\U0002D957"),
                    "Section 37d: Cangjie 5 HK 'aa' under BIG5-HKSCS keeps 昌 and filters rare Ext-F 𭥗");
+
+            // 37e. v1.0.27: availableInputMethods orders Quick 3 / Cangjie 3 ahead of Quick 5 / Cangjie 5 HK;
+            //      no-plist default on all 4 built-in CJ/Quick modules is BIG5-HKSCS; Quick 3 HKSCS backfill
+            //      covers Plane-2 HK chars while preserving hi #1 == 凡; explicit "" restores All Unicode.
+            {
+                auto ims37 = rt37.availableInputMethods();
+                auto findImIdx = [&](const std::string& id) -> int {
+                    for (size_t i = 0; i < ims37.size(); ++i) {
+                        if (ims37[i].identifier == id) return static_cast<int>(i);
+                    }
+                    return -1;
+                };
+                int idxQ3 = findImIdx("Generic-simplex-cin");
+                int idxCj3 = findImIdx("Generic-cj-cin");
+                int idxQ5 = findImIdx("Generic-simplex5-hk-cin");
+                int idxCj5 = findImIdx("Generic-cj5-hk-cin");
+                Expect(idxQ3 >= 0 && idxCj3 > idxQ3 && idxQ5 > idxCj3 && idxCj5 > idxQ5,
+                       "Section 37e: availableInputMethods orders Quick 3 / Cangjie 3 ahead of Quick 5 / Cangjie 5 HK");
+
+                auto queryGenericCandsNoPlist = [&](const std::string& imId, const std::string& keys) {
+                    std::filesystem::path subUser = c37User / ("noplist_" + imId + "_" + keys);
+                    std::filesystem::create_directories(subUser, ec);
+                    {
+                        std::ofstream pfs(subUser / "com.keykeywin.KeyKey.plist", std::ios::binary);
+                        pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                            << "<plist version=\"1.0\"><dict>\n"
+                            << "  <key>PrimaryInputMethod</key><string>" << imId << "</string>\n"
+                            << "</dict></plist>\n";
+                    }
+                    KeyKeyEngineRuntime rtDef(dataDir, subUser.wstring(), "zh_HK", false);
+                    auto sesDef = rtDef.createSession();
+                    sesDef->activate();
+                    KeyKeyStepResult step;
+                    for (char ch : keys) {
+                        step = sesDef->handleOVKey(static_cast<uint32_t>(static_cast<unsigned char>(ch)), 0);
+                    }
+                    if (!step.candidateVisible && step.composingText.size() > 0) {
+                        step = sesDef->handleOVKey(OVKeyCode::Space, 0);
+                    }
+                    std::vector<std::wstring> out = step.allCandidates;
+                    if (out.empty() && !step.committedText.empty()) {
+                        out.push_back(step.committedText);
+                    }
+                    sesDef->deactivate();
+                    return out;
+                };
+
+                // Default no-plist on Quick 5 HK & CJ5 HK matches BIG5-HKSCS (strictly smaller than explicit "")
+                auto q5DefAa = queryGenericCandsNoPlist("Generic-simplex5-hk-cin", "aa");
+                Expect(q5DefAa.size() == q5HkscsAa.size() && q5AllAa.size() > q5DefAa.size(),
+                       "Section 37e: Quick 5 HK no-plist defaults to BIG5-HKSCS while explicit '' yields All Unicode");
+                auto cj5DefAa = queryGenericCandsNoPlist("Generic-cj5-hk-cin", "aa");
+                auto cj5AllAa = queryGenericCands("Generic-cj5-hk-cin", "", "aa");
+                Expect(containsCand(cj5DefAa, L"\u660C") && !containsCand(cj5DefAa, L"\U0002D957") &&
+                           cj5AllAa.size() > cj5DefAa.size(),
+                       "Section 37e: Cangjie 5 HK no-plist defaults to BIG5-HKSCS and explicit '' restores All Unicode");
+                auto cj5Dllv = queryGenericCandsNoPlist("Generic-cj5-hk-cin", "dllv");
+                auto cj5Dlav = queryGenericCandsNoPlist("Generic-cj5-hk-cin", "dlav");
+                auto cj5Mwsl = queryGenericCandsNoPlist("Generic-cj5-hk-cin", "mwsl");
+                Expect(containsCand(cj5Dllv, L"\u6A13") && containsCand(cj5Dlav, L"\u6A13") &&
+                           containsCand(cj5Mwsl, L"\u9762"),
+                       "Section 37e: Cangjie 5 HK composes dllv/dlav -> 樓 and mwsl -> 面 under default BIG5-HKSCS");
+
+                // Default no-plist on Cangjie 3 (classic codes + HK chars + HKSCS filter on `oo` which has rare Ext-B 𠆧/𠓜)
+                auto cj3Dlwv = queryGenericCandsNoPlist("Generic-cj-cin", "dlwv");
+                auto cj3Mwyl = queryGenericCandsNoPlist("Generic-cj-cin", "mwyl");
+                auto cj3Rhhe = queryGenericCandsNoPlist("Generic-cj-cin", "rhhe");
+                auto cj3Jjyt = queryGenericCandsNoPlist("Generic-cj-cin", "jjyt");
+                auto cj3DefOo = queryGenericCandsNoPlist("Generic-cj-cin", "oo");
+                auto cj3AllOo = queryGenericCands("Generic-cj-cin", "", "oo");
+                Expect(containsCand(cj3Dlwv, L"\u6A13") && containsCand(cj3Mwyl, L"\u9762") &&
+                           containsCand(cj3Rhhe, L"\u569F") && containsCand(cj3Jjyt, L"\U000282E2") &&
+                           cj3AllOo.size() > cj3DefOo.size(),
+                       "Section 37e: Cangjie 3 no-plist defaults to BIG5-HKSCS and composes dlwv->樓, mwyl->面, rhhe->嚟, jjyt->𨋢");
+
+                // Default no-plist on Quick 3 (classic slot preservation + backfilled Plane-2 HK chars + HKSCS filter)
+                auto q3Hi = queryGenericCandsNoPlist("Generic-simplex-cin", "hi");
+                auto q3Dv = queryGenericCandsNoPlist("Generic-simplex-cin", "dv");
+                auto q3Ml = queryGenericCandsNoPlist("Generic-simplex-cin", "ml");
+                auto q3Re = queryGenericCandsNoPlist("Generic-simplex-cin", "re");
+                auto q3Jt = queryGenericCandsNoPlist("Generic-simplex-cin", "jt");
+                auto q3Rv = queryGenericCandsNoPlist("Generic-simplex-cin", "rv");
+                auto q3Ru = queryGenericCandsNoPlist("Generic-simplex-cin", "ru");
+                auto q3Be = queryGenericCandsNoPlist("Generic-simplex-cin", "be");
+                auto q3Rl = queryGenericCandsNoPlist("Generic-simplex-cin", "rl");
+                auto q3DefAa = queryGenericCandsNoPlist("Generic-simplex-cin", "aa");
+                auto q3AllAa = queryGenericCands("Generic-simplex-cin", "", "aa");
+                Expect(!q3Hi.empty() && q3Hi[0] == L"\u51E1" &&
+                           containsCand(q3Dv, L"\u6A13") && containsCand(q3Ml, L"\u9762") &&
+                           containsCand(q3Re, L"\u569F") && containsCand(q3Jt, L"\U000282E2") &&
+                           containsCand(q3Rv, L"\U00020D71") && containsCand(q3Ru, L"\U000210C1") &&
+                           containsCand(q3Be, L"\U0002512B") && containsCand(q3Rl, L"\U00020BB6") &&
+                           q3AllAa.size() > q3DefAa.size(),
+                       "Section 37e: Quick 3 preserves hi #1 == 凡, backfills Plane-2 HK chars (𨋢/𠵱/𡃁/𥄫/𠮶), and defaults to BIG5-HKSCS");
+            }
         }
 
         s37->clearComposition();
