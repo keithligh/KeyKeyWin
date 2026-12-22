@@ -677,6 +677,62 @@ namespace KeyKeyPreferences
                     {
                         throw new Exception("Clearing a corrupt hand-edited CustomAssociatedPhrases.txt on disk did not remove the file.");
                     }
+
+                    // < 4 MiB UTF-16LE CJK input that expands past 4 MiB normalized UTF-8 must be rejected cleanly.
+                    {
+                        var bigSb = new StringBuilder(5500 * 276);
+                        string tailPrefix = new string('\u6587', 15);
+                        for (int h = 0; h < 5500; ++h)
+                        {
+                            bigSb.Append((char)(0x4E00 + h));
+                            bigSb.Append('\t');
+                            for (int t = 0; t < 16; ++t)
+                            {
+                                if (t > 0) bigSb.Append(',');
+                                bigSb.Append(tailPrefix);
+                                bigSb.Append((char)(0x4E00 + t));
+                            }
+                            bigSb.Append('\n');
+                        }
+                        byte[] u16Preamble = new UnicodeEncoding(false, true).GetPreamble();
+                        byte[] u16Body = new UnicodeEncoding(false, false).GetBytes(bigSb.ToString());
+                        byte[] u16Oversized = new byte[u16Preamble.Length + u16Body.Length];
+                        Buffer.BlockCopy(u16Preamble, 0, u16Oversized, 0, u16Preamble.Length);
+                        Buffer.BlockCopy(u16Body, 0, u16Oversized, u16Preamble.Length, u16Body.Length);
+                        if (u16Oversized.Length >= PlistStore.CustomAssociatedPhrasesMaxBytes)
+                            throw new Exception("Test fixture unexpectedly exceeded 4 MiB raw input size: " + u16Oversized.Length);
+                        if (PlistStore.TryParseCustomAssociatedPhrasesBytes(u16Oversized, out normOut, out hCnt, out tCnt, out parseErr))
+                            throw new Exception("TryParseCustomAssociatedPhrasesBytes accepted UTF-16LE input whose normalized UTF-8 exceeds 4 MiB.");
+                    }
+
+                    // Empty-save deletion succeeds when absent, propagates persistent lock failure, and deletes once unlocked.
+                    PlistStore.SaveCustomAssociatedPhrasesAtomic(isolatedDir, string.Empty);
+                    PlistStore.SaveCustomAssociatedPhrasesAtomic(isolatedDir, "\u6211\t\u5011\n");
+                    bool threwLockedDelete = false;
+                    using (var lockStream = new FileStream(customOnDisk, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        try
+                        {
+                            PlistStore.SaveCustomAssociatedPhrasesAtomic(isolatedDir, string.Empty);
+                        }
+                        catch (IOException)
+                        {
+                            threwLockedDelete = true;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            threwLockedDelete = true;
+                        }
+                    }
+                    if (!threwLockedDelete || !File.Exists(customOnDisk))
+                    {
+                        throw new Exception("SaveCustomAssociatedPhrasesAtomic swallowed locked deletion error or unexpectedly deleted locked file.");
+                    }
+                    PlistStore.SaveCustomAssociatedPhrasesAtomic(isolatedDir, string.Empty);
+                    if (File.Exists(customOnDisk))
+                    {
+                        throw new Exception("SaveCustomAssociatedPhrasesAtomic did not delete unlocked CustomAssociatedPhrases.txt.");
+                    }
                     try { File.Delete(cp950Path); } catch { }
                 }
 

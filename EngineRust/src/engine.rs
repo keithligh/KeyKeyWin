@@ -496,6 +496,12 @@ pub fn parse_custom_associated_phrases_str(content: &str) -> BTreeMap<String, Ve
     map
 }
 
+enum CustomAssocFileLoad {
+    Loaded(BTreeMap<String, Vec<String>>),
+    Missing,
+    TransientReadError,
+}
+
 pub struct EngineRuntime {
     data_dir: PathBuf,
     user_dir: PathBuf,
@@ -512,6 +518,7 @@ pub struct EngineRuntime {
     user_canned_stamp: Option<(u64, u64)>,
     user_canned_txt_stamp: Option<(u64, u64)>,
     custom_assoc_stamp: Option<(u64, u64)>,
+    custom_assoc_retry_pending: bool,
     custom_assoc: BTreeMap<String, Vec<String>>,
     last_reload_check_tick: u64,
     last_tracked_module_id: String,
@@ -576,8 +583,13 @@ impl EngineRuntime {
         let user_canned_txt_stamp =
             win_ffi::file_write_stamp(&user_dir.join("UserCannedMessages.txt"));
         let custom_assoc_path = user_dir.join(CUSTOM_ASSOC_FILENAME);
-        let custom_assoc_stamp = win_ffi::file_write_stamp(&custom_assoc_path);
-        let custom_assoc = Self::load_custom_associated_phrases_file(&custom_assoc_path);
+        let raw_custom_assoc_stamp = win_ffi::file_write_stamp(&custom_assoc_path);
+        let (custom_assoc_stamp, custom_assoc, custom_assoc_retry_pending) =
+            match Self::load_custom_associated_phrases_file(&custom_assoc_path) {
+                CustomAssocFileLoad::Loaded(map) => (raw_custom_assoc_stamp, map, false),
+                CustomAssocFileLoad::Missing => (None, BTreeMap::new(), false),
+                CustomAssocFileLoad::TransientReadError => (None, BTreeMap::new(), true),
+            };
 
         let mut rt = Self {
             data_dir,
@@ -595,6 +607,7 @@ impl EngineRuntime {
             user_canned_stamp,
             user_canned_txt_stamp,
             custom_assoc_stamp,
+            custom_assoc_retry_pending,
             custom_assoc,
             last_reload_check_tick: 0,
             last_tracked_module_id: String::new(),
@@ -892,17 +905,32 @@ impl EngineRuntime {
         )
     }
 
-    fn load_custom_associated_phrases_file(path: &Path) -> BTreeMap<String, Vec<String>> {
-        let Ok(meta) = fs::metadata(path) else {
-            return BTreeMap::new();
+    fn load_custom_associated_phrases_file(path: &Path) -> CustomAssocFileLoad {
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return CustomAssocFileLoad::Missing;
+            }
+            Err(_) => {
+                return CustomAssocFileLoad::TransientReadError;
+            }
         };
         if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_ASSOC_BYTES as u64 {
-            return BTreeMap::new();
+            return CustomAssocFileLoad::Loaded(BTreeMap::new());
         }
-        let Ok(bytes) = fs::read(path) else {
-            return BTreeMap::new();
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return CustomAssocFileLoad::Missing;
+            }
+            Err(_) => {
+                return CustomAssocFileLoad::TransientReadError;
+            }
         };
-        parse_custom_associated_phrases_bytes(&bytes).unwrap_or_default()
+        if bytes.is_empty() || bytes.len() > MAX_CUSTOM_ASSOC_BYTES {
+            return CustomAssocFileLoad::Loaded(BTreeMap::new());
+        }
+        CustomAssocFileLoad::Loaded(parse_custom_associated_phrases_bytes(&bytes).unwrap_or_default())
     }
 
     pub fn lookup_associated_tails(&self, head_char: &str) -> Vec<String> {
@@ -1001,7 +1029,8 @@ impl EngineRuntime {
 
         let custom_assoc_path = self.user_dir.join(CUSTOM_ASSOC_FILENAME);
         let cur_custom_assoc_stamp = win_ffi::file_write_stamp(&custom_assoc_path);
-        let custom_assoc_changed = cur_custom_assoc_stamp != self.custom_assoc_stamp;
+        let custom_assoc_changed =
+            self.custom_assoc_retry_pending || cur_custom_assoc_stamp != self.custom_assoc_stamp;
 
         let prev_locale = self.locale.clone();
         let appearance_updated = loader_changed
@@ -1024,8 +1053,23 @@ impl EngineRuntime {
                 .unwrap_or_else(|e| e.into_inner()) = None;
         }
         if custom_assoc_changed || force || signaled {
-            self.custom_assoc_stamp = cur_custom_assoc_stamp;
-            self.custom_assoc = Self::load_custom_associated_phrases_file(&custom_assoc_path);
+            match Self::load_custom_associated_phrases_file(&custom_assoc_path) {
+                CustomAssocFileLoad::Loaded(map) => {
+                    self.custom_assoc_stamp = cur_custom_assoc_stamp;
+                    self.custom_assoc = map;
+                    self.custom_assoc_retry_pending = false;
+                }
+                CustomAssocFileLoad::Missing => {
+                    self.custom_assoc_stamp = None;
+                    self.custom_assoc.clear();
+                    self.custom_assoc_retry_pending = false;
+                }
+                CustomAssocFileLoad::TransientReadError => {
+                    // Preserve currently loaded custom phrases and leave retry pending until
+                    // the transient read lock clears or the file is deleted.
+                    self.custom_assoc_retry_pending = true;
+                }
+            }
         }
 
         // Cross-process DEF-002 epoch sync for SmartMandarinUserData.db (phrases, bigrams, generic MRU order)
@@ -13245,6 +13289,63 @@ abc 乙
             csv_parsed,
             "Normalized custom associated-phrase output must round-trip idempotently"
         );
+
+        // 3b. Transient Windows exclusive lock (share_mode(0)): preserve currently loaded
+        //     custom phrases instead of wiping them, leave retry pending, and auto-load on
+        //     the next non-forced stamp poll once the lock clears (both on live poll and init).
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            fs::write(&custom_path, "我\t們,國,家,園\n".as_bytes()).unwrap();
+            let excl_lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&custom_path)
+                .unwrap();
+
+            // Non-forced stamp poll while locked preserves prior ["家", "國"] and keeps retry pending.
+            let _ = rt.check_and_reload_config_stamps_now(false);
+            assert!(rt.custom_assoc_retry_pending);
+            let locked_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+            assert_eq!(&locked_snap.candidates[..3], &["家", "國", "們"]);
+            sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+            // New runtime initialized while locked starts empty with retry pending (never latches stamp).
+            let mut rt_init_locked = EngineRuntime::initialize(
+                rt.data_dir.clone(),
+                user_dir.clone(),
+                "zh_HK".to_string(),
+            )
+            .unwrap();
+            assert!(rt_init_locked.custom_assoc.is_empty());
+            assert!(rt_init_locked.custom_assoc_retry_pending);
+
+            // Release lock WITHOUT rewriting the file: non-forced stamp poll must retry and load new tails.
+            drop(excl_lock);
+            assert!(rt.check_and_reload_config_stamps_now(false));
+            assert!(!rt.custom_assoc_retry_pending);
+            let retried_snap = commit_cj(&mut sess, &mut rt, "hqi", "我");
+            assert_eq!(&retried_snap.candidates[..4], &["們", "國", "家", "園"]);
+            sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+            assert!(!rt.check_and_reload_config_stamps_now(false));
+
+            assert!(rt_init_locked.check_and_reload_config_stamps_now(false));
+            assert!(!rt_init_locked.custom_assoc_retry_pending);
+            assert_eq!(
+                rt_init_locked.custom_assoc.get("我").map(|v| v.as_slice()),
+                Some(
+                    &[
+                        "們".to_string(),
+                        "國".to_string(),
+                        "家".to_string(),
+                        "園".to_string(),
+                    ][..]
+                )
+            );
+            assert!(!rt_init_locked.check_and_reload_config_stamps_now(false));
+        }
 
         // 4. Deleting CustomAssociatedPhrases.txt + reload immediately restores pure built-in mode.
         fs::remove_file(&custom_path).unwrap();

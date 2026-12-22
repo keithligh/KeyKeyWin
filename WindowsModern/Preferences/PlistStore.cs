@@ -767,7 +767,14 @@ namespace KeyKeyPreferences
                 return false;
             }
 
-            normalizedUtf8 = sb.ToString();
+            string candidateUtf8 = sb.ToString();
+            if (Encoding.UTF8.GetByteCount(candidateUtf8) > CustomAssociatedPhrasesMaxBytes)
+            {
+                error = "The custom associated-phrase file exceeds the 4 MiB normalized UTF-8 size limit.";
+                return false;
+            }
+
+            normalizedUtf8 = candidateUtf8;
             headCount = totalHeads;
             tailCount = totalTails;
             return true;
@@ -811,12 +818,40 @@ namespace KeyKeyPreferences
             string path = PathForCustomAssociatedPhrases(userDir);
             if (string.IsNullOrWhiteSpace(normalizedUtf8))
             {
-                try
+                for (int attempt = 0; attempt <= 10; ++attempt)
                 {
-                    if (File.Exists(path))
+                    try
+                    {
+                        if (!File.Exists(path))
+                            return;
                         File.Delete(path);
+                        return;
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        return;
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                        return;
+                    }
+                    catch (IOException)
+                    {
+                        if (!File.Exists(path))
+                            return;
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (!File.Exists(path))
+                            return;
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
                 }
-                catch { }
                 return;
             }
 
