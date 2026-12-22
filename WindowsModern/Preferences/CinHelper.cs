@@ -804,9 +804,16 @@ namespace KeyKeyPreferences
                 if (!doc.Strings.ContainsKey("UseOverrideTable")) doc.SetString("UseOverrideTable", string.Empty);
                 if (!doc.Strings.ContainsKey("UseCharactersSupportedByEncoding")) doc.SetString("UseCharactersSupportedByEncoding", string.Empty);
             }
-            if (isStroke5 && !doc.Strings.ContainsKey("UseNumpadStrokeKeys"))
+            if (isStroke5)
             {
-                doc.SetBool("UseNumpadStrokeKeys", false);
+                if (!doc.Strings.ContainsKey("UseNumpadStrokeKeys"))
+                {
+                    doc.SetBool("UseNumpadStrokeKeys", false);
+                }
+                if (!doc.Strings.ContainsKey("UseUiojklStrokeKeys"))
+                {
+                    doc.SetBool("UseUiojklStrokeKeys", false);
+                }
             }
             return doc;
         }

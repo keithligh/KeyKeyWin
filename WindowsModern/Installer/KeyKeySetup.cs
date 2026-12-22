@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.24.0")]
-[assembly: AssemblyFileVersion("1.0.24.0")]
-[assembly: AssemblyInformationalVersion("1.0.24-win11-2026")]
+[assembly: AssemblyVersion("1.0.25.0")]
+[assembly: AssemblyFileVersion("1.0.25.0")]
+[assembly: AssemblyInformationalVersion("1.0.25-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.24";
+        public const string ReleaseVersion = "1.0.25";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKPL2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";

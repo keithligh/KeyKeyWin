@@ -71,6 +71,7 @@ namespace KeyKeyPreferences
         private ComboBox _cmbReverseLookup;
         private ComboBox _cmbUiLang;
         private CheckBox _chkAssociatedPhrase;
+        private bool _syncingAssociatedPhrase;
         private bool _populatingModules;
 
         // Cantonese controls
@@ -119,6 +120,7 @@ namespace KeyKeyPreferences
         private CheckBox _chkSimplexClearOnError;
         private ComboBox _cmbSimplexPunctStyle;
         private ComboBox _cmbSimplexCharSet;
+        private CheckBox _chkCjSimplexAssociatedPhrase;
         private bool _loadingCjSimplex;
 
         // Generic tab controls (Screenshot 2)
@@ -140,6 +142,8 @@ namespace KeyKeyPreferences
         private TextBox _txtGenMatchOne;
         private TextBox _txtGenMatchMore;
         private GroupBox _grpGenStroke5Numpad;
+        private CheckBox _chkGenStroke5Uiojkl;
+        private Label _lblGenStroke5UiojklHint;
         private CheckBox _chkGenStroke5Numpad;
         private Label _lblGenStroke5NumpadHint;
         private bool _stroke5NumpadVisible;
@@ -1774,6 +1778,22 @@ namespace KeyKeyPreferences
             _chkCtrlBackslash = new CheckBox { Text = T("使用 Ctrl + \\ 切換輸入法", "使用 Ctrl + \\ 切换输入法", "Ctrl + \\ switches Input Method"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
             _chkShowNotify = new CheckBox { Text = T("切換模式時顯示提示視窗", "切换模式时显示提示窗口", "Show mode-switch notify window"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
             _chkAssociatedPhrase = new CheckBox { Text = T("啟用聯想詞", "启用联想词", "Enable Associated Phrases"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
+            _chkAssociatedPhrase.CheckedChanged += (s, e) =>
+            {
+                if (_syncingAssociatedPhrase || _chkCjSimplexAssociatedPhrase == null) return;
+                _syncingAssociatedPhrase = true;
+                try
+                {
+                    if (_chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked)
+                    {
+                        _chkCjSimplexAssociatedPhrase.Checked = _chkAssociatedPhrase.Checked;
+                    }
+                }
+                finally
+                {
+                    _syncingAssociatedPhrase = false;
+                }
+            };
             _chkSimplified = new CheckBox { Text = T("輸出簡體中文", "输出简体中文", "Output Simplified Chinese"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
 
             toggleGrid.Controls.Add(_chkShiftToggle, 0, 0);
@@ -2341,6 +2361,29 @@ namespace KeyKeyPreferences
             };
             AddRow(simGrid, T("輸出字元集範圍：", "输出字符集范围：", "Character Set:"), _cmbSimplexCharSet);
 
+            _chkCjSimplexAssociatedPhrase = new CheckBox
+            {
+                Text = T("啟用聯想詞（選字後按 Shift + 1–9 選詞）", "启用联想词（选字后按 Shift + 1–9 选词）", "Enable Associated Phrases (Shift + 1-9)"),
+                AutoSize = true
+            };
+            _chkCjSimplexAssociatedPhrase.CheckedChanged += (s, e) =>
+            {
+                if (_syncingAssociatedPhrase || _chkAssociatedPhrase == null) return;
+                _syncingAssociatedPhrase = true;
+                try
+                {
+                    if (_chkAssociatedPhrase.Checked != _chkCjSimplexAssociatedPhrase.Checked)
+                    {
+                        _chkAssociatedPhrase.Checked = _chkCjSimplexAssociatedPhrase.Checked;
+                    }
+                }
+                finally
+                {
+                    _syncingAssociatedPhrase = false;
+                }
+            };
+            AddRow(simGrid, null, _chkCjSimplexAssociatedPhrase);
+
             _grpSimplex.Controls.Add(simGrid);
             stack.Controls.Add(_grpSimplex, 0, 3);
 
@@ -2534,10 +2577,10 @@ namespace KeyKeyPreferences
             };
             rightPanel.Controls.Add(_lblGenericSubtitle, 0, 1);
 
-            // Contextual Group (visible only for Generic-stroke5-cin): G6 One-Handed Numpad Mode
+            // Contextual Group (visible only for Generic-stroke5-cin): Right-hand UIOJKL & G6 One-Handed Numpad Mode
             _grpGenStroke5Numpad = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("數字小鍵盤單手操作（G6 模式）", "数字小键盘单手操作（G6 模式）", "One-Handed Numpad Mode (G6 Style)"),
+                Text = T("五筆畫鍵位與小鍵盤模式", "五笔画键位与小键盘模式", "5-Stroke Keymap && Numpad Options"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
@@ -2550,11 +2593,32 @@ namespace KeyKeyPreferences
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
-                RowCount = 2
+                RowCount = 4
             });
             stroke5NumpadLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _chkGenStroke5Uiojkl = new CheckBox
+            {
+                Text = T("右側字母鍵改用 UIOJKL 模式（六碼／T5 筆畫）", "右侧字母键改用 UIOJKL 模式（六码／T5 笔画）", "Use UIOJKL right-hand layout (G6 / T5 style)"),
+                AutoSize = true,
+                Margin = SPad(2, 3, 2, 2)
+            };
+            _chkGenStroke5Uiojkl.CheckedChanged += OnGenericOptionChanged;
+            _lblGenStroke5UiojklHint = new Label
+            {
+                Text = T(
+                    "啟用後：U I O J K = 一 丨 丿 丶 乛 · L = * 萬用（未勾選時預設為 macOS JKLUIO：J K L U I = 一 丨 丿 丶 乛 · O = * 萬用；標準 hspnz 與 wsadz 均維持不變）。",
+                    "启用后：U I O J K = 一 丨 丿 丶 乛 · L = * 万用（未勾选时默认为 macOS JKLUIO：J K L U I = 一 丨 丿 丶 乛 · O = * 万用；标准 hspnz 与 wsadz 均维持不变）。",
+                    "When enabled: U I O J K = 一 丨 丿 丶 乛 · L = * wildcard (default unchecked uses macOS JKLUIO: J K L U I = 一 丨 丿 丶 乛 · O = * wildcard; hspnz & wsadz stay active)."),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(2, 1, 2, 6)
+            };
             _chkGenStroke5Numpad = new CheckBox
             {
                 Text = T("啟用數字小鍵盤單手筆畫（需開啟 NumLock）", "启用数字小键盘单手笔画（需开启 NumLock）", "Enable one-handed Numpad strokes (NumLock on)"),
@@ -2574,8 +2638,10 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 Margin = SPad(2, 2, 2, 2)
             };
-            stroke5NumpadLayout.Controls.Add(_chkGenStroke5Numpad, 0, 0);
-            stroke5NumpadLayout.Controls.Add(_lblGenStroke5NumpadHint, 0, 1);
+            stroke5NumpadLayout.Controls.Add(_chkGenStroke5Uiojkl, 0, 0);
+            stroke5NumpadLayout.Controls.Add(_lblGenStroke5UiojklHint, 0, 1);
+            stroke5NumpadLayout.Controls.Add(_chkGenStroke5Numpad, 0, 2);
+            stroke5NumpadLayout.Controls.Add(_lblGenStroke5NumpadHint, 0, 3);
             _grpGenStroke5Numpad.Controls.Add(stroke5NumpadLayout);
             rightPanel.Controls.Add(_grpGenStroke5Numpad, 0, 2);
 
@@ -4380,7 +4446,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.24",
+                Text = "KeyKey  1.0.25",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5455,6 +5521,7 @@ namespace KeyKeyPreferences
             if (string.Equals(_activeGenericModuleId, "Generic-stroke5-cin", StringComparison.OrdinalIgnoreCase))
             {
                 doc.SetBool("UseNumpadStrokeKeys", _chkGenStroke5Numpad != null && _chkGenStroke5Numpad.Checked);
+                doc.SetBool("UseUiojklStrokeKeys", _chkGenStroke5Uiojkl != null && _chkGenStroke5Uiojkl.Checked);
             }
             if (string.Equals(_activeGenericModuleId, "Generic-cj5-hk-cin", StringComparison.Ordinal) ||
                 string.Equals(_activeGenericModuleId, "Generic-simplex5-hk-cin", StringComparison.Ordinal) ||
@@ -5481,6 +5548,7 @@ namespace KeyKeyPreferences
                         _grpGenStroke5Numpad.Visible = false;
                         _grpGenStroke5Numpad.Enabled = false;
                     }
+                    if (_chkGenStroke5Uiojkl != null) _chkGenStroke5Uiojkl.Checked = false;
                     if (_chkGenStroke5Numpad != null) _chkGenStroke5Numpad.Checked = false;
                     _grpGenBasic.Enabled = false;
                     _grpGenTyping.Enabled = false;
@@ -5554,9 +5622,9 @@ namespace KeyKeyPreferences
                     else if (isStroke5)
                     {
                         _lblGenericSubtitle.Text = T(
-                            "內建香港五筆畫表格，同時支援標準 hspnz、粵語順手 wsadz 及 macOS／六碼 jklui（o 為 * 萬用）三組字母鍵位，並可於下方啟用數字小鍵盤單手模式。",
-                            "内置香港五笔画码表，同时支持标准 hspnz、粤语顺手 wsadz 及 macOS／六码 jklui（o 为 * 万用）三组字母键位，并可于下方启用数字小键盘单手模式。",
-                            "Built-in Hong Kong 5-Stroke table supporting hspnz, Cantonese wsadz, and macOS/G6 jklui (o = * wildcard) keymaps simultaneously, plus optional G6 one-handed Numpad mode below.");
+                            "內建香港五筆畫表格，支援標準 hspnz、粵語順手 wsadz，以及右側字母鍵 macOS jklui（預設）或六碼／T5 uiojkl 模式與數字小鍵盤單手模式。",
+                            "内置香港五笔画码表，支持标准 hspnz、粤语顺手 wsadz，以及右侧字母键 macOS jklui（默认）或六码／T5 uiojkl 模式与数字小键盘单手模式。",
+                            "Built-in Hong Kong 5-Stroke table supporting hspnz, Cantonese wsadz, right-hand macOS jklui (default) or G6/T5 uiojkl mode, plus G6 one-handed Numpad mode below.");
                     }
                     else
                     {
@@ -5602,6 +5670,10 @@ namespace KeyKeyPreferences
                 _chkGenSpaceFirst.Checked = doc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false);
                 _txtGenMatchOne.Text = doc.GetString("MatchOneChar", string.Empty);
                 _txtGenMatchMore.Text = doc.GetString("MatchZeroOrMoreChar", string.Empty);
+                if (_chkGenStroke5Uiojkl != null)
+                {
+                    _chkGenStroke5Uiojkl.Checked = isStroke5 && doc.GetBool("UseUiojklStrokeKeys", false);
+                }
                 if (_chkGenStroke5Numpad != null)
                 {
                     _chkGenStroke5Numpad.Checked = isStroke5 && doc.GetBool("UseNumpadStrokeKeys", false);
@@ -5790,7 +5862,19 @@ namespace KeyKeyPreferences
             }
             PopulateReverseLookupItems(activeRev, measureG);
             SelectComboByKey(_cmbUiLang, NormalizeUiLanguage(_generalDoc.GetString("UiLanguage", "zh-HK")));
-            _chkAssociatedPhrase.Checked = aroundFilters.Contains("AssociatedPhrase");
+            _syncingAssociatedPhrase = true;
+            try
+            {
+                _chkAssociatedPhrase.Checked = aroundFilters.Contains("AssociatedPhrase");
+                if (_chkCjSimplexAssociatedPhrase != null)
+                {
+                    _chkCjSimplexAssociatedPhrase.Checked = _chkAssociatedPhrase.Checked;
+                }
+            }
+            finally
+            {
+                _syncingAssociatedPhrase = false;
+            }
             _chkBopomofoCorrection.Checked = aroundFilters.Contains("BopomofoCorrection");
             _chkShowNotify.Checked = _generalDoc.GetBool("ShouldUseNotifyWindow", false);
             if (_cmbPhraseReadingMode != null)
@@ -7468,16 +7552,38 @@ namespace KeyKeyPreferences
             if (!SelectGenericModuleForTest("Generic-stroke5-cin") ||
                 _lblGenericSubtitle == null ||
                 _lblGenericSubtitle.Text.IndexOf("jklui", StringComparison.OrdinalIgnoreCase) < 0 ||
+                _lblGenericSubtitle.Text.IndexOf("uiojkl", StringComparison.OrdinalIgnoreCase) < 0 ||
                 !_chkGenAutoCompose.Checked ||
                 !IsStroke5NumpadGroupVisibleForTest() ||
+                _chkGenStroke5Uiojkl == null ||
+                _chkGenStroke5Uiojkl.Checked ||
                 _chkGenStroke5Numpad == null ||
                 _chkGenStroke5Numpad.Checked)
             {
                 return false;
             }
+            _chkGenStroke5Uiojkl.Checked = true;
+            bool uiojklSaved = _genericDocs["Generic-stroke5-cin"].GetBool("UseUiojklStrokeKeys", false);
+            _chkGenStroke5Uiojkl.Checked = false;
+            if (!uiojklSaved || _genericDocs["Generic-stroke5-cin"].GetBool("UseUiojklStrokeKeys", false))
+            {
+                return false;
+            }
 
             // 4. Verify Cangjie/Quick tab binds live to active generation (5代 vs 3代) independently
+            //    and two-way mirrors the AssociatedPhrase toggle with the General tab.
             SelectPage(_tabCangjieSimplex);
+            if (_chkCjSimplexAssociatedPhrase == null ||
+                _chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked)
+            {
+                return false;
+            }
+            bool origAssoc = _chkAssociatedPhrase.Checked;
+            _chkCjSimplexAssociatedPhrase.Checked = !origAssoc;
+            bool assocMirroredToGeneral = (_chkAssociatedPhrase.Checked == !origAssoc);
+            _chkAssociatedPhrase.Checked = origAssoc;
+            bool assocMirroredToQuick = (_chkCjSimplexAssociatedPhrase.Checked == origAssoc);
+            if (!assocMirroredToGeneral || !assocMirroredToQuick) return false;
             SelectComboByKey(_cmbCjGeneration, "5");
             bool origSimDyn = _chkSimplexDynamicFreq.Checked;
             bool origSimSpace = _chkSimplexSpaceFirst.Checked;

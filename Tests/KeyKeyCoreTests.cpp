@@ -5034,6 +5034,38 @@ int main(int argc, char* argv[]) {
                    "Section 35b: AssociatedPhrase[香] #1 is 港 in Cangjie 5 HK");
             s35->handleOVKey(OVKeyCode::Esc, 0);
 
+            // Issue #20 (v1.0.25): Written TC + HK unified associated_phrases ranking & 72-item capacity:
+            //   - `我` (`hqi`) surfaces both HK `哋` and written `們` on Page 1 (and `國` in full list).
+            //   - `問` (`anr`) surfaces `題`, `卷`, `答`, `候` with zero unsolicited profanity leaks.
+            for (char ch : std::string("hqi")) {
+                s35->handleOVKey(static_cast<uint32_t>(ch), 0);
+            }
+            s35->handleOVKey(OVKeyCode::Space, 0);
+            KeyKeyStepResult cjWo = s35->handleOVKey('1', 0);
+            Expect(cjWo.committedText == L"\u6211", "Section 35b: Cangjie 5 HK hqi + Space + 1 commits 我");
+            Expect(cjWo.candidateVisible &&
+                       hasCandidate(cjWo.candidates, L"\u54CB") &&
+                       hasCandidate(cjWo.candidates, L"\u5011") &&
+                       hasCandidate(cjWo.allCandidates, L"\u570B"),
+                   "Section 35b: AssociatedPhrase[我] surfaces both 哋 and 們 on Page 1 plus 國");
+            s35->handleOVKey(OVKeyCode::Esc, 0);
+
+            for (char ch : std::string("anr")) {
+                s35->handleOVKey(static_cast<uint32_t>(ch), 0);
+            }
+            KeyKeyStepResult cjWen = s35->handleOVKey(OVKeyCode::Space, 0);
+            Expect(cjWen.committedText == L"\u554F", "Section 35b: Cangjie 5 HK anr commits 問");
+            Expect(cjWen.candidateVisible &&
+                       hasCandidate(cjWen.allCandidates, L"\u984C") &&
+                       hasCandidate(cjWen.allCandidates, L"\u5377") &&
+                       hasCandidate(cjWen.allCandidates, L"\u7B54") &&
+                       hasCandidate(cjWen.allCandidates, L"\u5019") &&
+                       !hasCandidate(cjWen.allCandidates, L"\u5019\u4F60\u8001\u6BCD") &&
+                       !hasCandidate(cjWen.allCandidates, L"\u5019\u4F60\u8001\u8C46") &&
+                       !hasCandidate(cjWen.allCandidates, L"\u4F60\u6B7B\u672A"),
+                   "Section 35b: AssociatedPhrase[問] surfaces 題/卷/答/候 with zero profanity leaks");
+            s35->handleOVKey(OVKeyCode::Esc, 0);
+
             // 35c. OneKey `chda` surfaces HK Cangjie 5 + Quick 5 + Cantonese Yale metadata (not Mandarin-only fallback).
             s35->handleOVKey('`', 0);
             KeyKeyStepResult okC;

@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.24-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.25-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -1077,9 +1077,20 @@ fn load_tc2sc_maps(
     (stage0, stage1)
 }
 
+fn contains_unsolicited_assoc_profanity(word: &str) -> bool {
+    const FILTERED_SUBSTRS: &[&str] = &[
+        "撚", "鳩", "柒", "屌", "閪", "尻", "𨳒", "𨳊", "𨶙", "𨳍", "𠳖",
+        "老母", "老豆", "老竇", "仆街", "冚家", "死未", "戇", "蠢冇",
+        "他媽", "媽的", "靠北", "死開", "去死",
+    ];
+    FILTERED_SUBSTRS.iter().any(|&s| word.contains(s))
+}
+
 fn build_associated_phrases(
     unigrams: &BTreeMap<String, BTreeMap<String, (f32, f32)>>,
 ) -> BTreeMap<String, String> {
+    const ASSOC_MAX_TAILS_PER_HEAD: usize = 72;
+
     // Curated core Hong Kong Cantonese colloquial continuations placed strictly ahead of
     // statistical phrases so everyday HK starters (`唔`, `冇`, `傾`, `埋`, `執`, `搭`, `睇`, etc.)
     // surface authentic Cantonese continuations on Shift+1..9 across every input method.
@@ -1106,25 +1117,37 @@ fn build_associated_phrases(
         let list = by_head.entry(head.clone()).or_default();
         for &tail_str in tails {
             let tail = tail_str.to_string();
-            if list.len() < 24 && seen.insert((head.clone(), tail.clone())) {
+            if list.len() < ASSOC_MAX_TAILS_PER_HEAD && seen.insert((head.clone(), tail.clone())) {
                 list.push(tail);
             }
         }
     }
 
-    // Two-tier Cantonese-first statistical extraction:
-    //   Tier 1 (`is_canto = true`): `@C:` Hong Kong Cantonese phrases with noise floor `prob > -6.20`
-    //     (top ~15,000 empirically frequent HK phrases, excluding rare dictionary tail compounds).
-    //   Tier 2 (`is_canto = false`): General Traditional Chinese fallback (`prob > -6.50`).
-    let mut best_by_tier_phrase: HashMap<(bool, String), f32> = HashMap::new();
+    // Unified written Traditional Chinese + Hong Kong Cantonese scoring:
+    //   - Collect best probability per distinct 2..=5 CJK phrase from both `@C:` Cantonese
+    //     (`prob > -6.20`) and general Traditional Chinese (`prob > -6.50`), filtering unsolicited
+    //     profanity substrings strictly for after-commit popups (main `unigrams` stays intact).
+    //   - Score by `max(canto_prob, mand_prob) + both_bonus + len_adj` so universal written + HK
+    //     compounds (`我們`, `你們`, `問題`, `問卷`, `電腦`, `不是`, `不過`) rank cleanly alongside
+    //     everyday HK continuations (`我哋`, `你哋`, `香港`) without spoken clauses evicting them.
+    let mut canto_best: HashMap<String, f32> = HashMap::new();
+    let mut mand_best: HashMap<String, f32> = HashMap::new();
     for (q, vals) in unigrams {
         let is_canto = q.starts_with(CANTONESE_KEY_PREFIX) && !q.starts_with("@C:@ny:");
         if !is_canto && is_special_lexicon_key(q) {
             continue;
         }
         let score_floor = if is_canto { -6.20f32 } else { -6.50f32 };
+        let target_map = if is_canto {
+            &mut canto_best
+        } else {
+            &mut mand_best
+        };
         for (cur, &(prob, _)) in vals {
-            if prob <= score_floor || contains_legacy_brand(cur) {
+            if prob <= score_floor
+                || contains_legacy_brand(cur)
+                || contains_unsolicited_assoc_profanity(cur)
+            {
                 continue;
             }
             let chars: Vec<char> = cur.chars().collect();
@@ -1132,8 +1155,8 @@ fn build_associated_phrases(
                 && chars.len() <= 5
                 && chars.iter().all(|&c| is_cjk_char(c))
             {
-                best_by_tier_phrase
-                    .entry((is_canto, cur.clone()))
+                target_map
+                    .entry(cur.clone())
                     .and_modify(|p| {
                         if prob > *p {
                             *p = prob;
@@ -1144,16 +1167,37 @@ fn build_associated_phrases(
         }
     }
 
-    let mut all_phrases: Vec<(bool, f32, String)> = best_by_tier_phrase
+    let mut unique_phrases: HashSet<String> =
+        HashSet::with_capacity(canto_best.len() + mand_best.len());
+    unique_phrases.extend(canto_best.keys().cloned());
+    unique_phrases.extend(mand_best.keys().cloned());
+
+    let mut all_phrases: Vec<(f32, usize, String)> = unique_phrases
         .into_iter()
-        .map(|((is_canto, phrase), prob)| (is_canto, prob, phrase))
+        .map(|phrase| {
+            let cp = canto_best.get(&phrase).copied();
+            let mp = mand_best.get(&phrase).copied();
+            let base = cp
+                .unwrap_or(f32::NEG_INFINITY)
+                .max(mp.unwrap_or(f32::NEG_INFINITY));
+            let both_bonus = match (cp.is_some(), mp.is_some()) {
+                (true, true) => 0.25f32,
+                (true, false) => 0.05f32,
+                _ => 0.0f32,
+            };
+            let char_len = phrase.chars().count();
+            let len_adj = match char_len {
+                2 => 0.15f32,
+                3 => 0.0f32,
+                _ => -0.15f32,
+            };
+            (base + both_bonus + len_adj, char_len, phrase)
+        })
         .collect();
     all_phrases.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| {
-                b.1.partial_cmp(&a.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
     });
 
@@ -1168,7 +1212,7 @@ fn build_associated_phrases(
         }
         let head = head_ch.to_string();
         let list = by_head.entry(head.clone()).or_default();
-        if list.len() < 24 && seen.insert((head, tail.clone())) {
+        if list.len() < ASSOC_MAX_TAILS_PER_HEAD && seen.insert((head, tail.clone())) {
             list.push(tail);
         }
     }

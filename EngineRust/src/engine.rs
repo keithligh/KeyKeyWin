@@ -252,6 +252,7 @@ struct GenericImConfig {
     use_override_table: String,
     use_encoding: String,
     use_numpad_stroke_keys: bool,
+    use_uiojkl_stroke_keys: bool,
 }
 
 impl GenericImConfig {
@@ -272,6 +273,7 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         } else if lower == "generic-newyale-cin" {
             // Multi-habit Hong Kong Cantonese table (新耶魯 / NewYale): live auto-compose + dynamic usage-frequency.
@@ -288,6 +290,7 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         } else if lower == "generic-simplex5-hk-cin" {
             // Hong Kong Quick 5 (速成五代): 2-key head+tail with default frequency learning.
@@ -304,9 +307,10 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         } else if lower == "generic-stroke5-cin" {
-            // Hong Kong 5-Stroke (五筆畫): triple hspnz + wsadz + jkluio keymaps, live prefix compose + frequency.
+            // Hong Kong 5-Stroke (五筆畫): hspnz + wsadz + macOS jkluio (or opt-in G6/T5 uiojkl), live prefix compose + frequency.
             Self {
                 compose_while_typing: true,
                 clear_reading_on_error: false,
@@ -320,6 +324,7 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         } else if lower.contains("cj") && lower.ends_with("cin") {
             Self {
@@ -335,6 +340,7 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         } else if lower.contains("simplex") && lower.ends_with("cin") {
             Self {
@@ -350,6 +356,7 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         } else {
             // Custom Generic .cin tables default to ComposeWhileTyping=false (matching OVIMGeneric.cpp:715);
@@ -367,6 +374,7 @@ impl GenericImConfig {
                 use_override_table: String::new(),
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
+                use_uiojkl_stroke_keys: false,
             }
         }
     }
@@ -1061,6 +1069,8 @@ impl EngineRuntime {
             if lower == "generic-stroke5-cin" {
                 cfg.use_numpad_stroke_keys =
                     root.get_bool("UseNumpadStrokeKeys", cfg.use_numpad_stroke_keys);
+                cfg.use_uiojkl_stroke_keys =
+                    root.get_bool("UseUiojklStrokeKeys", cfg.use_uiojkl_stroke_keys);
             }
         }
         cfg
@@ -1070,16 +1080,19 @@ impl EngineRuntime {
         module_id: &str,
         ch: char,
         match_zero_or_more: Option<char>,
+        use_uiojkl: bool,
     ) -> bool {
+        let wc_alias = if use_uiojkl { 'l' } else { 'o' };
         match_zero_or_more.is_some()
             && module_id.eq_ignore_ascii_case("Generic-stroke5-cin")
-            && ch.eq_ignore_ascii_case(&'o')
+            && ch.eq_ignore_ascii_case(&wc_alias)
     }
 
     /// Maps physical Numpad keys (`MOD_NUMLOCK`) to canonical 5-Stroke keys when the opt-in G6
     /// one-handed Numpad mode (`UseNumpadStrokeKeys`) is enabled on `Generic-stroke5-cin`:
-    /// `78945` -> `hspnz` (`一丨丿丶乛`) and `6` -> `o` (`＊` wildcard when `MatchZeroOrMoreChar`
-    /// is configured). Always returns `None` when disabled or for any other input method.
+    /// `78945` -> `hspnz` (`一丨丿丶乛`) and `6` -> active wildcard alias (`'l'` in `UIOJKL` mode,
+    /// `'o'` in default `JKLUIO` mode, displaying `＊` when `MatchZeroOrMoreChar` is configured).
+    /// Always returns `None` when disabled or for any other input method.
     fn map_stroke5_numpad_key(
         module_id: &str,
         cfg: &GenericImConfig,
@@ -1094,7 +1107,9 @@ impl EngineRuntime {
             '9' => Some('p'),
             '4' => Some('n'),
             '5' => Some('z'),
-            '6' if cfg.match_zero_or_more_char.is_some() => Some('o'),
+            '6' if cfg.match_zero_or_more_char.is_some() => {
+                Some(if cfg.use_uiojkl_stroke_keys { 'l' } else { 'o' })
+            }
             _ => None,
         }
     }
@@ -1104,8 +1119,23 @@ impl EngineRuntime {
         cin: &CinTable,
         pat: &str,
         match_zero_or_more: Option<char>,
+        use_uiojkl: bool,
     ) -> String {
         if module_id.eq_ignore_ascii_case("Generic-stroke5-cin") {
+            if use_uiojkl {
+                return pat
+                    .chars()
+                    .map(|c| match c.to_ascii_lowercase() {
+                        'w' | 'u' => 'h',
+                        'i' => 's',
+                        'a' | 'o' => 'p',
+                        'd' | 'j' => 'n',
+                        'k' => 'z',
+                        'l' => match_zero_or_more.unwrap_or('l'),
+                        other => other,
+                    })
+                    .collect();
+            }
             return pat
                 .chars()
                 .map(|c| match c.to_ascii_lowercase() {
@@ -1140,8 +1170,13 @@ impl EngineRuntime {
         limit: usize,
         cap_exact: bool,
     ) -> (Vec<String>, bool) {
-        let eff_pat =
-            Self::normalize_generic_query_key(module_id, cin, pat, cfg.match_zero_or_more_char);
+        let eff_pat = Self::normalize_generic_query_key(
+            module_id,
+            cin,
+            pat,
+            cfg.match_zero_or_more_char,
+            cfg.use_uiojkl_stroke_keys,
+        );
         let all_wc = !eff_pat.is_empty()
             && eff_pat
                 .chars()
@@ -2920,6 +2955,7 @@ impl EngineSession {
                 module_id,
                 ch,
                 cfg.match_zero_or_more_char,
+                cfg.use_uiojkl_stroke_keys,
             );
         let norm_digit_ch = if cin.case_sensitive {
             ch
@@ -2936,7 +2972,12 @@ impl EngineSession {
         if allow_key
             && !is_idle_punct_wildcard
             && !is_unused_digit_key
-            && cin.is_valid_key(ch, cfg.match_one_char, cfg.match_zero_or_more_char)
+            && cin.is_valid_key_stroke5_aware(
+                ch,
+                cfg.match_one_char,
+                cfg.match_zero_or_more_char,
+                cfg.use_uiojkl_stroke_keys,
+            )
         {
             return true;
         }
@@ -3525,11 +3566,13 @@ impl EngineSession {
                 }
             };
             if let Some(active_cin) = rt.lookup_cin_table(&self.active_im) {
+                let active_cfg = rt.generic_im_config(&self.active_im);
                 let norm_key = EngineRuntime::normalize_generic_query_key(
                     &self.active_im,
                     &active_cin,
                     raw_rad_keys,
                     Some('*'),
+                    active_cfg.use_uiojkl_stroke_keys,
                 );
                 found_chars = lookup_cin(&active_cin, &norm_key);
             }
@@ -4005,6 +4048,7 @@ impl EngineSession {
                                                     module_id,
                                                     k,
                                                     cfg.match_zero_or_more_char,
+                                                    cfg.use_uiojkl_stroke_keys,
                                                 )
                                         });
                                         let is_wc =
@@ -4161,10 +4205,11 @@ impl EngineSession {
                             && (!shift || !raw_ch.is_ascii_alphabetic() || cin.case_sensitive);
                         if allow_radical
                             && self.generic_keys.len() < cfg.max_radical_length
-                            && cin.is_valid_key(
+                            && cin.is_valid_key_stroke5_aware(
                                 raw_ch,
                                 cfg.match_one_char,
                                 cfg.match_zero_or_more_char,
+                                cfg.use_uiojkl_stroke_keys,
                             )
                         {
                             let mut next_prefix =
@@ -4173,7 +4218,14 @@ impl EngineSession {
                                 next_prefix.push(gk);
                             }
                             next_prefix.push(if cin.case_sensitive { raw_ch } else { ch });
-                            if cin.has_key_with_prefix(&next_prefix) {
+                            let norm_next_prefix = EngineRuntime::normalize_generic_query_key(
+                                module_id,
+                                cin,
+                                &next_prefix,
+                                cfg.match_zero_or_more_char,
+                                cfg.use_uiojkl_stroke_keys,
+                            );
+                            if cin.has_key_with_prefix(&norm_next_prefix) {
                                 return None;
                             }
                         }
@@ -4219,10 +4271,11 @@ impl EngineSession {
                             && !is_unused_start_digit
                             && (!shift || !raw_ch.is_ascii_alphabetic() || cin.case_sensitive);
                         if allow_radical
-                            && cin.is_valid_key(
+                            && cin.is_valid_key_stroke5_aware(
                                 raw_ch,
                                 cfg.match_one_char,
                                 cfg.match_zero_or_more_char,
+                                cfg.use_uiojkl_stroke_keys,
                             )
                         {
                             if !starts_new_reading {
@@ -6250,6 +6303,7 @@ impl EngineSession {
             cin,
             &pat,
             cfg.match_zero_or_more_char,
+            cfg.use_uiojkl_stroke_keys,
         );
         self.candidates = CandidateState::Generic {
             items: cands,
@@ -6385,7 +6439,7 @@ impl EngineSession {
 
         // Physical Numpad (`MOD_NUMLOCK`):
         // - When opt-in G6 one-handed mode (`UseNumpadStrokeKeys`) is active on `Generic-stroke5-cin`:
-        //   map `78945` -> `hspnz` and `6` -> `o` (`＊` wildcard), `.` -> Backspace, `0/+/*/-//` ->
+        //   map `78945` -> `hspnz` and `6` -> `'l'`/`'o'` (`＊` wildcard), `.` -> Backspace, `0/+/*/-//` ->
         //   compose/lock (supporting `ComposeWhileTyping=false` & 0-match recovery), while idle
         //   non-stroke Numpad keys pass through cleanly and composing non-stroke keys beep safely.
         // - Otherwise (default OFF or any other Generic `.cin` module): pass through when idle
@@ -6489,6 +6543,7 @@ impl EngineSession {
                 module_id,
                 ch,
                 cfg.match_zero_or_more_char,
+                cfg.use_uiojkl_stroke_keys,
             );
         let has_buffered_wc = self.generic_keys.iter().any(|&k| {
             Some(k) == cfg.match_one_char
@@ -6497,6 +6552,7 @@ impl EngineSession {
                     module_id,
                     k,
                     cfg.match_zero_or_more_char,
+                    cfg.use_uiojkl_stroke_keys,
                 )
         });
         let norm_digit_ch = if cin.case_sensitive {
@@ -6550,7 +6606,12 @@ impl EngineSession {
             && !is_idle_punct_wildcard
             && !is_override_punct_when_composing
             && !is_unused_digit_key
-            && cin.is_valid_key(ch, cfg.match_one_char, cfg.match_zero_or_more_char)
+            && cin.is_valid_key_stroke5_aware(
+                ch,
+                cfg.match_one_char,
+                cfg.match_zero_or_more_char,
+                cfg.use_uiojkl_stroke_keys,
+            )
         {
             let is_wc = is_wc_key;
             let max_key_cap = if is_wc || has_buffered_wc {
@@ -6693,10 +6754,11 @@ impl EngineSession {
             let combined = rt
                 .lookup_cin_table(&self.active_im)
                 .map(|c| {
-                    c.combine_reading(
+                    c.combine_reading_stroke5_aware(
                         &self.generic_keys,
                         cfg.match_one_char,
                         cfg.match_zero_or_more_char,
+                        cfg.use_uiojkl_stroke_keys,
                     )
                 })
                 .unwrap_or_else(|| self.generic_keys.iter().collect());
@@ -12615,6 +12677,198 @@ abc 乙
             assert_eq!(buf_comma.committed_text, "日,");
             assert!(!buf_comma.beep);
         }
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_stroke5_opt_in_uiojkl_mode_and_numpad_coexistence() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_stroke5_uiojkl_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        fs::create_dir_all(&db_dir).unwrap();
+
+        // Include baked macOS jklui %keyname entries matching cooked KeyKeyLexicon.klm so
+        // the test proves UIOJKL mode overrides self.keynames ahead of lookup and display.
+        let stroke5_cin = CinTable::parse_str(
+            "Generic-stroke5-cin",
+            "%gen_inp\n%ename Stroke5\n%tcname 五筆畫\n%selkey 123456789\n%keyname begin\nh 一\nw 一\nj 一\ns 丨\nk 丨\np 丿\na 丿\nl 丿\nn 丶\nd 丶\nu 丶\nz 乛\ni 乛\n%keyname end\n%chardef begin\nh 一\nhpn 大\npn 人\npn 入\npnz 分\npnhz 合\n%chardef end\n",
+        )
+        .unwrap();
+        let bpmf_cin = CinTable::parse_str(
+            "Mandarin-bpmf-cin",
+            "%gen_inp\n%ename BPMF\n%selkey 123456789\n%keyname begin\ns ㄋ\n%keyname end\n%chardef begin\ns 你\n%chardef end\n",
+        )
+        .unwrap();
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.25-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![bpmf_cin, stroke5_cin],
+            canned_messages_xml:
+                "<plist><dict><key>CannedMessages</key><array></array></dict></plist>".to_string(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+
+        let user_dir = root.join("user");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>PrimaryInputMethod</key><string>Generic-stroke5-cin</string>\n<key>OneKeyTriggerKey</key><string>`</string>\n</dict></plist>\n",
+        )
+        .unwrap();
+        let st5_plist = user_dir.join("com.keykeywin.KeyKey.Generic-stroke5-cin.plist");
+        fs::write(
+            &st5_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>UseUiojklStrokeKeys</key><true/>\n<key>UseNumpadStrokeKeys</key><true/>\n</dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir, "zh_HK".to_string()).unwrap();
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 1. UIOJKL direct stroke mapping & preedit glyphs: u=一, i=丨, o=丿, j=丶, k=乛.
+        let s_u = sess.handle_ov_key(&mut rt, b'u' as u32, 0, "");
+        assert_eq!(s_u.composing_text, "一");
+        assert!(s_u.candidates.iter().any(|c| c == "一"));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        let s_o = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        assert_eq!(s_o.composing_text, "丿");
+        let s_oj = sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        assert_eq!(s_oj.composing_text, "丿丶");
+        assert!(s_oj.candidates.iter().any(|c| c == "人"));
+        let committed_ren = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(committed_ren.committed_text, "人");
+
+        // 2. UIOJKL wildcard (`l` = `＊`): `ojlk` -> `丿丶＊乛` (`pn*z`) surfaces both 分 and 合.
+        for ch in ['o', 'j', 'l', 'k'] {
+            assert!(sess.test_ov_key(&mut rt, ch as u32, 0));
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        let wc_snap = sess.snapshot(&rt, true);
+        assert_eq!(wc_snap.composing_text, "丿丶＊乛");
+        assert!(
+            wc_snap.candidates.iter().any(|c| c == "分")
+                && wc_snap.candidates.iter().any(|c| c == "合"),
+            "UIOJKL wildcard `ojlk` must surface both 分 and 合, got {:?}",
+            wc_snap.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 3. Standard `hspnz` & `wsadz` still work alongside `UIOJKL`, and OneKey `` `coj `` finds `人`.
+        for ch in ['a', 'd'] {
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "人");
+        for ch in ['`', 'c', 'o', 'j'] {
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        let ok_snap = sess.snapshot(&rt, true);
+        assert!(
+            ok_snap.candidates.iter().any(|c| c.starts_with("人")),
+            "OneKey `coj under UIOJKL mode must find 人, got {:?}",
+            ok_snap.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 4. Coexistence with G6 Numpad (`UseNumpadStrokeKeys = true`): Numpad `9, 4, 6, 5` -> `丿丶＊乛` -> 分/合.
+        for np in ['9', '4', '6', '5'] {
+            assert!(sess.test_ov_key(&mut rt, np as u32, MOD_NUMLOCK));
+            sess.handle_ov_key(&mut rt, np as u32, MOD_NUMLOCK, "");
+        }
+        let np_snap = sess.snapshot(&rt, true);
+        assert_eq!(np_snap.composing_text, "丿丶＊乛");
+        assert!(
+            np_snap.candidates.iter().any(|c| c == "分")
+                && np_snap.candidates.iter().any(|c| c == "合"),
+            "G6 Numpad `9465` with UIOJKL enabled must still surface 分 and 合, got {:?}",
+            np_snap.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 5. When `MatchZeroOrMoreChar` is cleared:
+        //    - Idle `l` in UIOJKL mode must pass through (never fall back to `丿`).
+        //    - Live `ComposeWhileTyping` multi-stroke `u` -> `o` (`丿` as stroke #2) -> `j` must
+        //      extend `"一丿丶"` without beeping and surface `"大"`.
+        //    - Pressing `l` while either live-composing or on a locked candidate panel must beep
+        //      without auto-committing or leaking `l`, whereas pressing `o` on a locked panel must
+        //      auto-commit the highlighted candidate and begin a new `"丿"` reading.
+        fs::write(
+            &st5_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>UseUiojklStrokeKeys</key><true/>\n<key>MatchZeroOrMoreChar</key><string></string>\n</dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        assert!(
+            !sess.test_ov_key(&mut rt, b'l' as u32, 0),
+            "UIOJKL `l` wildcard alias must pass through when MatchZeroOrMoreChar is empty"
+        );
+        assert!(!sess.handle_ov_key(&mut rt, b'l' as u32, 0, "").handled);
+
+        // Live panel open after `u` (`一`), then `o` (`丿`) as stroke #2 and `j` (`丶`) -> `大`.
+        let s_u2 = sess.handle_ov_key(&mut rt, b'u' as u32, 0, "");
+        assert_eq!(s_u2.composing_text, "一");
+        assert!(s_u2.candidate_visible);
+        let s_uo = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        assert!(!s_uo.beep, "UIOJKL `o` (`丿`) as stroke #2 must not beep when MatchZeroOrMoreChar is empty");
+        assert_eq!(s_uo.composing_text, "一丿");
+        let s_uoj = sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        assert!(!s_uoj.beep);
+        assert_eq!(s_uoj.composing_text, "一丿丶");
+        assert!(
+            s_uoj.candidates.iter().any(|c| c == "大"),
+            "UIOJKL `uoj` with empty MatchZeroOrMoreChar must surface 大, got {:?}",
+            s_uoj.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Live & locked candidate panel on `oj` (`[人, 入]`): `l` must beep cleanly; `o` auto-commits + starts `丿`.
+        let _ = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        let s_oj2 = sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        assert_eq!(s_oj2.composing_text, "丿丶");
+        assert!(s_oj2.candidate_visible);
+        let s_live_l = sess.handle_ov_key(&mut rt, b'l' as u32, 0, "");
+        assert!(s_live_l.handled && s_live_l.beep && s_live_l.committed_text.is_empty());
+        assert_eq!(s_live_l.composing_text, "丿丶");
+
+        let _ = sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
+        let s_locked_l = sess.handle_ov_key(&mut rt, b'l' as u32, 0, "");
+        assert!(
+            s_locked_l.handled
+                && s_locked_l.beep
+                && s_locked_l.committed_text.is_empty()
+                && s_locked_l.candidate_visible,
+            "Locked panel must beep on disabled UIOJKL `l` instead of auto-committing/leaking `l`, got {:?}",
+            s_locked_l
+        );
+        let s_locked_o = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        assert!(
+            s_locked_o.handled
+                && !s_locked_o.beep
+                && (s_locked_o.committed_text == "人" || s_locked_o.committed_text == "入")
+                && s_locked_o.composing_text == "丿",
+            "Locked panel must accept UIOJKL `o` (`丿`) to auto-commit and start a fresh `丿` reading, got {:?}",
+            s_locked_o
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         sess.deactivate(&mut rt);
         drop(rt);
