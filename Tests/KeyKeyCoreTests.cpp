@@ -5596,6 +5596,219 @@ int main(int argc, char* argv[]) {
         s38->deactivate();
     }
 
+    // 39. v1.0.28 (Issues #24 & #26): AssociatedPhrase cleanup across Chi->Eng / IM toggles
+    //     + Caps Lock uppercase & Generic ShiftKeyAlwaysCommitUppercaseCharacters across engines.
+    {
+        std::filesystem::path c39User = tempUser / "OpenIssuesV1028";
+        std::filesystem::create_directories(c39User, ec);
+        {
+            std::ofstream pfs(c39User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>Generic-cj-cin</string>\n"
+                << "  <key>OneKeyTriggerKey</key><string>&#96;</string>\n"
+                << "  <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>false</string>\n"
+                << "  <key>EnablesCapsLockAsAlphanumericModeToggle</key><string>false</string>\n"
+                << "  <key>ActivatedAroundFilters</key><array>\n"
+                << "    <string>AssociatedPhrase</string>\n"
+                << "  </array>\n"
+                << "</dict></plist>\n";
+        }
+        {
+            std::ofstream scfs(c39User / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+            scfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                 << "<plist version=\"1.0\"><dict>\n"
+                 << "  <key>RomanizationScheme</key><string>Jyutping</string>\n"
+                 << "</dict></plist>\n";
+        }
+
+        KeyKeyEngineRuntime rt39(dataDir, c39User.wstring(), "zh_HK", false);
+        Expect(rt39.isInitialized(), "Section 39: v1.0.28 runtime initialized");
+        auto s39 = rt39.createSession();
+        s39->activate();
+
+        BYTE plain[256] = {};
+        BYTE shiftOnly[256] = {};
+        shiftOnly[VK_SHIFT] = 0x80;
+        BYTE capsOn[256] = {};
+        capsOn[VK_CAPITAL] = 0x01;
+        BYTE capsAndShift[256] = {};
+        capsAndShift[VK_CAPITAL] = 0x01;
+        capsAndShift[VK_SHIFT] = 0x80;
+
+        auto pressVkChecked = [&](UINT vk, const BYTE* ks) -> KeyKeyStepResult {
+            KeyKeyStepResult t = s39->handleVirtualKey(vk, 0, ks, false, true);
+            KeyKeyStepResult a = s39->handleVirtualKey(vk, 0, ks, false, false);
+            Expect(t.handled == a.handled, "Section 39: testOnly bijection holds");
+            return a;
+        };
+
+        auto commitHeartWithAssoc = [&]() {
+            s39->setAlphanumericMode(false);
+            s39->setFullWidthMode(false);
+            s39->clearComposition();
+            pressVkChecked('P', plain);
+            KeyKeyStepResult sp = pressVkChecked(VK_SPACE, plain);
+            Expect(sp.committedText == L"\u5FC3" && !s39->isComposing() && s39->isCandidateVisible(),
+                   "Section 39: Generic-cj-cin 'p'+Space commits 心 with AssociatedPhrase candidate popup visible");
+        };
+
+        // 39a. Issue #24: Shift tap Chi->Eng clears AssociatedPhrase so 't','i','n' pass straight through.
+        commitHeartWithAssoc();
+        s39->handleVirtualKey(VK_SHIFT, 0, shiftOnly, false, false);
+        KeyKeyStepResult shiftUp = s39->handleVirtualKey(VK_SHIFT, 0, plain, true, false);
+        Expect(shiftUp.handled && s39->isAlphanumericMode() && !s39->isCandidateVisible(),
+               "Section 39a: Shift tap Chi->Eng clears AssociatedPhrase popup");
+        for (UINT vk : {UINT('T'), UINT('I'), UINT('N')}) {
+            KeyKeyStepResult r = pressVkChecked(vk, plain);
+            Expect(!r.handled && r.committedText.empty() && !s39->isComposing(),
+                   "Section 39a: English letters after Shift tap pass through cleanly without Chinese composition");
+        }
+
+        // 39b. Issue #24: Full-Width toggleAlphanumericModeWithToast clears AssociatedPhrase and outputs 'ｔ'.
+        commitHeartWithAssoc();
+        s39->setFullWidthMode(true);
+        KeyKeyStepResult fwToggle = s39->toggleAlphanumericModeWithToast();
+        Expect(fwToggle.handled && s39->isAlphanumericMode() && !s39->isCandidateVisible(),
+               "Section 39b: toggleAlphanumericModeWithToast clears AssociatedPhrase popup");
+        KeyKeyStepResult fwT = pressVkChecked('T', plain);
+        Expect(fwT.handled && fwT.committedText == L"\uFF54" && !s39->isComposing(),
+               "Section 39b: Full-Width English outputs 'ｔ' instead of entering Chinese composition");
+        s39->setFullWidthMode(false);
+
+        // 39c. Issue #24: cycleInputMethodWithToast & selectInputMethodWithToast clear AssociatedPhrase.
+        commitHeartWithAssoc();
+        KeyKeyStepResult cyc = s39->cycleInputMethodWithToast();
+        Expect(cyc.handled && !s39->isCandidateVisible(),
+               "Section 39c: cycleInputMethodWithToast clears visible AssociatedPhrase candidates");
+        Expect(rt39.setPrimaryInputMethod("Generic-cj-cin"), "Section 39c: restored Generic-cj-cin");
+        commitHeartWithAssoc();
+        KeyKeyStepResult sel = s39->selectInputMethodWithToast("Generic-cj-cin");
+        Expect(sel.handled && !s39->isCandidateVisible(),
+               "Section 39c: selectInputMethodWithToast clears visible AssociatedPhrase candidates");
+
+        // 39d. Issue #24: defense-in-depth when setAlphanumericMode(true) is called directly with visible candidates.
+        commitHeartWithAssoc();
+        s39->setAlphanumericMode(true);
+        KeyKeyStepResult defT = pressVkChecked('T', plain);
+        Expect(!defT.handled && !s39->isCandidateVisible() && !s39->isComposing(),
+               "Section 39d: handleVirtualKey effectiveAlpha guard clears stale visible candidates and passes 'T' through");
+        s39->setAlphanumericMode(false);
+
+        // 39e. Issue #26: Caps Lock ON outputs uppercase 'A'; Shift+A defaults to 'a'; Caps+Shift outputs 'A'.
+        {
+            KeyKeyStepResult rCaps = pressVkChecked('A', capsOn);
+            Expect(rCaps.handled && rCaps.committedText == L"A",
+                   "Section 39e: Generic-cj-cin Caps Lock ON + 'A' commits uppercase 'A'");
+            KeyKeyStepResult rShift = pressVkChecked('A', shiftOnly);
+            Expect(rShift.handled && rShift.committedText == L"a",
+                   "Section 39e: Generic-cj-cin default Shift + 'A' commits classic lowercase 'a'");
+            KeyKeyStepResult rCapsShift = pressVkChecked('A', capsAndShift);
+            Expect(rCapsShift.handled && rCapsShift.committedText == L"A",
+                   "Section 39e: Generic-cj-cin default Caps Lock ON + Shift + 'A' commits 'A'");
+        }
+
+        // 39f. Issue #26: Opt-in ShiftKeyAlwaysCommitUppercaseCharacters=true flips Shift+'A' -> 'A' and Caps+Shift -> 'a'.
+        {
+            std::ofstream gfs(c39User / "com.keykeywin.KeyKey.Generic-cj-cin.plist", std::ios::binary);
+            gfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>ShiftKeyAlwaysCommitUppercaseCharacters</key><true/>\n"
+                << "</dict></plist>\n";
+        }
+        rt39.checkAndReloadConfigIfNeeded(true);
+        {
+            KeyKeyStepResult rShiftUp = pressVkChecked('A', shiftOnly);
+            Expect(rShiftUp.handled && rShiftUp.committedText == L"A",
+                   "Section 39f: ShiftKeyAlwaysCommitUppercaseCharacters=true commits 'A' on Shift+'A'");
+            KeyKeyStepResult rCapsShiftLo = pressVkChecked('A', capsAndShift);
+            Expect(rCapsShiftLo.handled && rCapsShiftLo.committedText == L"a",
+                   "Section 39f: ShiftKeyAlwaysCommitUppercaseCharacters=true commits 'a' on Caps+Shift+'A'");
+        }
+
+        // 39g. Issue #26: SmartMandarin & TraditionalMandarin commit uppercase 'A' (not 'ㄇ') under Caps Lock ON.
+        Expect(rt39.setPrimaryInputMethod("SmartMandarin"), "Section 39g: switched to SmartMandarin");
+        s39->clearComposition();
+        {
+            KeyKeyStepResult smCaps = pressVkChecked('A', capsOn);
+            Expect(smCaps.handled && smCaps.committedText == L"A" && !s39->isComposing(),
+                   "Section 39g: SmartMandarin Caps Lock ON + 'A' commits 'A' instead of Bopomofo 'ㄇ'");
+        }
+        Expect(rt39.setPrimaryInputMethod("TraditionalMandarin"), "Section 39g: switched to TraditionalMandarin");
+        s39->clearComposition();
+        {
+            KeyKeyStepResult tmCaps = pressVkChecked('A', capsOn);
+            Expect(tmCaps.handled && tmCaps.committedText == L"A" && !s39->isComposing(),
+                   "Section 39g: TraditionalMandarin Caps Lock ON + 'A' commits 'A' instead of Bopomofo 'ㄇ'");
+        }
+
+        // 39h. Issue #23 Part 1: Real shipped KeyKeyLexicon.klm OneKey `c` lookup (`chda` and 2-key Quick `cha`)
+        //      verifies exact Cangjie 白 does NOT shadow Quick 香, Jyutping appears ahead of Yale, and Bopomofo shows in SmartMandarin.
+        auto findCandStartingWith = [](const std::vector<std::wstring>& cands, wchar_t ch) -> std::wstring {
+            for (const auto& c : cands) {
+                if (!c.empty() && c[0] == ch) return c;
+            }
+            return L"";
+        };
+        Expect(rt39.setPrimaryInputMethod("SmartCantonese"), "Section 39h: switched to SmartCantonese (Jyutping)");
+        s39->clearComposition();
+        {
+            pressVkChecked(VK_OEM_3, plain);
+            KeyKeyStepResult okHda;
+            for (UINT vk : {UINT('C'), UINT('H'), UINT('D'), UINT('A')}) {
+                okHda = pressVkChecked(vk, plain);
+            }
+            std::wstring xiangHda = findCandStartingWith(okHda.candidates, L'\u9999');
+            size_t posJp = xiangHda.find(L"\u7CB5\u62FC:");
+            size_t posYale = xiangHda.find(L"\u8036\u9B6F:");
+            Expect(okHda.candidateVisible && !xiangHda.empty() &&
+                   posJp != std::wstring::npos && posYale != std::wstring::npos && posJp < posYale,
+                   "Section 39h: Real-lexicon OneKey `chda` in SmartCantonese Jyutping lists 粵拼: ahead of 耶魯: for 香");
+            pressVkChecked(VK_ESCAPE, plain);
+
+            pressVkChecked(VK_OEM_3, plain);
+            KeyKeyStepResult okHa;
+            for (UINT vk : {UINT('C'), UINT('H'), UINT('A')}) {
+                okHa = pressVkChecked(vk, plain);
+            }
+            std::wstring xiangHa = findCandStartingWith(okHa.candidates, L'\u9999');
+            Expect(okHa.candidateVisible && !okHa.candidates.empty() && okHa.candidates[0][0] == L'\u767D' &&
+                   !xiangHa.empty() &&
+                   xiangHa.find(L"\u7CB5\u62FC:") != std::wstring::npos &&
+                   xiangHa.find(L"\u8036\u9B6F:") != std::wstring::npos,
+                   "Section 39h: Real-lexicon OneKey `cha` keeps Cangjie 白 #1 and appends 2-key Quick 香 with 粵拼: & 耶魯:");
+            pressVkChecked(VK_ESCAPE, plain);
+        }
+        Expect(rt39.setPrimaryInputMethod("SmartMandarin"), "Section 39h: switched to SmartMandarin");
+        s39->clearComposition();
+        {
+            pressVkChecked(VK_OEM_3, plain);
+            KeyKeyStepResult okMandHda;
+            for (UINT vk : {UINT('C'), UINT('H'), UINT('D'), UINT('A')}) {
+                okMandHda = pressVkChecked(vk, plain);
+            }
+            std::wstring xiangMandHda = findCandStartingWith(okMandHda.candidates, L'\u9999');
+            Expect(okMandHda.candidateVisible && !xiangMandHda.empty() &&
+                   xiangMandHda.find(L"\u6CE8\u97F3:") != std::wstring::npos,
+                   "Section 39h: Real-lexicon OneKey `chda` in SmartMandarin includes 注音: for 香");
+            pressVkChecked(VK_ESCAPE, plain);
+
+            pressVkChecked(VK_OEM_3, plain);
+            KeyKeyStepResult okMandHa;
+            for (UINT vk : {UINT('C'), UINT('H'), UINT('A')}) {
+                okMandHa = pressVkChecked(vk, plain);
+            }
+            std::wstring xiangMandHa = findCandStartingWith(okMandHa.candidates, L'\u9999');
+            Expect(okMandHa.candidateVisible && !xiangMandHa.empty() &&
+                   xiangMandHa.find(L"\u6CE8\u97F3:") != std::wstring::npos,
+                   "Section 39h: Real-lexicon OneKey `cha` in SmartMandarin surfaces 2-key Quick 香 with 注音:");
+            pressVkChecked(VK_ESCAPE, plain);
+        }
+
+        s39->clearComposition();
+        s39->deactivate();
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {

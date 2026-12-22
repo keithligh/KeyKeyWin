@@ -832,6 +832,7 @@ namespace KeyKeyPreferences
             if (!doc.Strings.ContainsKey("ClearReadingBufferAtCompositionError")) doc.SetBool("ClearReadingBufferAtCompositionError", defClearOnError);
             if (!doc.Strings.ContainsKey("ComposeWhileTyping")) doc.SetBool("ComposeWhileTyping", defAutoCompose);
             if (!doc.Strings.ContainsKey("UseSpaceAsFirstCandidateSelectionKey")) doc.SetBool("UseSpaceAsFirstCandidateSelectionKey", defSpaceFirst);
+            if (!doc.Strings.ContainsKey("ShiftKeyAlwaysCommitUppercaseCharacters")) doc.SetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
             if (defSendFirstOnePage && !doc.Strings.ContainsKey("SendFirstCandidateWithSpaceWithOnePageList")) doc.SetBool("SendFirstCandidateWithSpaceWithOnePageList", true);
             if (!doc.Strings.ContainsKey("MatchOneChar")) doc.SetString("MatchOneChar", defMatchOne);
             if (!doc.Strings.ContainsKey("MatchZeroOrMoreChar")) doc.SetString("MatchZeroOrMoreChar", defMatchMore);

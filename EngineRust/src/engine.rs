@@ -253,6 +253,7 @@ struct GenericImConfig {
     use_encoding: String,
     use_numpad_stroke_keys: bool,
     use_uiojkl_stroke_keys: bool,
+    shift_key_always_commit_uppercase: bool,
 }
 
 pub fn is_builtin_cangjie_or_quick_module(module_id: &str) -> bool {
@@ -286,6 +287,7 @@ impl GenericImConfig {
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         } else if lower == "generic-newyale-cin" {
             // Multi-habit Hong Kong Cantonese table (新耶魯 / NewYale): live auto-compose + dynamic usage-frequency.
@@ -303,6 +305,7 @@ impl GenericImConfig {
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         } else if lower == "generic-simplex5-hk-cin" {
             // Hong Kong Quick 5 (速成五代): 2-key head+tail with default frequency learning.
@@ -320,6 +323,7 @@ impl GenericImConfig {
                 use_encoding: default_encoding,
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         } else if lower == "generic-stroke5-cin" {
             // Hong Kong 5-Stroke (五筆畫): hspnz + wsadz + macOS jkluio (or opt-in G6/T5 uiojkl), live prefix compose + frequency.
@@ -337,6 +341,7 @@ impl GenericImConfig {
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         } else if lower.contains("cj") && lower.ends_with("cin") {
             Self {
@@ -353,6 +358,7 @@ impl GenericImConfig {
                 use_encoding: default_encoding,
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         } else if lower.contains("simplex") && lower.ends_with("cin") {
             Self {
@@ -369,6 +375,7 @@ impl GenericImConfig {
                 use_encoding: default_encoding,
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         } else {
             // Custom Generic .cin tables default to ComposeWhileTyping=false (matching OVIMGeneric.cpp:715);
@@ -387,6 +394,7 @@ impl GenericImConfig {
                 use_encoding: String::new(),
                 use_numpad_stroke_keys: false,
                 use_uiojkl_stroke_keys: false,
+                shift_key_always_commit_uppercase: false,
             }
         }
     }
@@ -1302,6 +1310,10 @@ impl EngineRuntime {
             if let Some(enc) = root.get_str("UseCharactersSupportedByEncoding") {
                 cfg.use_encoding = enc.trim().to_string();
             }
+            cfg.shift_key_always_commit_uppercase = root.get_bool(
+                "ShiftKeyAlwaysCommitUppercaseCharacters",
+                cfg.shift_key_always_commit_uppercase,
+            );
             if lower == "generic-stroke5-cin" {
                 cfg.use_numpad_stroke_keys =
                     root.get_bool("UseNumpadStrokeKeys", cfg.use_numpad_stroke_keys);
@@ -2918,6 +2930,33 @@ impl EngineSession {
         }
     }
 
+    /// Resolves direct English letter case when `MOD_SHIFT` or `MOD_CAPSLOCK` is active on an ASCII
+    /// alphabetic key (`!ctrl && !alt && !numlock`):
+    /// - `caps_lock && !shift` -> always uppercase `'A'..'Z'`
+    /// - `!caps_lock && shift` -> uppercase if `shift_always_upper`, else classic KeyKey lowercase
+    /// - `caps_lock && shift`  -> lowercase if `shift_always_upper` (standard Shift^CapsLock),
+    ///                            else uppercase (classic `OVIMGeneric.cpp` / `RPCService.cpp`)
+    fn resolve_direct_alpha_case(
+        ch: char,
+        shift: bool,
+        caps_lock: bool,
+        shift_always_upper: bool,
+    ) -> char {
+        if caps_lock && !shift {
+            ch.to_ascii_uppercase()
+        } else if caps_lock && shift {
+            if shift_always_upper {
+                ch.to_ascii_lowercase()
+            } else {
+                ch.to_ascii_uppercase()
+            }
+        } else if shift_always_upper {
+            ch.to_ascii_uppercase()
+        } else {
+            ch.to_ascii_lowercase()
+        }
+    }
+
     fn test_smart_cantonese_key(
         &self,
         rt: &EngineRuntime,
@@ -2927,6 +2966,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         if ctrl && !alt && matches!(key_code, 48 | 49) {
@@ -2954,10 +2994,10 @@ impl EngineSession {
         if numlock && !ctrl && !alt {
             return !self.cantonese.is_empty();
         }
-        if shift && !ctrl && !alt && ch.is_ascii_alphabetic() {
+        if (shift || caps_lock) && !ctrl && !alt && ch.is_ascii_alphabetic() {
             return true;
         }
-        if !ctrl && !alt && !shift && ch.is_ascii_lowercase() {
+        if !ctrl && !alt && !shift && !caps_lock && ch.is_ascii_lowercase() {
             return true;
         }
         if !ctrl && !alt && !shift && ch == '\'' && !self.cantonese.is_empty() {
@@ -3023,6 +3063,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         if ctrl && !alt && matches!(key_code, 48 | 49) {
@@ -3053,6 +3094,7 @@ impl EngineSession {
         if !ctrl
             && !alt
             && !shift
+            && !caps_lock
             && cfg.layout == KeyboardLayout::Hsu
             && ch == 'q'
             && self.bpmf.is_empty()
@@ -3071,6 +3113,9 @@ impl EngineSession {
                 return true;
             }
             return self.is_composing();
+        }
+        if !ctrl && !alt && caps_lock && ch.is_ascii_alphabetic() {
+            return true;
         }
         if !ctrl && !alt && self.bpmf.is_valid_key(ch) {
             return true;
@@ -3102,6 +3147,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         if matches!(key_code, KEY_BACKSPACE | KEY_ESC | KEY_SPACE | KEY_RETURN) {
@@ -3128,6 +3174,9 @@ impl EngineSession {
                 return true;
             }
             return false;
+        }
+        if !ctrl && !alt && caps_lock && ch.is_ascii_alphabetic() {
+            return true;
         }
         if !ctrl && !alt && self.bpmf.is_valid_key(ch) {
             return true;
@@ -3160,6 +3209,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         if matches!(key_code, KEY_BACKSPACE | KEY_ESC | KEY_SPACE | KEY_RETURN) {
@@ -3172,7 +3222,7 @@ impl EngineSession {
         if numlock && !ctrl && !alt {
             return EngineRuntime::map_stroke5_numpad_key(module_id, &cfg, ch).is_some();
         }
-        if shift && ch.is_ascii_alphabetic() && !cin.case_sensitive {
+        if ((shift && !cin.case_sensitive) || caps_lock) && ch.is_ascii_alphabetic() {
             return true;
         }
         let is_structural_radical =
@@ -3807,6 +3857,7 @@ impl EngineSession {
                     cin.lookup_exact(key)
                 }
             };
+            let mut active_cin_matched = false;
             if let Some(active_cin) = rt.lookup_cin_table(&self.active_im) {
                 let active_cfg = rt.generic_im_config(&self.active_im);
                 let norm_key = EngineRuntime::normalize_generic_query_key(
@@ -3817,35 +3868,64 @@ impl EngineSession {
                     active_cfg.use_uiojkl_stroke_keys,
                 );
                 found_chars = lookup_cin(&active_cin, &norm_key);
+                active_cin_matched = !found_chars.is_empty();
             }
             if found_chars.is_empty() {
                 for cin in rt.user_cins.values() {
                     let hits = lookup_cin(cin, raw_rad_keys);
                     if !hits.is_empty() {
                         found_chars = hits;
+                        active_cin_matched = true;
                         break;
                     }
-                }
-            }
-            if found_chars.is_empty() {
-                if let Some(cj) = rt.lookup_cin_table("Generic-cj-cin") {
-                    found_chars = lookup_cin(&cj, raw_rad_keys);
-                }
-            }
-            if found_chars.is_empty() {
-                if let Some(cj5) = rt.lookup_cin_table("Generic-cj5-hk-cin") {
-                    found_chars = lookup_cin(&cj5, raw_rad_keys);
                 }
             }
             let cj3 = rt.lookup_cin_table("Generic-cj-cin");
             let cj5 = rt.lookup_cin_table("Generic-cj5-hk-cin");
             let simp3 = rt.lookup_cin_table("Generic-simplex-cin");
             let simp5 = rt.lookup_cin_table("Generic-simplex5-hk-cin");
+            if found_chars.is_empty() {
+                if let Some(ref cj) = cj3 {
+                    found_chars = lookup_cin(cj, raw_rad_keys);
+                }
+            }
+            if found_chars.is_empty() {
+                if let Some(ref cj) = cj5 {
+                    found_chars = lookup_cin(cj, raw_rad_keys);
+                }
+            }
+            // Append deduplicated 2-key Quick matches behind exact Cangjie matches when falling back
+            // from non-.cin IMs (e.g. SmartCantonese/SmartMandarin), so 2-key Cangjie entries like
+            // `ha -> 白` never shadow 2-key Quick `ha -> 白, 昏, 徇, 香, ...`.
+            let is_two_key_exact = !raw_rad_keys.contains('*')
+                && !raw_rad_keys.contains('?')
+                && raw_rad_keys.chars().count() == 2;
+            if found_chars.is_empty() || (!active_cin_matched && is_two_key_exact) {
+                let mut quick_hits = simp3
+                    .as_ref()
+                    .map(|s| lookup_cin(s, raw_rad_keys))
+                    .unwrap_or_default();
+                if quick_hits.is_empty() {
+                    if let Some(ref s) = simp5 {
+                        quick_hits = lookup_cin(s, raw_rad_keys);
+                    }
+                }
+                for ch in quick_hits {
+                    if !found_chars.contains(&ch) {
+                        found_chars.push(ch);
+                    }
+                }
+            }
             let lbl_yale = ui_loc.pick("耶魯", "耶鲁", "Yale");
+            let lbl_jp = ui_loc.pick("粵拼", "粤拼", "Jyutping");
             let lbl_cj = ui_loc.pick("倉頡", "仓颉", "Cangjie");
             let lbl_simp = ui_loc.pick("速成", "速成", "Quick");
             let lbl_bpmf = ui_loc.pick("注音", "注音", "Bopomofo");
             let lbl_rads = ui_loc.pick("字根", "字根", "Radicals");
+            let prefer_jp = rt.smart_cantonese_config().scheme == CantoneseScheme::Jyutping;
+            let want_bpmf_context = self.active_im == "SmartMandarin"
+                || self.active_im == "TraditionalMandarin"
+                || rt.active_reverse_lookup() == "ReverseLookup-Mandarin-bpmf-cin";
             for ch in found_chars.into_iter().take(18) {
                 let mut meta = Vec::new();
                 for cin in rt.user_cins.values() {
@@ -3882,14 +3962,25 @@ impl EngineSession {
                 if ch.chars().count() == 1 {
                     let rds = cantonese::lookup_cantonese_readings(&rt.lexicon, &ch);
                     if !rds.is_empty() {
-                        meta.push(format!(
+                        let yale_str = format!(
                             "{lbl_yale}:{}",
                             cantonese::format_reverse_lookup_yale(&rds[..rds.len().min(2)])
-                        ));
+                        );
+                        let jp_str = format!(
+                            "{lbl_jp}:{}",
+                            cantonese::format_reverse_lookup_jyutping(&rds[..rds.len().min(2)])
+                        );
+                        if prefer_jp {
+                            meta.push(jp_str);
+                            meta.push(yale_str);
+                        } else {
+                            meta.push(yale_str);
+                            meta.push(jp_str);
+                        }
                         has_canto_reading = true;
                     }
                 }
-                if !has_canto_reading {
+                if !has_canto_reading || want_bpmf_context {
                     let mut readings = Vec::new();
                     for k in rt.lexicon.find_bpmf_keys_for_char(&ch) {
                         let comp = BopomofoSyllable::from_absolute_order_string(&k).composed_string();
@@ -3974,6 +4065,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
 
         // AssociatedPhrase requires Shift+1..9 to pick and supports paging (`PageDown`/`PageUp`/`Up`/`Down`/wheel);
         // any other typing key dismisses cleanly and passes through.
@@ -4436,7 +4528,10 @@ impl EngineSession {
                         (None, None)
                     };
                 if let Some(ref cin) = active_cin {
-                    if !numlock && shift && raw_ch.is_ascii_alphabetic() && !cin.case_sensitive {
+                    if !numlock
+                        && ((shift && !cin.case_sensitive) || caps_lock)
+                        && raw_ch.is_ascii_alphabetic()
+                    {
                         return None;
                     }
                 }
@@ -4487,22 +4582,25 @@ impl EngineSession {
                     .as_ref()
                     .map(|cin| cin.case_sensitive)
                     .unwrap_or(false);
-                let exact_sel_match =
-                    (shift && raw_ch.is_ascii_alphabetic()) || generic_case_sensitive;
-                if let Some(pos) = self.cand_sel_keys.iter().position(|k| {
-                    *k != ' '
-                        && if exact_sel_match {
-                            *k == raw_ch
-                        } else {
-                            k.to_ascii_lowercase() == ch
+                let block_alpha_sel = !generic_case_sensitive
+                    && (shift || caps_lock)
+                    && raw_ch.is_ascii_alphabetic();
+                if !block_alpha_sel {
+                    if let Some(pos) = self.cand_sel_keys.iter().position(|k| {
+                        *k != ' '
+                            && if generic_case_sensitive {
+                                *k == raw_ch
+                            } else {
+                                k.to_ascii_lowercase() == ch
+                            }
+                    }) {
+                        if pos < self.current_page_len() {
+                            let global = self.cand_page * self.per_page() + pos;
+                            return Some(self.apply_candidate_index(rt, global));
                         }
-                }) {
-                    if pos < self.current_page_len() {
-                        let global = self.cand_page * self.per_page() + pos;
-                        return Some(self.apply_candidate_index(rt, global));
+                        self.beep = true;
+                        return Some(true);
                     }
-                    self.beep = true;
-                    return Some(true);
                 }
                 // For Generic .cin candidate panels: valid radical keys in `self.active_im` either
                 // continue live ComposeWhileTyping or auto-commit the highlighted candidate and start
@@ -4644,6 +4742,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
         let horizontal = rt.appearance.horizontal_candidate_panel;
         let pc = self.page_count().max(1);
@@ -4901,7 +5000,8 @@ impl EngineSession {
                     {
                         return None;
                     }
-                    let allow_sel = focused || !raw_ch.is_ascii_alphabetic();
+                    let allow_sel = (focused || !raw_ch.is_ascii_alphabetic())
+                        && !(caps_lock && raw_ch.is_ascii_alphabetic());
                     if allow_sel {
                         if let Some(pos) = self
                             .cand_sel_keys
@@ -4918,7 +5018,7 @@ impl EngineSession {
                     }
                 }
                 if focused {
-                    if !shift && raw_ch.is_ascii_lowercase() {
+                    if !shift && !caps_lock && raw_ch.is_ascii_lowercase() {
                         return None;
                     }
                     if raw_ch == '<' || raw_ch == ',' {
@@ -5265,6 +5365,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         // 1. Ctrl+0 / Ctrl+1: full punctuation list popup
@@ -5528,9 +5629,15 @@ impl EngineSession {
             return true;
         }
 
-        // Shift + Letter -> direct/inline English passthrough (respects ShiftKeyAlwaysCommitUppercaseCharacters)
-        if shift && !ctrl && !alt && ch.is_ascii_alphabetic() {
-            let out_ch = if cfg.shift_key_always_commit_uppercase {
+        // Shift + Letter / Caps Lock ON + Letter -> direct/inline English passthrough
+        if (shift || caps_lock) && !ctrl && !alt && ch.is_ascii_alphabetic() {
+            let out_ch = Self::resolve_direct_alpha_case(
+                ch,
+                shift,
+                caps_lock,
+                cfg.shift_key_always_commit_uppercase,
+            );
+            let raw_ascii = if shift ^ caps_lock {
                 ch.to_ascii_uppercase()
             } else {
                 ch.to_ascii_lowercase()
@@ -5539,14 +5646,14 @@ impl EngineSession {
                 rt,
                 None,
                 out_ch.to_string(),
-                ch.to_ascii_uppercase().to_string(),
+                raw_ascii.to_string(),
                 false,
             );
             return true;
         }
 
         // Unshifted lowercase Latin letter -> continuous Cantonese phonetic decoding + live candidates
-        if !ctrl && !alt && !shift && ch.is_ascii_lowercase() {
+        if !ctrl && !alt && !shift && !caps_lock && ch.is_ascii_lowercase() {
             let ov = self
                 .cantonese
                 .insert_key_char(ch, &rt.lexicon, &rt.user_cache);
@@ -5759,6 +5866,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         // 1. Ctrl+0 / Ctrl+1: full punctuation list popup
@@ -6055,7 +6163,7 @@ impl EngineSession {
         }
 
         // 3. Hsu layout 'q' opens candidate popup when reading is empty and composer non-empty
-        if !ctrl && !alt && !shift && cfg.layout == KeyboardLayout::Hsu && ch == 'q' {
+        if !ctrl && !alt && !shift && !caps_lock && cfg.layout == KeyboardLayout::Hsu && ch == 'q' {
             if self.bpmf.is_empty() && !self.smart.is_empty() {
                 let choices = self
                     .smart
@@ -6097,15 +6205,28 @@ impl EngineSession {
             // insert inline passthrough char when composing, or direct commit when idle.
             if shift && !ctrl && !alt && ch.is_ascii_alphabetic() {
                 self.finalize_or_clear_pending_bpmf(rt);
-                let out_ch = if cfg.shift_key_always_commit_uppercase {
-                    ch.to_ascii_uppercase()
-                } else {
-                    ch.to_ascii_lowercase()
-                };
+                let out_ch = Self::resolve_direct_alpha_case(
+                    ch,
+                    shift,
+                    caps_lock,
+                    cfg.shift_key_always_commit_uppercase,
+                );
                 self.insert_or_commit_passthrough_char(rt, out_ch);
                 return true;
             }
             return self.is_composing();
+        }
+        // Caps Lock ON + Letter in Chinese mode -> direct/inline uppercase ASCII
+        if !ctrl && !alt && caps_lock && ch.is_ascii_alphabetic() {
+            self.finalize_or_clear_pending_bpmf(rt);
+            let out_ch = Self::resolve_direct_alpha_case(
+                ch,
+                shift,
+                caps_lock,
+                cfg.shift_key_always_commit_uppercase,
+            );
+            self.insert_or_commit_passthrough_char(rt, out_ch);
+            return true;
         }
 
         // 5. Normal unshifted Bopomofo key
@@ -6293,6 +6414,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         // Ctrl+0 / Ctrl+1: open `_punctuation_list` when reading is empty (`OVIMTraditionalMandarin.cpp:175-177`),
@@ -6403,15 +6525,17 @@ impl EngineSession {
             }
             if shift && !ctrl && !alt && ch.is_ascii_alphabetic() {
                 self.bpmf.clear();
-                let out_ch = if ch.is_ascii_uppercase() {
-                    ch.to_ascii_lowercase()
-                } else {
-                    ch.to_ascii_uppercase()
-                };
+                let out_ch = Self::resolve_direct_alpha_case(ch, shift, caps_lock, false);
                 self.finalize_commit(rt, &out_ch.to_string());
                 return true;
             }
             return !self.bpmf.is_empty();
+        }
+        if !ctrl && !alt && caps_lock && ch.is_ascii_alphabetic() {
+            self.bpmf.clear();
+            let out_ch = Self::resolve_direct_alpha_case(ch, shift, caps_lock, false);
+            self.finalize_commit(rt, &out_ch.to_string());
+            return true;
         }
 
         if !ctrl && !alt && self.bpmf.is_valid_key(ch) {
@@ -6635,6 +6759,7 @@ impl EngineSession {
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
         let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
 
         let Some(cin) = rt.lookup_cin_table(module_id) else {
@@ -6742,11 +6867,18 @@ impl EngineSession {
             }
         }
 
-        // Shift + Alpha commits lowercase English directly in case-insensitive tables (`OVIMGeneric.cpp:382-415`).
-        if !numlock && shift && ch.is_ascii_alphabetic() && !cin.case_sensitive {
+        // Shift + Alpha (in case-insensitive tables) or Caps Lock ON + Alpha commits English directly
+        // (`OVIMGeneric.cpp:382-415`, respecting per-module `ShiftKeyAlwaysCommitUppercaseCharacters`).
+        if !numlock && ((shift && !cin.case_sensitive) || caps_lock) && ch.is_ascii_alphabetic() {
             self.generic_keys.clear();
             self.close_candidates();
-            self.finalize_commit(rt, &ch.to_ascii_lowercase().to_string());
+            let out_ch = Self::resolve_direct_alpha_case(
+                ch,
+                shift,
+                caps_lock,
+                cfg.shift_key_always_commit_uppercase,
+            );
+            self.finalize_commit(rt, &out_ch.to_string());
             return true;
         }
 
@@ -10681,6 +10813,8 @@ go 哥
         let mod_sets: &[u32] = &[
             0,
             MOD_SHIFT,
+            MOD_CAPSLOCK,
+            MOD_CAPSLOCK | MOD_SHIFT,
             MOD_CTRL,
             MOD_ALT,
             MOD_CTRL | MOD_ALT,
@@ -10690,6 +10824,9 @@ go 哥
             MOD_SHIFT | MOD_NUMLOCK,
             MOD_CTRL | MOD_NUMLOCK,
             MOD_ALT | MOD_NUMLOCK,
+            MOD_CAPSLOCK | MOD_CTRL,
+            MOD_CAPSLOCK | MOD_ALT,
+            MOD_CAPSLOCK | MOD_NUMLOCK,
         ];
 
         let snap_sig = |s: &EngineSession, r: &EngineRuntime| {
@@ -13553,6 +13690,289 @@ abc 乙
             "OneKey `cdlwv` must resolve CJ3 樓, got {:?}",
             ok_res.candidates
         );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1028_capslock_shift_bijection_and_onekey_c_metadata() {
+        let root = std::env::temp_dir().join(format!("kk_v1028_caps_onekey_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        let user_gen_dir = user_dir.join("DataTables").join("Generic");
+        fs::create_dir_all(&user_gen_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert(
+            "_punctuation_,".to_string(),
+            vec![("，".to_string(), -1.0, 0.0)],
+        );
+        unigrams.insert(
+            "_punctuation_.".to_string(),
+            vec![("。".to_string(), -1.0, 0.0)],
+        );
+        unigrams.insert(
+            "@C:ngo".to_string(),
+            vec![("我".to_string(), -1.0, 0.0), ("傲".to_string(), -1.2, 0.0)],
+        );
+        unigrams.insert(
+            "@CR:香".to_string(),
+            vec![("heung1".to_string(), -1.0, 0.0)],
+        );
+        let mut ba_buf = BopomofoReadingBuffer::new(KeyboardLayout::Standard);
+        ba_buf.combine_key('1');
+        ba_buf.combine_key('8');
+        let ba_key = ba_buf.absolute_order_query_string();
+        unigrams.insert(
+            ba_key.clone(),
+            vec![("八".to_string(), -1.0, 0.0), ("巴".to_string(), -1.2, 0.0)],
+        );
+
+        let mut xiang_buf = BopomofoReadingBuffer::new(KeyboardLayout::Standard);
+        xiang_buf.combine_key('v');
+        xiang_buf.combine_key('u');
+        xiang_buf.combine_key(';');
+        let xiang_key = xiang_buf.absolute_order_query_string();
+        unigrams.insert(xiang_key.clone(), vec![("香".to_string(), -1.0, 0.0)]);
+
+        let mut bpmf_fwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        bpmf_fwd.insert(ba_key, vec!["八".to_string(), "巴".to_string()]);
+        bpmf_fwd.insert(xiang_key.clone(), vec!["香".to_string()]);
+        let mut bpmf_rev: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        bpmf_rev.insert("香".to_string(), vec![xiang_key]);
+
+        let system_cins = vec![
+            CinTable::parse_str(
+                "Generic-cj-cin",
+                "%gen_inp\n%ename Cangjie 3\n%cname 倉頡三代\n%selkey 123456789\n%keyname begin\na 日\nd 木\nh 竹\ni 戈\n%keyname end\n%chardef begin\na 日\nha 白\nhi 么\nhi 鬼\nhda 香\n%chardef end\n",
+            )
+            .unwrap(),
+            CinTable::parse_str(
+                "Generic-simplex-cin",
+                "%gen_inp\n%ename Quick 3\n%cname 速成三代\n%selkey 123456789\n%keyname begin\na 日\nh 竹\ni 戈\n%keyname end\n%chardef begin\na 日\nha 白\nha 香\nhi 凡\nhi 么\n%chardef end\n",
+            )
+            .unwrap(),
+            CinTable::parse_str(
+                "Generic-Relaxhk-cin",
+                "%gen_inp\n%ename RelaxHK\n%selkey 1234567890\n%endkey 123456\n%keyname begin\nn n\ng g\no o\n%keyname end\n%chardef begin\nngo 我\n%chardef end\n",
+            )
+            .unwrap(),
+            CinTable::parse_str(
+                "Mandarin-bpmf-cin",
+                "%gen_inp\n%ename BPMF\n%selkey 123456789\n%keyname begin\ns ㄋ\n%keyname end\n%chardef begin\ns 你\n%chardef end\n",
+            )
+            .unwrap(),
+        ];
+
+        fs::write(
+            user_gen_dir.join("keepcase28.cin"),
+            "%gen_inp\n%ename KeepCase28\n%keep_key_case\n%selkey 123456789\n%keyname begin\nA 甲\na 乙\n%keyname end\n%chardef begin\nA 甲\na 乙\n%chardef end\n",
+        )
+        .unwrap();
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.28-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd,
+            bpmf_rev,
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins,
+            canned_messages_xml:
+                "<plist><dict><key>CannedMessages</key><array></array></dict></plist>".to_string(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>Generic-cj-cin</string><key>OneKeyTriggerKey</key><string>`</string></dict></plist>\n",
+        )
+        .unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>RomanizationScheme</key><string>Jyutping</string><key>CandidateSelectionKeys</key><string>asdfghjkl</string></dict></plist>\n",
+        )
+        .unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartMandarin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CandidateSelectionKeys</key><string>asdfghjkl</string></dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 1. MOD_CAPSLOCK commits uppercase "A" across all 4 engine families with 1:1 test_ov_key bijection.
+        for im in [
+            "Generic-cj-cin",
+            "Generic-simplex-cin",
+            "Generic-Relaxhk-cin",
+            "SmartCantonese",
+            "SmartMandarin",
+            "TraditionalMandarin",
+        ] {
+            assert!(rt.set_primary_input_method(im));
+            assert!(
+                sess.test_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK),
+                "test_ov_key must claim CapsLock+'A' in {im}"
+            );
+            let step = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "");
+            assert!(
+                step.handled && step.committed_text == "A",
+                "CapsLock+'A' in {im} must commit 'A', got {:?}",
+                step.committed_text
+            );
+        }
+
+        // 2. MOD_CAPSLOCK clears buffered radicals / Bopomofo, preserves ',' punctuation and '1' selection.
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+        assert!(sess.is_composing());
+        let cj_caps_clear = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "");
+        assert_eq!(cj_caps_clear.committed_text, "A");
+        assert!(!sess.is_composing());
+        let cj_comma = sess.handle_ov_key(&mut rt, b',' as u32, MOD_CAPSLOCK, "");
+        assert_eq!(cj_comma.committed_text, "，");
+        sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        let cj_open = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(cj_open.candidate_visible);
+        let cj_pick = sess.handle_ov_key(&mut rt, b'1' as u32, MOD_CAPSLOCK, "");
+        assert_eq!(cj_pick.committed_text, "么");
+
+        assert!(rt.set_primary_input_method("TraditionalMandarin"));
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        assert!(sess.is_composing());
+        let tm_caps_clear = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "");
+        assert_eq!(tm_caps_clear.committed_text, "A");
+        assert!(!sess.is_composing());
+
+        // 3. MOD_CAPSLOCK never hijacks lowercase alphabetic cand_sel_keys ("asdfghjkl").
+        assert!(rt.set_primary_input_method("SmartMandarin"));
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'8' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        let sm_open = sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
+        assert!(sm_open.candidate_visible);
+        let sm_caps_block = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "");
+        assert!(sm_caps_block.handled && sm_caps_block.beep && sm_caps_block.committed_text.is_empty());
+        assert!(sm_caps_block.candidate_visible);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        assert!(rt.set_primary_input_method("SmartCantonese"));
+        for b in b"ngo" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let sc_focus = sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
+        assert!(sc_focus.candidate_visible);
+        let sc_caps_block = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "");
+        assert!(sc_caps_block.handled && sc_caps_block.beep && sc_caps_block.committed_text.is_empty());
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 4. Default Shift vs ShiftKeyAlwaysCommitUppercaseCharacters=true and CapsLock+Shift.
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        assert_eq!(sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "").committed_text, "a");
+        assert_eq!(
+            sess.handle_ov_key(&mut rt, b'a' as u32, MOD_CAPSLOCK | MOD_SHIFT, "").committed_text,
+            "A"
+        );
+        assert!(rt.set_primary_input_method("SmartMandarin"));
+        assert_eq!(sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "").committed_text, "a");
+        assert_eq!(
+            sess.handle_ov_key(&mut rt, b'a' as u32, MOD_CAPSLOCK | MOD_SHIFT, "").committed_text,
+            "A"
+        );
+
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-cj-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>ShiftKeyAlwaysCommitUppercaseCharacters</key><true/></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        assert_eq!(sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "").committed_text, "A");
+        assert_eq!(
+            sess.handle_ov_key(&mut rt, b'a' as u32, MOD_CAPSLOCK | MOD_SHIFT, "").committed_text,
+            "a"
+        );
+
+        // 5. %keep_key_case custom table preserves Shift+'A' radical when CapsLock OFF, commits "A" when CapsLock ON.
+        assert!(rt.set_primary_input_method("Generic-keepcase28-cin"));
+        let kc_shift = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "");
+        assert!(kc_shift.handled && kc_shift.composing_text == "甲" && kc_shift.committed_text.is_empty());
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "甲");
+        assert_eq!(sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "").committed_text, "A");
+
+        // 6. OneKey `c` metadata: both 粵拼 and 耶魯 (粵拼 first when Jyutping), 2-key Quick fallback, and 注音 in Mandarin / ReverseLookup context.
+        assert!(rt.set_primary_input_method("SmartCantonese"));
+        let mut ok_cj = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"chda" {
+            ok_cj = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let xiang_cj = ok_cj
+            .candidates
+            .iter()
+            .find(|c| c.starts_with('香'))
+            .expect("OneKey `chda` must surface 香");
+        let pos_jp = xiang_cj.find("粵拼:").expect("OneKey `chda` must include 粵拼:");
+        let pos_yale = xiang_cj.find("耶魯:").expect("OneKey `chda` must include 耶魯:");
+        assert!(pos_jp < pos_yale, "Jyutping mode must order 粵拼 before 耶魯, got {xiang_cj}");
+        assert!(!xiang_cj.contains("注音:"), "Cantonese default context should not clutter with 注音:, got {xiang_cj}");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        let mut ok_quick = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"cha" {
+            ok_quick = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(
+            ok_quick.candidates.first().map(|c| c.starts_with('白')).unwrap_or(false),
+            "OneKey `cha` must keep exact Cangjie 白 first, got {:?}",
+            ok_quick.candidates
+        );
+        let xiang_q = ok_quick
+            .candidates
+            .iter()
+            .find(|c| c.starts_with('香'))
+            .expect("OneKey `cha` must append 2-key Quick 香 behind Cangjie 白");
+        assert!(xiang_q.contains("粵拼:") && xiang_q.contains("耶魯:"), "got {xiang_q}");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        assert!(rt.set_primary_input_method("SmartMandarin"));
+        let mut ok_mand = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"chda" {
+            ok_mand = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let xiang_m = ok_mand
+            .candidates
+            .iter()
+            .find(|c| c.starts_with('香'))
+            .expect("OneKey `chda` in SmartMandarin must surface 香");
+        assert!(xiang_m.contains("注音:"), "SmartMandarin OneKey `c` must include 注音:, got {xiang_m}");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        assert!(rt.set_primary_input_method("SmartCantonese"));
+        assert!(rt.set_reverse_lookup("ReverseLookup-Mandarin-bpmf-cin"));
+        let mut ok_rev = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"chda" {
+            ok_rev = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let xiang_r = ok_rev
+            .candidates
+            .iter()
+            .find(|c| c.starts_with('香'))
+            .expect("OneKey `chda` with Mandarin ReverseLookup must surface 香");
+        assert!(xiang_r.contains("注音:"), "Mandarin ReverseLookup OneKey `c` must include 注音:, got {xiang_r}");
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         sess.deactivate(&mut rt);

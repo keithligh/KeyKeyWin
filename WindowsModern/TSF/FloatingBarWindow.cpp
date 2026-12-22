@@ -499,7 +499,7 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
     pushSegment(FloatingBarPart::Grip, L"K", gripW, false, false, false);
 
     if (m_state.miniMode) {
-        // Mini Mode: `[ ⋮ K ] [ <Badge> ] [ ⚙ ]`
+        // Mini Mode: `[ ⋮ K ] [ <Badge> ] [ 半/全 ] [ ⚙ ]`
         std::wstring badge = m_state.badgeGlyph.empty()
             ? (m_state.isAlphanumeric ? L"\u82F1" : L"\u7CB5")
             : m_state.badgeGlyph;
@@ -507,6 +507,14 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
         int badgeW = (std::max)(ScaleByDpi(28, m_layoutDpi),
                                 static_cast<int>(std::ceil(badgeTextW)) + ScaleByDpi(12, m_layoutDpi));
         pushSegment(FloatingBarPart::ChiEng, badge, badgeW, !m_state.isAlphanumeric, false, false);
+
+        std::wstring widthLabel = m_state.isFullWidth
+            ? (lang == BarLang::En ? L"F" : L"\u5168")
+            : (lang == BarLang::En ? L"H" : L"\u534A");
+        float widthTextW = MeasureTextWidth(m_dwriteFactory, btnFmt, widthLabel, btnDip);
+        int widthW = (std::max)(ScaleByDpi(26, m_layoutDpi),
+                                static_cast<int>(std::ceil(widthTextW)) + ScaleByDpi(10, m_layoutDpi));
+        pushSegment(FloatingBarPart::Width, widthLabel, widthW, m_state.isFullWidth, false, false);
 
         int gearW = ScaleByDpi(26, m_layoutDpi);
         pushSegment(FloatingBarPart::Settings, L"\u2699", gearW, false, false, false);

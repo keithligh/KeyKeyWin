@@ -5092,7 +5092,9 @@ int main(int argc, char* argv[]) {
                                 allLayoutsClean = false;
                             }
                             std::vector<FloatingBarPart> expectedParts = mini
-                                ? std::vector<FloatingBarPart>{FloatingBarPart::Grip, FloatingBarPart::ChiEng, FloatingBarPart::Settings}
+                                ? std::vector<FloatingBarPart>{
+                                    FloatingBarPart::Grip, FloatingBarPart::ChiEng,
+                                    FloatingBarPart::Width, FloatingBarPart::Settings}
                                 : std::vector<FloatingBarPart>{
                                     FloatingBarPart::Grip, FloatingBarPart::InputMethod, FloatingBarPart::ChiEng,
                                     FloatingBarPart::TradSimp, FloatingBarPart::Width, FloatingBarPart::Symbols,
@@ -8971,6 +8973,146 @@ int main(int argc, char* argv[]) {
         npSvc->Deactivate();
         npSvc->Release();
         SetKeyboardState(savedKeys24);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+    }
+
+    // 25. v1.0.28 (Issues #25 & #24): Mini Floating Bar Width pill toggle + TSF AssociatedPhrase Chi->Eng cleanup.
+    {
+        std::filesystem::path v28User = tempUser / "v1028_minibar_and_assoc_25";
+        std::filesystem::create_directories(v28User, ec);
+        {
+            std::ofstream pfs(v28User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>Generic-cj-cin</string>\n"
+                << "  <key>ActivatedAroundFilters</key><array>\n"
+                << "    <string>AssociatedPhrase</string>\n"
+                << "  </array>\n"
+                << "</dict></plist>\n";
+        }
+        BYTE savedKeys25[256] = {};
+        GetKeyboardState(savedKeys25);
+        BYTE plainKeys25[256] = {};
+        SetKeyboardState(plainKeys25);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", v28User.wstring().c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        MockThreadMgr tm25;
+        MockEditableTfContext ctx25;
+        MockSingleContextDocMgr doc25(&ctx25);
+        tm25.focusedDocMgr = &doc25;
+
+        auto* svc25 = new KeyKeyTextService();
+        Expect(SUCCEEDED(svc25->ActivateEx(&tm25, 25, 0)),
+               "Section 25: Activated KeyKeyTextService for v1.0.28 Mini Bar & AssociatedPhrase test");
+        svc25->OnSetFocus(&doc25, nullptr);
+
+        // 25a. Issue #25: Mini Floating Bar shows clickable Width pill (`半`/`全`) toggling isFullWidthMode().
+        svc25->floatingBarWindowMutableForTest().show(svc25->floatingBarWindowForTest().state(), -1, -1);
+        svc25->toggleFloatingBarMiniModeFromUi();
+        Expect(svc25->isFloatingBarMiniMode() && svc25->floatingBarWindowForTest().state().miniMode,
+               "Section 25a: FloatingBar switched into Mini Mode");
+        Expect(!svc25->isFullWidthMode() && !svc25->floatingBarWindowForTest().state().isFullWidth,
+               "Section 25a: Mini Mode starts in Half-Width");
+        svc25->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::Width);
+        Expect(svc25->isFullWidthMode() && svc25->floatingBarWindowForTest().state().isFullWidth,
+               "Section 25a: Clicking Mini Mode Width pill flips to Full-Width");
+        svc25->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::Width);
+        Expect(!svc25->isFullWidthMode() && !svc25->floatingBarWindowForTest().state().isFullWidth,
+               "Section 25a: Second Mini Mode Width pill click restores Half-Width");
+        svc25->toggleFloatingBarMiniModeFromUi();
+
+        // 25b. Issue #24: toggleAlphanumericFromLangBar dismisses AssociatedPhrase popup so 'T','I','N' pass through.
+        BOOL eaten25 = FALSE;
+        svc25->OnTestKeyDown(&ctx25, 'P', 0, &eaten25);
+        Expect(eaten25 == TRUE, "Section 25b: 'P' claimed in Generic-cj-cin");
+        svc25->OnKeyDown(&ctx25, 'P', 0, &eaten25);
+        eaten25 = FALSE;
+        svc25->OnTestKeyDown(&ctx25, VK_SPACE, 0, &eaten25);
+        Expect(eaten25 == TRUE, "Section 25b: Space claimed to commit 心");
+        svc25->OnKeyDown(&ctx25, VK_SPACE, 0, &eaten25);
+        Expect(!ctx25.backend.committedHistory.empty() &&
+               ctx25.backend.committedHistory.back() == L"\u5FC3" &&
+               !svc25->engineSessionForTest()->isComposing() &&
+               svc25->engineSessionForTest()->isCandidateVisible(),
+               "Section 25b: Committed 心 with AssociatedPhrase candidate popup visible");
+
+        svc25->toggleAlphanumericFromLangBar();
+        Expect(svc25->isAlphanumericMode() &&
+               !svc25->engineSessionForTest()->isCandidateVisible() &&
+               !svc25->candidateWindowForTest().isVisible(),
+               "Section 25b: toggleAlphanumericFromLangBar closes AssociatedPhrase popup");
+        for (UINT vk : {UINT('T'), UINT('I'), UINT('N')}) {
+            eaten25 = TRUE;
+            svc25->OnTestKeyDown(&ctx25, vk, 0, &eaten25);
+            Expect(eaten25 == FALSE, "Section 25b: OnTestKeyDown passes English letters through after LangBar Chi->Eng toggle");
+        }
+
+        svc25->OnSetFocus(nullptr, &doc25);
+        svc25->Deactivate();
+        svc25->Release();
+
+        // 25c. Issue #24: Real msctf.dll GUID_COMPARTMENT_KEYBOARD_OPENCLOSE=0 dismisses AssociatedPhrase popup.
+        ITfThreadMgr* realTm25 = nullptr;
+        HRESULT hrTm25 = CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                          IID_ITfThreadMgr, reinterpret_cast<void**>(&realTm25));
+        Expect(SUCCEEDED(hrTm25) && realTm25 != nullptr, "Section 25c: Real CLSID_TF_ThreadMgr created");
+        if (SUCCEEDED(hrTm25) && realTm25) {
+            TfClientId realTid25 = TF_CLIENTID_NULL;
+            if (SUCCEEDED(realTm25->Activate(&realTid25))) {
+                auto* adaptedTm25 = new RealMsctfThreadMgrAdapter(realTm25);
+                auto* liveSvc25 = new KeyKeyTextService();
+                HRESULT hrAct25 = liveSvc25->ActivateEx(adaptedTm25, realTid25, 0);
+                Expect(SUCCEEDED(hrAct25), "Section 25c: ActivateEx succeeded against real msctf.dll");
+                if (SUCCEEDED(hrAct25)) {
+                    ITfCompartmentMgr* compMgr25 = nullptr;
+                    if (SUCCEEDED(realTm25->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&compMgr25))) && compMgr25) {
+                        MockEditableTfContext liveCtx25;
+                        MockSingleContextDocMgr liveDoc25(&liveCtx25);
+                        liveSvc25->OnSetFocus(&liveDoc25, nullptr);
+
+                        BOOL e25 = FALSE;
+                        liveSvc25->OnTestKeyDown(&liveCtx25, 'P', 0, &e25);
+                        liveSvc25->OnKeyDown(&liveCtx25, 'P', 0, &e25);
+                        e25 = FALSE;
+                        liveSvc25->OnTestKeyDown(&liveCtx25, VK_SPACE, 0, &e25);
+                        liveSvc25->OnKeyDown(&liveCtx25, VK_SPACE, 0, &e25);
+                        Expect(!liveSvc25->engineSessionForTest()->isComposing() &&
+                               liveSvc25->engineSessionForTest()->isCandidateVisible(),
+                               "Section 25c: Real msctf.dll session shows AssociatedPhrase popup after 心");
+
+                        ITfCompartment* openComp = nullptr;
+                        if (SUCCEEDED(compMgr25->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &openComp)) && openComp) {
+                            VARIANT v;
+                            VariantInit(&v);
+                            v.vt = VT_I4;
+                            v.lVal = 0;
+                            Expect(SUCCEEDED(openComp->SetValue(realTid25, &v)),
+                                   "Section 25c: External write OPENCLOSE=0 succeeds");
+                            openComp->Release();
+                        }
+                        Expect(liveSvc25->isAlphanumericMode() &&
+                               !liveSvc25->engineSessionForTest()->isCandidateVisible(),
+                               "Section 25c: Compartment OnChange(OPENCLOSE=0) clears AssociatedPhrase popup");
+                        e25 = TRUE;
+                        liveSvc25->OnTestKeyDown(&liveCtx25, 'T', 0, &e25);
+                        Expect(e25 == FALSE, "Section 25c: OnTestKeyDown('T') passes through cleanly after OPENCLOSE=0");
+
+                        liveSvc25->OnSetFocus(nullptr, &liveDoc25);
+                        compMgr25->Release();
+                    }
+                    liveSvc25->Deactivate();
+                }
+                liveSvc25->Release();
+                adaptedTm25->Release();
+                realTm25->Deactivate();
+            }
+            realTm25->Release();
+        }
+
+        SetKeyboardState(savedKeys25);
         SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }

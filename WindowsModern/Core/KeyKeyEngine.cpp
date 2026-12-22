@@ -2126,10 +2126,12 @@ KeyKeyStepResult KeyKeyEngineSession::toggleAlphanumericModeWithToast() {
         return res;
     }
     m_shiftTapPending = false;
-    if (m_rustSession && m_runtime->m_rustRuntime && isComposing()) {
-        std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
-        if (!residue.empty()) {
-            res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
+    if (m_rustSession && m_runtime->m_rustRuntime && (isComposing() || isCandidateVisible())) {
+        if (isComposing()) {
+            std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
+            if (!residue.empty()) {
+                res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
+            }
         }
         kk_session_clear(m_rustSession);
     }
@@ -2199,10 +2201,12 @@ KeyKeyStepResult KeyKeyEngineSession::cycleInputMethodWithToast() {
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
-    if (m_rustSession && m_runtime->m_rustRuntime && isComposing()) {
-        std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
-        if (!residue.empty()) {
-            res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
+    if (m_rustSession && m_runtime->m_rustRuntime && (isComposing() || isCandidateVisible())) {
+        if (isComposing()) {
+            std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
+            if (!residue.empty()) {
+                res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
+            }
         }
         kk_session_clear(m_rustSession);
     }
@@ -2222,10 +2226,12 @@ KeyKeyStepResult KeyKeyEngineSession::selectInputMethodWithToast(const std::stri
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
-    if (m_rustSession && m_runtime->m_rustRuntime && isComposing()) {
-        std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
-        if (!residue.empty()) {
-            res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
+    if (m_rustSession && m_runtime->m_rustRuntime && (isComposing() || isCandidateVisible())) {
+        if (isComposing()) {
+            std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
+            if (!residue.empty()) {
+                res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
+            }
         }
         kk_session_clear(m_rustSession);
     }
@@ -2401,7 +2407,14 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
         ? capsLockOn
         : m_alphanumericMode;
 
-    if (effectiveAlpha && !composingOrCand) {
+    const bool activeComposing = isComposing();
+    if (effectiveAlpha && !activeComposing && isCandidateVisible()) {
+        kk_session_clear(m_rustSession);
+        res.stateChanged = true;
+    }
+    const bool effectiveComposingOrCand = activeComposing || isCandidateVisible();
+
+    if (effectiveAlpha && !effectiveComposingOrCand) {
         if (m_fullWidthMode && !ctrlDown && !altDown && !winDown) {
             if (vk == VK_SPACE) {
                 res.handled = true;
@@ -2428,11 +2441,11 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
         return res;
     }
 
-    if (!composingOrCand && shouldPassThroughWhenIdle(vk, ctrlDown, altDown, winDown, shiftDown)) {
+    if (!effectiveComposingOrCand && shouldPassThroughWhenIdle(vk, ctrlDown, altDown, winDown, shiftDown)) {
         return res;
     }
 
-    if (!composingOrCand && vk == VK_SPACE && !shiftDown && !ctrlDown && !altDown && m_fullWidthMode) {
+    if (!effectiveComposingOrCand && vk == VK_SPACE && !shiftDown && !ctrlDown && !altDown && m_fullWidthMode) {
         res.handled = true;
         if (!testOnly) res.committedText = L"\u3000";
         return res;

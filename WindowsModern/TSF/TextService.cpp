@@ -2997,9 +2997,13 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
         return S_OK;
     }
 
-    if (wantAlpha && !m_session->isAlphanumericMode() && (m_session->isComposing() || m_composition != nullptr)) {
+    if (wantAlpha && !m_session->isAlphanumericMode() &&
+        (m_session->isComposing() || m_session->isCandidateVisible() || m_composition != nullptr)) {
         ITfContext* ctx = nullptr;
-        if (m_activeContext) {
+        if (m_compositionContext) {
+            ctx = m_compositionContext;
+            ctx->AddRef();
+        } else if (m_activeContext) {
             ctx = m_activeContext;
             ctx->AddRef();
         } else {
@@ -3015,9 +3019,34 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
         }
     } else {
         m_session->cancelPendingShiftTap();
+        const bool needsClear =
+            wantAlpha &&
+            (m_session->isComposing() || m_session->isCandidateVisible() || m_composition != nullptr);
+        if (needsClear) {
+            m_session->clearComposition();
+        }
         m_session->setAlphanumericMode(wantAlpha);
         m_session->setFullWidthMode(wantFull);
-        syncCompartmentsFromSession();
+        if (needsClear) {
+            ITfContext* ctx = nullptr;
+            if (m_compositionContext) {
+                ctx = m_compositionContext;
+                ctx->AddRef();
+            } else if (m_activeContext) {
+                ctx = m_activeContext;
+                ctx->AddRef();
+            } else {
+                ctx = getFocusedContext();
+            }
+            KeyKeyStepResult clearRes;
+            clearRes.stateChanged = true;
+            applyStepResult(ctx, clearRes, true);
+            if (ctx) {
+                ctx->Release();
+            }
+        } else {
+            syncCompartmentsFromSession();
+        }
     }
     return S_OK;
 }
@@ -4888,9 +4917,14 @@ UINT KeyKeyTextService::showPopupMenuFromSymbolWindow(HMENU hMenu, POINT screenA
 void KeyKeyTextService::toggleAlphanumericFromLangBar() {
     if (!m_session) return;
     dismissToolTipWindow();
-    ITfContext* ctx = getFocusedContext();
+    ITfContext* ctx = m_compositionContext;
+    if (ctx) {
+        ctx->AddRef();
+    } else {
+        ctx = getFocusedContext();
+    }
     KeyKeyStepResult res = m_session->toggleAlphanumericModeWithToast();
-    applyStepResult(ctx, res);
+    applyStepResult(ctx, res, true);
     if (ctx) ctx->Release();
     syncFloatingBar(false, false);
 }
@@ -4898,9 +4932,14 @@ void KeyKeyTextService::toggleAlphanumericFromLangBar() {
 void KeyKeyTextService::toggleFullWidthFromLangBar() {
     if (!m_session) return;
     dismissToolTipWindow();
-    ITfContext* ctx = getFocusedContext();
+    ITfContext* ctx = m_compositionContext;
+    if (ctx) {
+        ctx->AddRef();
+    } else {
+        ctx = getFocusedContext();
+    }
     KeyKeyStepResult res = m_session->toggleFullWidthModeWithToast();
-    applyStepResult(ctx, res);
+    applyStepResult(ctx, res, true);
     if (ctx) ctx->Release();
     syncFloatingBar(false, false);
 }
@@ -4908,9 +4947,14 @@ void KeyKeyTextService::toggleFullWidthFromLangBar() {
 void KeyKeyTextService::toggleSimplifiedFromLangBar() {
     if (!m_session) return;
     dismissToolTipWindow();
-    ITfContext* ctx = getFocusedContext();
+    ITfContext* ctx = m_compositionContext;
+    if (ctx) {
+        ctx->AddRef();
+    } else {
+        ctx = getFocusedContext();
+    }
     KeyKeyStepResult res = m_session->toggleSimplifiedChineseWithToast();
-    applyStepResult(ctx, res);
+    applyStepResult(ctx, res, true);
     if (ctx) ctx->Release();
     syncFloatingBar(false, false);
 }
@@ -4918,7 +4962,12 @@ void KeyKeyTextService::toggleSimplifiedFromLangBar() {
 void KeyKeyTextService::selectInputMethodFromLangBar(const std::string& identifier) {
     if (!m_runtime || !m_session) return;
     dismissToolTipWindow();
-    ITfContext* ctx = getFocusedContext();
+    ITfContext* ctx = m_compositionContext;
+    if (ctx) {
+        ctx->AddRef();
+    } else {
+        ctx = getFocusedContext();
+    }
     KeyKeyStepResult res = m_session->selectInputMethodWithToast(identifier);
     applyStepResult(ctx, res, true);
     if (ctx) ctx->Release();

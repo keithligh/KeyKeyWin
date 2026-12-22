@@ -121,12 +121,14 @@ namespace KeyKeyPreferences
         private CheckBox _chkCjAutoCompose;
         private CheckBox _chkCjClearOnError;
         private CheckBox _chkCjWildcard;
+        private CheckBox _chkCjShiftUppercase;
         private ComboBox _cmbCjPunctStyle;
         private ComboBox _cmbCjCharSet;
         private CheckBox _chkSimplexDynamicFreq;
         private CheckBox _chkSimplexSpaceFirst;
         private CheckBox _chkSimplexAutoCompose;
         private CheckBox _chkSimplexClearOnError;
+        private CheckBox _chkSimplexShiftUppercase;
         private ComboBox _cmbSimplexPunctStyle;
         private ComboBox _cmbSimplexCharSet;
         private CheckBox _chkCjSimplexAssociatedPhrase;
@@ -151,6 +153,7 @@ namespace KeyKeyPreferences
         private CheckBox _chkGenClearOnError;
         private CheckBox _chkGenAutoCompose;
         private CheckBox _chkGenSpaceFirst;
+        private CheckBox _chkGenShiftUppercase;
         private GroupBox _grpGenWildcard;
         private TextBox _txtGenMatchOne;
         private TextBox _txtGenMatchMore;
@@ -1928,6 +1931,18 @@ namespace KeyKeyPreferences
             _cmbReverseLookup.DisplayMember = "Value";
             AddRow(keyGrid, T("字根 / 讀音反查：", "字根 / 读音反查：", "Reverse Lookup:"), _cmbReverseLookup);
 
+            AddRow(keyGrid, null, new Label
+            {
+                Text = T(
+                    "註：「反查」於送出中文字後自動顯示字根／讀音提示；「一點通」按 ` 後可輸入 c倉頡／速成碼（支援 * / ? 萬用字元）、y粵拼／耶魯、b注音、u萬國碼或 =算式。",
+                    "注：“反查”在送出中文字后自动显示字根／读音提示；“一点通”按 ` 后可输入 c仓颉／速成码（支持 * / ? 通配符）、y粤拼／耶鲁、b注音、u统一码或 =算式。",
+                    "Note: Reverse Lookup shows a code/reading tooltip after committing Chinese; One-Key (`) accepts c<Cangjie/Quick> (* / ? wildcards), y<Cantonese>, b<Bopomofo>, u<Hex>, or =<Math>."),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill
+            });
+
             _cmbUiLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
             _cmbUiLang.Items.AddRange(new object[]
             {
@@ -2314,6 +2329,14 @@ namespace KeyKeyPreferences
             };
             AddRow(cjGrid, null, _chkCjWildcard);
 
+            _chkCjShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true };
+            _chkCjShiftUppercase.CheckedChanged += (s, e) =>
+            {
+                if (_loadingCjSimplex) return;
+                MirrorCangjieBoolOption("ShiftKeyAlwaysCommitUppercaseCharacters", _chkCjShiftUppercase.Checked);
+            };
+            AddRow(cjGrid, null, _chkCjShiftUppercase);
+
             _cmbCjPunctStyle = CreatePunctuationStyleCombo(280);
             _cmbCjPunctStyle.SelectedIndexChanged += (s, e) =>
             {
@@ -2387,6 +2410,14 @@ namespace KeyKeyPreferences
                 UseMnemonic = false,
                 Dock = DockStyle.Fill
             });
+
+            _chkSimplexShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true };
+            _chkSimplexShiftUppercase.CheckedChanged += (s, e) =>
+            {
+                if (_loadingCjSimplex) return;
+                MirrorSimplexBoolOption("ShiftKeyAlwaysCommitUppercaseCharacters", _chkSimplexShiftUppercase.Checked);
+            };
+            AddRow(simGrid, null, _chkSimplexShiftUppercase);
 
             _cmbSimplexPunctStyle = CreatePunctuationStyleCombo(280);
             _cmbSimplexPunctStyle.SelectedIndexChanged += (s, e) =>
@@ -2978,9 +3009,10 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 6
+                RowCount = 7
             });
             typingLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -3017,6 +3049,12 @@ namespace KeyKeyPreferences
                 AutoSize = true,
                 Margin = SPad(2, 3, 2, 3)
             };
+            _chkGenShiftUppercase = new CheckBox
+            {
+                Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."),
+                AutoSize = true,
+                Margin = SPad(2, 3, 2, 3)
+            };
 
             _chkGenCommitAtMax.CheckedChanged += OnGenericOptionChanged;
             _chkGenDynamicFreq.CheckedChanged += OnGenericOptionChanged;
@@ -3039,12 +3077,14 @@ namespace KeyKeyPreferences
                 CommitActiveGenericControlsToDoc();
             };
             _chkGenSpaceFirst.CheckedChanged += OnGenericOptionChanged;
+            _chkGenShiftUppercase.CheckedChanged += OnGenericOptionChanged;
 
             typingLayout.Controls.Add(_chkGenCommitAtMax, 0, 0);
             typingLayout.Controls.Add(_chkGenDynamicFreq, 0, 1);
             typingLayout.Controls.Add(_chkGenClearOnError, 0, 2);
             typingLayout.Controls.Add(_chkGenAutoCompose, 0, 3);
             typingLayout.Controls.Add(_chkGenSpaceFirst, 0, 4);
+            typingLayout.Controls.Add(_chkGenShiftUppercase, 0, 5);
             typingLayout.Controls.Add(new Label
             {
                 Text = T("註：「組字錯誤時清除字根」與「打字時同時組字」不可同時勾選。", "注：“组字错误时清除字根”与“打字时同时组字”不可同时勾选。", "Note: \"Clear on error\" and \"Auto compose\" cannot be enabled together."),
@@ -3053,7 +3093,7 @@ namespace KeyKeyPreferences
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
                 Margin = SPad(2, 2, 2, 2)
-            }, 0, 5);
+            }, 0, 6);
             _grpGenTyping.Controls.Add(typingLayout);
             rightPanel.Controls.Add(_grpGenTyping, 0, 4);
 
@@ -4704,7 +4744,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.27",
+                Text = "KeyKey  1.0.28",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5774,6 +5814,7 @@ namespace KeyKeyPreferences
             doc.SetBool("ClearReadingBufferAtCompositionError", _chkGenClearOnError.Checked);
             doc.SetBool("ComposeWhileTyping", _chkGenAutoCompose.Checked);
             doc.SetBool("UseSpaceAsFirstCandidateSelectionKey", _chkGenSpaceFirst.Checked);
+            doc.SetBool("ShiftKeyAlwaysCommitUppercaseCharacters", _chkGenShiftUppercase != null && _chkGenShiftUppercase.Checked);
             doc.SetString("MatchOneChar", _txtGenMatchOne.Text ?? string.Empty);
             doc.SetString("MatchZeroOrMoreChar", _txtGenMatchMore.Text ?? string.Empty);
             if (string.Equals(_activeGenericModuleId, "Generic-stroke5-cin", StringComparison.OrdinalIgnoreCase))
@@ -5823,6 +5864,7 @@ namespace KeyKeyPreferences
                     _chkGenClearOnError.Checked = false;
                     _chkGenAutoCompose.Checked = false;
                     _chkGenSpaceFirst.Checked = false;
+                    if (_chkGenShiftUppercase != null) _chkGenShiftUppercase.Checked = false;
                     _txtGenMatchOne.Text = string.Empty;
                     _txtGenMatchMore.Text = string.Empty;
                     return;
@@ -5926,6 +5968,10 @@ namespace KeyKeyPreferences
                 _chkGenClearOnError.Checked = clearErr;
                 _chkGenAutoCompose.Checked = autoComp;
                 _chkGenSpaceFirst.Checked = doc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false);
+                if (_chkGenShiftUppercase != null)
+                {
+                    _chkGenShiftUppercase.Checked = doc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+                }
                 _txtGenMatchOne.Text = doc.GetString("MatchOneChar", string.Empty);
                 _txtGenMatchMore.Text = doc.GetString("MatchZeroOrMoreChar", string.Empty);
                 if (_chkGenStroke5Uiojkl != null)
@@ -6047,6 +6093,10 @@ namespace KeyKeyPreferences
                     string cjMatchZero = _cjDoc.GetString("MatchZeroOrMoreChar", "*");
                     string cjMatchOne = _cjDoc.GetString("MatchOneChar", "?");
                     _chkCjWildcard.Checked = !string.IsNullOrEmpty(cjMatchZero) || !string.IsNullOrEmpty(cjMatchOne);
+                    if (_chkCjShiftUppercase != null)
+                    {
+                        _chkCjShiftUppercase.Checked = _cjDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+                    }
                     SelectPunctuationStyleCombo(_cmbCjPunctStyle, _cjDoc.GetString("UseOverrideTable", string.Empty));
                     string cjDefEnc = CinHelper.IsBuiltInCangjieOrQuickModule(_activeCjModuleId) ? "BIG5-HKSCS" : string.Empty;
                     SelectCharacterSetCombo(_cmbCjCharSet, _cjDoc.GetString("UseCharactersSupportedByEncoding", cjDefEnc));
@@ -6065,6 +6115,10 @@ namespace KeyKeyPreferences
                     _chkSimplexSpaceFirst.Checked = _simplexDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false);
                     _chkSimplexAutoCompose.Checked = simAuto;
                     _chkSimplexClearOnError.Checked = simClear;
+                    if (_chkSimplexShiftUppercase != null)
+                    {
+                        _chkSimplexShiftUppercase.Checked = _simplexDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+                    }
                     SelectPunctuationStyleCombo(_cmbSimplexPunctStyle, _simplexDoc.GetString("UseOverrideTable", string.Empty));
                     string simDefEnc = CinHelper.IsBuiltInCangjieOrQuickModule(_activeSimplexModuleId) ? "BIG5-HKSCS" : string.Empty;
                     SelectCharacterSetCombo(_cmbSimplexCharSet, _simplexDoc.GetString("UseCharactersSupportedByEncoding", simDefEnc));
@@ -7987,6 +8041,32 @@ namespace KeyKeyPreferences
             _chkSimplexSpaceFirst.Checked = origSimSpace;
             SelectComboByKey(_cmbCjGeneration, "3");
             if (!hkSynced) return false;
+
+            // Verify v1.0.28 ShiftKeyAlwaysCommitUppercaseCharacters default false + two-way Cangjie/Quick <-> Generic mirror
+            if (_chkCjShiftUppercase == null || _chkCjShiftUppercase.Checked ||
+                _chkSimplexShiftUppercase == null || _chkSimplexShiftUppercase.Checked ||
+                _chkGenShiftUppercase == null)
+            {
+                return false;
+            }
+            _chkCjShiftUppercase.Checked = true;
+            bool cjShiftSaved = _genericDocs["Generic-cj-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false) &&
+                                !_genericDocs["Generic-cj5-hk-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+            _chkSimplexShiftUppercase.Checked = true;
+            bool simShiftSaved = _genericDocs["Generic-simplex-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false) &&
+                                 !_genericDocs["Generic-simplex5-hk-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+            SelectPage(_tabGeneric);
+            bool genShiftMirrored = SelectGenericModuleForTest("Generic-cj-cin") && _chkGenShiftUppercase.Checked;
+            _chkGenShiftUppercase.Checked = false;
+            SelectPage(_tabCangjieSimplex);
+            bool genShiftClearedBack = !_chkCjShiftUppercase.Checked &&
+                                       !_genericDocs["Generic-cj-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+            _chkSimplexShiftUppercase.Checked = false;
+            ClearDirty();
+            if (!cjShiftSaved || !simShiftSaved || !genShiftMirrored || !genShiftClearedBack)
+            {
+                return false;
+            }
 
             // 5. Verify built-in symbols populate tab 6 (when system lexicon exists) and stay read-only
             if (File.Exists(_systemDbPath))
