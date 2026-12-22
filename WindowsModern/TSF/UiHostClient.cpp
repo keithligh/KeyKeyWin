@@ -360,9 +360,13 @@ bool UiHostClient::sendShowSymbolWindow(const std::vector<KeyKeySymbolCategory>&
     return sendPacket(w);
 }
 
-bool UiHostClient::sendHideSymbolWindow() {
+bool UiHostClient::sendHideSymbolWindow(bool* outDeferred) {
     UiHostWireWriter w(UiHostCommand::HideSymbolWindow);
-    return sendPacket(w);
+    const DWORD_PTR ack = sendPacketRaw(w);
+    if (outDeferred) {
+        *outDeferred = (ack & kUiHostAckSymbolWindowDeferred) != 0;
+    }
+    return ack != 0;
 }
 
 bool UiHostClient::sendSymbolNavKey(UINT vk, bool shiftDown, bool altDown) {

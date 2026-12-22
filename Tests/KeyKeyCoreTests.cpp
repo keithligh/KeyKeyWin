@@ -5475,6 +5475,42 @@ int main(int argc, char* argv[]) {
                            containsCand(q3Be, L"\U0002512B") && containsCand(q3Rl, L"\U00020BB6") &&
                            q3AllAa.size() > q3DefAa.size(),
                        "Section 37e: Quick 3 preserves hi #1 == 凡, backfills Plane-2 HK chars (𨋢/𠵱/𡃁/𥄫/𠮶), and defaults to BIG5-HKSCS");
+
+                // v1.0.30: Quick 3 & Quick 5 HK both rank classic Quick `z*` punctuation/symbols first under
+                // default BIG5-HKSCS AND explicit All Unicode (never buried behind U+F900/U+2F800 compat glyphs).
+                for (const std::string& qIm : {"Generic-simplex-cin", "Generic-simplex5-hk-cin"}) {
+                    auto zDefZb = queryGenericCandsNoPlist(qIm, "zb");
+                    auto zDefZc = queryGenericCandsNoPlist(qIm, "zc");
+                    auto zDefZd = queryGenericCandsNoPlist(qIm, "zd");
+                    auto zDefZe = queryGenericCandsNoPlist(qIm, "ze");
+                    auto zDefZh = queryGenericCandsNoPlist(qIm, "zh");
+                    auto zDefZi = queryGenericCandsNoPlist(qIm, "zi");
+                    auto zDefZj = queryGenericCandsNoPlist(qIm, "zj");
+                    auto zDefZx = queryGenericCandsNoPlist(qIm, "zx");
+                    auto zAllZc = queryGenericCands(qIm, "", "zc");
+                    auto zAllZb = queryGenericCands(qIm, "", "zb");
+                    Expect(!zDefZb.empty() && zDefZb[0] == L"\uFF0C" &&
+                               !zAllZb.empty() && zAllZb[0] == L"\uFF0C",
+                           "Section 37e (v1.0.30): " + qIm + " ranks ， (#1) on zb under default BIG5-HKSCS and All Unicode");
+                    Expect(zDefZc.size() >= 3 &&
+                               zDefZc[0] == L"\u3001" && zDefZc[1] == L"\uFE34" &&
+                               zDefZc[2] == L"\uFE40" &&
+                               zAllZc.size() >= 4 &&
+                               zAllZc[0] == L"\u3001" && zAllZc[1] == L"\uFE34" &&
+                               zAllZc[2] == L"\uFE40" && zAllZc[3] == L"\u2460",
+                           "Section 37e (v1.0.30): " + qIm + " ranks 、 ︴ ﹀ first on zc under default BIG5-HKSCS and 、 ︴ ﹀ ① under All Unicode");
+                    Expect(zDefZd.size() >= 3 &&
+                               zDefZd[0] == L"\u3002" && zDefZd[1] == L"\uFE4F" && zDefZd[2] == L"\u300C",
+                           "Section 37e (v1.0.30): " + qIm + " ranks 。 ﹏ 「 first on zd");
+                    Expect(zDefZe.size() >= 3 &&
+                               zDefZe[0] == L"\uFF0E" && zDefZe[1] == L"\uFF08" && zDefZe[2] == L"\u300D",
+                           "Section 37e (v1.0.30): " + qIm + " ranks ． （ 」 first on ze");
+                    Expect(!zDefZh.empty() && zDefZh[0] == L"\uFF1A" &&
+                               !zDefZi.empty() && zDefZi[0] == L"\uFF1F" &&
+                               !zDefZj.empty() && zDefZj[0] == L"\uFF01" &&
+                               !zDefZx.empty() && zDefZx[0] == L"\uFE31",
+                           "Section 37e (v1.0.30): " + qIm + " ranks ： ？ ！ ︱ first on zh/zi/zj/zx");
+                }
             }
         }
 

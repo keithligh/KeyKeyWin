@@ -109,6 +109,7 @@ private:
     void computeLayout(UINT dpi);
     void computeLayoutForSize(int clientW, int clientH, UINT dpi);
     void showCategoryDropdownMenu();
+    bool isInteractivePoint(POINT pt) const;
     void emitSelectedSymbol(size_t itemIdx);
     void render(HDC paintDc = nullptr);
     void ensureD2DResources();
@@ -139,6 +140,7 @@ private:
     UINT m_layoutDpi = 96;
     bool m_hasNativeDwmBorder = false;
     bool m_mouseDown = false;
+    bool m_pressedInteractive = false;
     bool m_dragging = false;
     bool m_userDragged = false;
     bool m_inDropdownMenu = false;

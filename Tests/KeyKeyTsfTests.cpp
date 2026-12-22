@@ -9164,6 +9164,288 @@ int main(int argc, char* argv[]) {
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }
 
+    // 26. v1.0.30: SymbolWindow category-dropdown focus-loss guards across all 3 TSF sinks,
+    //     Category 5 (單位貨幣) £ click resilience against >= 4 px micro-jitter (vs title-bar drag),
+    //     OnSetThreadFocus restoration, and remote KeyKeyUIHost HideSymbolWindow deferred ack.
+    {
+        std::filesystem::path userDir26 = tempUser / L"SymbolDropdownV1030";
+        std::filesystem::create_directories(userDir26, ec);
+        BYTE savedKeys26[256] = {};
+        GetKeyboardState(savedKeys26);
+        BYTE plainKeys26[256] = {};
+        SetKeyboardState(plainKeys26);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", userDir26.c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        MockThreadMgr tm26;
+        auto* svc26 = new KeyKeyTextService();
+        HRESULT hrAct26 = svc26->ActivateEx(&tm26, 2601, 0);
+        Expect(SUCCEEDED(hrAct26), "Section 26a: ActivateEx succeeded for SymbolWindow dropdown & click-drag suite");
+
+        MockEditableTfContext ctx26;
+        MockSingleContextDocMgr doc26(&ctx26);
+        tm26.focusedDocMgr = &doc26;
+        svc26->OnSetFocus(&doc26, nullptr);
+
+        // Open SymbolWindow and verify all 3 TSF focus-loss sinks preserve visibility while dropdown menu is open.
+        svc26->toggleSymbolWindowForTest(nullptr, false);
+        Expect(svc26->symbolWindowForTest().isVisible(),
+               "Section 26a: toggleSymbolWindow opens SymbolWindow cleanly");
+
+        bool dropdownInvoked = false;
+        bool visibleAfterKeyFocusLoss = false;
+        bool visibleAfterThreadFocusLoss = false;
+        bool visibleAfterDocFocusLoss = false;
+        svc26->symbolWindowMutableForTest().setDropdownMenuRunner(
+            [&](HMENU hMenu, POINT) -> UINT {
+                dropdownInvoked = true;
+                svc26->symbolWindowMutableForTest().setInDropdownMenu(true);
+                svc26->floatingBarWindowMutableForTest().setInPopupMenu(true);
+
+                svc26->OnSetFocus(FALSE);
+                visibleAfterKeyFocusLoss = svc26->symbolWindowForTest().isVisible();
+                svc26->OnKillThreadFocus();
+                visibleAfterThreadFocusLoss = svc26->symbolWindowForTest().isVisible();
+                svc26->OnSetFocus(nullptr, &doc26);
+                visibleAfterDocFocusLoss = svc26->symbolWindowForTest().isVisible();
+
+                svc26->symbolWindowMutableForTest().setInDropdownMenu(false);
+                svc26->floatingBarWindowMutableForTest().setInPopupMenu(false);
+                DestroyMenu(hMenu);
+                // Select Category 5 (單位貨幣 / Units & Currency, containing £).
+                return 105u;
+            });
+
+        svc26->symbolWindowMutableForTest().triggerCategoryDropdownForTest();
+        Expect(dropdownInvoked &&
+                   visibleAfterKeyFocusLoss &&
+                   visibleAfterThreadFocusLoss &&
+                   visibleAfterDocFocusLoss &&
+                   svc26->symbolWindowForTest().isVisible() &&
+                   svc26->symbolWindowForTest().selectedCategory() == 5,
+               "Section 26a: SymbolWindow stays visible across OnSetFocus(FALSE), OnKillThreadFocus, and OnSetFocus(nullptr) during category dropdown and switches to Category 5 (單位貨幣)");
+
+        // Restore focus and locate £ (U+00A3) in Category 5; click with 6 px diagonal mouse jitter (>= 4 px drag threshold).
+        svc26->OnSetFocus(&doc26, nullptr);
+        const auto& sw26 = svc26->symbolWindowForTest();
+        HWND swHwnd26 = sw26.hwnd();
+        Expect(swHwnd26 != nullptr && sw26.isVisible(), "Section 26a: SymbolWindow HWND active after focus restore");
+
+        int poundSlot = -1;
+        {
+            auto rt26 = KeyKeyEngineRuntime::SharedInstance(nullptr);
+            auto cats26 = rt26 ? rt26->symbolCategories() : std::vector<KeyKeySymbolCategory>{};
+            if (5 < cats26.size()) {
+                const auto& visIdx = sw26.visibleItemIndices();
+                for (size_t s = 0; s < visIdx.size() && s < sw26.itemRects().size(); ++s) {
+                    if (visIdx[s] < cats26[5].items.size() && cats26[5].items[visIdx[s]] == L"\u00A3") {
+                        poundSlot = static_cast<int>(s);
+                        break;
+                    }
+                }
+            }
+        }
+        Expect(poundSlot >= 0, "Section 26a: Located £ (U+00A3) cell rect in Category 5 (單位貨幣)");
+        if (poundSlot >= 0 && swHwnd26) {
+            const RECT pr = sw26.itemRects()[static_cast<size_t>(poundSlot)];
+            const int cx = (pr.left + pr.right) / 2;
+            const int cy = (pr.top + pr.bottom) / 2;
+            const int dxDown = (std::max)(static_cast<int>(pr.left + 1), cx - 3);
+            const int dyDown = (std::max)(static_cast<int>(pr.top + 1), cy - 3);
+            const int dxUp = (std::min)(static_cast<int>(pr.right - 1), dxDown + 6);
+            const int dyUp = (std::min)(static_cast<int>(pr.bottom - 1), dyDown + 6);
+            ctx26.backend.committedHistory.clear();
+            SendMessageW(swHwnd26, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(dxDown, dyDown));
+            SendMessageW(swHwnd26, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(dxUp, dyUp));
+            SendMessageW(swHwnd26, WM_LBUTTONUP, 0, MAKELPARAM(dxUp, dyUp));
+            Expect(sw26.isDockedToBar(),
+                   "Section 26a: Clicking £ with 6 px jitter does not initiate window drag");
+            Expect(!ctx26.backend.committedHistory.empty() &&
+                       ctx26.backend.committedHistory.back() == L"\u00A3",
+                   "Section 26a: Clicking £ in Category 5 with 6 px mouse jitter commits £ cleanly");
+
+            // Intentional drag on non-interactive header area still moves SymbolWindow.
+            RECT beforeDrag = {};
+            GetWindowRect(swHwnd26, &beforeDrag);
+            SendMessageW(swHwnd26, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(18, 12));
+            SendMessageW(swHwnd26, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(38, 12));
+            SendMessageW(swHwnd26, WM_LBUTTONUP, 0, MAKELPARAM(38, 12));
+            Expect(!sw26.isDockedToBar(),
+                   "Section 26a: Intentional title-bar drag on non-interactive header still moves SymbolWindow");
+        }
+
+        // Outside dropdown menu, OnKillThreadFocus hides SymbolWindow; OnSetFocus(pdim) while
+        // m_hasThreadFocusLoss == true MUST NOT pop SymbolWindow on an unfocused background thread;
+        // OnSetThreadFocus then restores it cleanly.
+        svc26->OnKillThreadFocus();
+        Expect(!svc26->symbolWindowForTest().isVisible() && svc26->hasThreadFocusLossForTest(),
+               "Section 26a: Outside dropdown menu, OnKillThreadFocus hides SymbolWindow");
+        svc26->OnSetFocus(&doc26, nullptr);
+        Expect(!svc26->symbolWindowForTest().isVisible(),
+               "Section 26a: OnSetFocus(pdim) does not pop SymbolWindow while m_hasThreadFocusLoss is true");
+        svc26->OnSetThreadFocus();
+        Expect(svc26->symbolWindowForTest().isVisible(),
+               "Section 26a: OnSetThreadFocus restores wanted SymbolWindow");
+
+        // Blocker 2 regression: Active composition / candidate popup visible during mid-dropdown
+        // OnSetFocus(nullptr) triggers detachCompositionWithoutClearingSession() — local SymbolWindow
+        // MUST stay visible when isInDropdownMenu() is true.
+        {
+            BOOL e26 = FALSE;
+            svc26->OnTestKeyDown(&ctx26, 'A', 0, &e26);
+            svc26->OnKeyDown(&ctx26, 'A', 0, &e26);
+            Expect(svc26->engineSessionForTest() &&
+                       (svc26->engineSessionForTest()->isComposing() ||
+                        svc26->engineSessionForTest()->isCandidateVisible()),
+                   "Section 26a-2: Active preedit/candidate established before mid-dropdown OnSetFocus(nullptr)");
+            svc26->symbolWindowMutableForTest().setInDropdownMenu(true);
+            svc26->floatingBarWindowMutableForTest().setInPopupMenu(true);
+            svc26->OnSetFocus(nullptr, &doc26);
+            Expect(svc26->symbolWindowForTest().isVisible(),
+                   "Section 26a-2: detachCompositionWithoutClearingSession preserves local SymbolWindow mid-dropdown");
+            svc26->symbolWindowMutableForTest().setInDropdownMenu(false);
+            svc26->floatingBarWindowMutableForTest().setInPopupMenu(false);
+
+            // Blocker 1 regression: If dropdown runner hides SymbolWindow due to focus loss and returns 0,
+            // SymbolWindow::showCategoryDropdownMenu MUST NOT resurrect the hidden window.
+            svc26->symbolWindowMutableForTest().setDropdownMenuRunner(
+                [&](HMENU hMenu, POINT) -> UINT {
+                    svc26->symbolWindowMutableForTest().hide();
+                    DestroyMenu(hMenu);
+                    return 0u;
+                });
+            svc26->symbolWindowMutableForTest().triggerCategoryDropdownForTest();
+            Expect(!svc26->symbolWindowForTest().isVisible(),
+                   "Section 26a-3: Returning 0 after focus-loss hide in dropdown runner does not resurrect SymbolWindow");
+
+            // Re-focus to restore SymbolWindow before Section 26b.
+            svc26->OnSetFocus(&doc26, nullptr);
+            Expect(svc26->symbolWindowForTest().isVisible(),
+                   "Section 26a-3: Restored SymbolWindow on foreground return before Section 26b");
+        }
+
+        // 26b. Remote KeyKeyUIHost HideSymbolWindow deferred-ack preserves m_remoteSymbolWindowVisible across
+        //      same-process OnSetFocus(nullptr) (both idle and active-composition detach paths), then clears when not deferred.
+        {
+            struct MockSymHostState {
+                int showSymCount = 0;
+                int hideSymCount = 0;
+                bool deferSymOnHide = true;
+            } mockSymSt;
+            std::wstring mockSymCls = L"KeyKeyMockSymHost26_" + std::to_wstring(GetCurrentProcessId());
+            HINSTANCE hInst26 = GetModuleHandleW(nullptr);
+            WNDCLASSEXW mwc26 = {};
+            mwc26.cbSize = sizeof(mwc26);
+            mwc26.hInstance = hInst26;
+            mwc26.lpszClassName = mockSymCls.c_str();
+            mwc26.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+                if (msg == WM_NCCREATE) {
+                    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+                    return TRUE;
+                }
+                auto* st = reinterpret_cast<MockSymHostState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+                if (msg == WM_COPYDATA && st && lp) {
+                    const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+                    if (cds->dwData == static_cast<ULONG_PTR>(kUiHostProtocolMagic) && cds->lpData && cds->cbData > 0) {
+                        UiHostWireReader r(reinterpret_cast<const uint8_t*>(cds->lpData), cds->cbData);
+                        UiHostCommand cmd = UiHostCommand::HideAll;
+                        if (r.readHeader(cmd)) {
+                            if (cmd == UiHostCommand::ShowSymbolWindow) {
+                                st->showSymCount++;
+                                return static_cast<LRESULT>(kUiHostAckHandled);
+                            }
+                            if (cmd == UiHostCommand::HideSymbolWindow) {
+                                st->hideSymCount++;
+                                LRESULT ack = static_cast<LRESULT>(kUiHostAckHandled);
+                                if (st->deferSymOnHide) {
+                                    ack |= static_cast<LRESULT>(kUiHostAckSymbolWindowDeferred);
+                                }
+                                return ack;
+                            }
+                            if (cmd == UiHostCommand::HideAll) {
+                                LRESULT ack = static_cast<LRESULT>(kUiHostAckHandled);
+                                if (st->deferSymOnHide) {
+                                    ack |= static_cast<LRESULT>(kUiHostAckSymbolWindowDeferred);
+                                }
+                                return ack;
+                            }
+                            return static_cast<LRESULT>(kUiHostAckHandled);
+                        }
+                    }
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            };
+            RegisterClassExW(&mwc26);
+            HWND mockHost26 = CreateWindowExW(
+                0, mockSymCls.c_str(), L"", 0, 0, 0, 0, 0,
+                HWND_MESSAGE, nullptr, hInst26, &mockSymSt);
+            Expect(mockHost26 != nullptr, "Section 26b: Created in-process mock UIHost for HideSymbolWindow deferral test");
+            if (mockHost26) {
+                svc26->toggleSymbolWindowForTest(nullptr, false); // close local symbol window first
+                UiHostClient::SetHostWindowClassOverrideForTest(mockSymCls.c_str());
+                svc26->setForceRemoteUiHostForTest(true);
+                svc26->toggleSymbolWindowForTest(nullptr, false); // open remote symbol window
+                Expect(svc26->isRemoteSymbolWindowVisibleForTest() && mockSymSt.showSymCount >= 1,
+                       "Section 26b: Remote SymbolWindow opened via mock UIHost");
+
+                // Direct HideSymbolWindow deferred-ack verification via UiHostClient (mirrors same-process OnSetFocus(nullptr)).
+                {
+                    UiHostClient directSymClient;
+                    Expect(directSymClient.ensureCallbackWindow(hInst26, [](UiHostCallbackType, LPARAM) {}),
+                           "Section 26b: Created UiHostClient callback window for direct HideSymbolWindow check");
+                    bool directDeferred = false;
+                    mockSymSt.deferSymOnHide = true;
+                    Expect(directSymClient.sendHideSymbolWindow(&directDeferred) && directDeferred && mockSymSt.hideSymCount >= 1,
+                           "Section 26b: UiHostClient::sendHideSymbolWindow reports kUiHostAckSymbolWindowDeferred when host is in dropdown menu");
+                    mockSymSt.deferSymOnHide = false;
+                    directDeferred = true;
+                    Expect(directSymClient.sendHideSymbolWindow(&directDeferred) && !directDeferred,
+                           "Section 26b: UiHostClient::sendHideSymbolWindow clears deferred flag once host exits dropdown menu");
+                    mockSymSt.deferSymOnHide = true;
+                }
+
+                // Simulate mid-dropdown OnSetFocus(nullptr) while actively composing: triggers
+                // detachCompositionWithoutClearingSession() -> sendHideSymbolWindow(&symDeferred),
+                // preserving m_remoteSymbolWindowVisible across the deferred ack.
+                {
+                    BOOL e26b = FALSE;
+                    svc26->OnTestKeyDown(&ctx26, 'A', 0, &e26b);
+                    svc26->OnKeyDown(&ctx26, 'A', 0, &e26b);
+                    const int hideBeforeDetach = mockSymSt.hideSymCount;
+                    svc26->OnSetFocus(nullptr, &doc26);
+                    Expect(mockSymSt.hideSymCount > hideBeforeDetach && svc26->isRemoteSymbolWindowVisibleForTest(),
+                           "Section 26b: detachCompositionWithoutClearingSession preserves m_remoteSymbolWindowVisible across deferred HideSymbolWindow ack");
+                    svc26->OnSetFocus(&doc26, nullptr);
+                }
+
+                // Simulate idle mid-dropdown OnSetFocus(nullptr): host returns kUiHostAckSymbolWindowDeferred.
+                svc26->OnSetFocus(nullptr, &doc26);
+                Expect(svc26->isRemoteSymbolWindowVisibleForTest(),
+                       "Section 26b: Deferred HideSymbolWindow/HideAll ack preserves m_remoteSymbolWindowVisible mid-dropdown");
+
+                // Simulate non-deferred focus loss after dropdown closes: remote visibility clears cleanly.
+                mockSymSt.deferSymOnHide = false;
+                svc26->OnSetFocus(nullptr, &doc26);
+                Expect(!svc26->isRemoteSymbolWindowVisibleForTest(),
+                       "Section 26b: Non-deferred HideSymbolWindow/HideAll clears m_remoteSymbolWindowVisible cleanly");
+
+                svc26->setForceRemoteUiHostForTest(false);
+                UiHostClient::SetHostWindowClassOverrideForTest(nullptr);
+                DestroyWindow(mockHost26);
+            }
+            UnregisterClassW(mockSymCls.c_str(), hInst26);
+        }
+
+        svc26->OnSetFocus(nullptr, &doc26);
+        svc26->Deactivate();
+        svc26->Release();
+        SetKeyboardState(savedKeys26);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+    }
+
     KeyKeyEngineRuntime::EvictSharedInstance();
     EvictSharedDirect2DFactories();
 

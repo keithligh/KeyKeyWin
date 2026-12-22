@@ -1,30 +1,32 @@
-## KeyKey for Windows 11 v1.0.29
+## KeyKey for Windows 11 v1.0.30
 
 本版本以繁體中文與英文雙語發佈版本說明。
 KeyKey for Windows 11 publishes bilingual Traditional Chinese and English release notes.
 
 ### 繁體中文
 
-- **從架構根源消除 Windows Defender 誤報（`Trojan:Win32/Wacatac.B!ml` / `(ZipSfx)->KeyKeyUIHost.exe`）：**
-  - **整合沉浸式 UI 宿主程式（`KeyKeyUIHost`）至 `KeyKeyTSF64.dll`：** 將原先獨立編譯並重複打包 6 個 Direct2D 視窗類別的 480 KB 原生 `KeyKeyUIHost.exe` 整合至已載入之 `KeyKeyTSF64.dll`（匯出 `KeyKeyRunUiHostW`），並改以精簡 `.NET Framework 4.8` 啟動器（`KeyKeyUIHost.exe`，約 16 KB，啟用 `SetDefaultDllDirectories` 與有效 PE CheckSum）透過標準宣告式 P/Invoke 呼叫，徹底消除重複編譯並維持 UWP / AppContainer 浮動選單零延遲體驗與 `<50 ms` 熱切換退出。
-  - **清理 32 位元 `KeyKeyTSF32.dll` 匯入表：** 以 `#ifdef _WIN64` 保護跨執行緒視窗焦點後備路徑，自 32 位元 `KeyKeyTSF32.dll` 移除無效的 `AttachThreadInput` 匯入項目，完全不影響任何 32 位元應用程式或 UWP 功能。
-  - **將安裝程式內嵌承載改為標準透明 POSIX USTAR `.tar.gz`（`KKTG2026`）：** 以標準未加密 `GZipStream` + POSIX `ustar` `.tar.gz` 取代安裝檔尾端原始 `PK\x05\x06` ZIP 區段（保留 48 位元組 SHA-256 校驗、核心對應防 TOCTOU 鎖定、防 Tar-Slip 與防符號連結檢查），徹底消除防毒掃描器將單檔安裝程式誤判為 `(ZipSfx)` 自解壓縮木馬容器的觸發條件，並於 CI 流程加入 `MpCmdRun.exe` 自動掃描把關。
-- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.29.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表與偏好設定）。
+- **修復符號表（`SymbolWindow`）於 Windows 10 及 Windows 11 下拉分類消失與無法點選 `£` 等符號問題：**
+  - **防止分類下拉選單觸發短暫焦點轉移時關閉符號表：** 同步保護 TSF 三個焦點遺失回呼（`ITfThreadMgrEventSink::OnSetFocus(nullptr)`、`ITfThreadFocusSink::OnKillThreadFocus`、`ITfKeyEventSink::OnSetFocus(FALSE)`）及遠端 `KeyKeyUIHost` 的 `HideSymbolWindow` 延遲隱藏確認機制，使展開「常用符號 / 單位貨幣」等 18 類下拉選單時符號視窗維持顯示、選取分類後自動還原焦點與可見狀態，並在真實切換至其他應用程式時正確隱藏。
+  - **修正符號按鈕微幅手抖被誤判為拖曳視窗：** 僅在標題列或空白邊框按下滑鼠時才啟用視窗拖曳，點擊符號格子（例如「單位貨幣」中的 `£`）、分類下拉鈕或分頁按鈕時即使滑鼠輕微移動超過 4 像素亦能準確輸入符號，不再被吞掉點擊。
+- **修復「速成五代（香港）」輸入 `zc`、`zb`、`zd`、`zx` 等 `z*` 編碼時標點符號未排在最前的問題：**
+  - 於詞庫編譯流程中為 `Generic-simplex5-hk-cin`（`速成五代（香港）`）優先以經典 OpenVanilla 速成標點符號（`zb -> ，`、`zc -> 、 ︴ ﹀ ①..⑩`、`zd -> 。 ﹏ 「`、`zx -> ︱ ︾ ‵` 等）打頭陣，並保留 `z*` 符號順序，不再被 Unicode 相容漢字或部首擠到後頁，與「速成三代」及微軟速成操作習慣一致；所有非 `z*` 候選字排序維持不變。
+- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.30.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表與偏好設定）。
 
 ### English
 
-- **Architectural Fix for Windows Defender False Positive (`Trojan:Win32/Wacatac.B!ml` / `(ZipSfx)->KeyKeyUIHost.exe`):**
-  - **Consolidate Immersive UI Host into `KeyKeyTSF64.dll`:** Moved the `KeyKeyUIHost` Medium-IL popup broker entry point (`KeyKeyRunUiHostW`) directly into `KeyKeyTSF64.dll` (eliminating duplicate compilation of all 6 Direct2D popup classes) and replaced the standalone 480 KB native C++ executable with a minimal ~16 KB `.NET Framework 4.8` launcher (`KeyKeyUIHost.exe`, deterministic build with valid PE checksum and `SetDefaultDllDirectories` hardening), preserving UWP / AppContainer rendering and `<50 ms` hot-swap eviction.
-  - **Clean 32-bit `KeyKeyTSF32.dll` Import Table:** Guarded the x64-only cross-thread popup focus fallback behind `#ifdef _WIN64` so 32-bit `KeyKeyTSF32.dll` drops the unused `AttachThreadInput` import with zero behavioral change.
-  - **Replace EOF `ZipSfx` Payload with Transparent POSIX USTAR `.tar.gz` (`KKTG2026`):** Replaced the raw EOF `PK\x05\x06` ZIP overlay inside `KeyKeyWin-Setup` with a standard unencrypted RFC 1952 `GZipStream` + POSIX `ustar` `.tar.gz` archive (keeping SHA-256 verification, kernel-mapped anti-TOCTOU pinning, and strict Tar-Slip / symlink / decompression-bomb guards), eliminating `(ZipSfx)` dropper container heuristics, and added a Microsoft Defender `MpCmdRun.exe` scan step to CI.
-- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.29.exe` directly while preserving `%APPDATA%\KeyKey` user data.
+- **Fix Symbol Picker (`SymbolWindow`) Category Dropdown Disappearing & Unclickable `£` on Windows 10 and Windows 11:**
+  - **Preserve Symbol Picker Across Transient Dropdown Focus Loss:** Guarded all three TSF focus-loss callbacks (`ITfThreadMgrEventSink::OnSetFocus(nullptr)`, `ITfThreadFocusSink::OnKillThreadFocus`, `ITfKeyEventSink::OnSetFocus(FALSE)`) plus remote `KeyKeyUIHost` `HideSymbolWindow` deferred-hide acknowledgements while the 18-category dropdown menu is open, restored wanted symbol windows on `OnSetThreadFocus`, and refreshed document focus cleanly on menu return (still hiding cleanly if the user switches to another app).
+  - **Prevent Click Micro-Jitter From Triggering Window Drag:** Restricted `SymbolWindow` drag-move initiation to non-interactive header/frame regions so clicking symbol cells (such as `£` under Units & Currency), the category dropdown, or pager controls never gets swallowed into an accidental window drag on 4 px mouse movement.
+- **Fix Quick 5 HK (`速成五代（香港）`) `z*` Punctuation & Symbol Priority:**
+  - Seeded `Generic-simplex5-hk-cin` `z*` buckets in the lexicon cooker first with classic MIT OpenVanilla Quick punctuation and symbols (`zb -> ，`, `zc -> 、 ︴ ﹀ ①..⑩`, `zd -> 。 ﹏ 「`, `zx -> ︱ ︾ ‵`, etc.) before `Cangjie5_HK` `zx*` symbols and compatibility ideographs/radicals, matching Quick 3 and Microsoft Quick expectations without altering any non-`z` Quick 5 candidates.
+- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.30.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
 ### 下載與校驗 / Downloads & Checksums
 
-- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.0.29.exe` (Windows 11 x64 + WOW64)
-- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.0.29-win11.zip`
+- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.0.30.exe` (Windows 11 x64 + WOW64)
+- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.0.30-win11.zip`
 - **SHA-256 校驗碼 / Checksums:** `SHA256SUMS.txt`
 
 KeyKeyWin created by Keith Li, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com/). MIT License.
 
-**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.0.28...v1.0.29
+**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.0.29...v1.0.30

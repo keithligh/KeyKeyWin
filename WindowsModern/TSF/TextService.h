@@ -159,6 +159,7 @@ public:
     bool hasThreadFocusLossForTest() const { return m_hasThreadFocusLoss; }
     bool hasLangBarButtonForTest() const { return m_langBarButton != nullptr; }
     bool isRemoteFloatingBarVisibleForTest() const { return m_remoteFloatingBarVisible; }
+    bool isRemoteSymbolWindowVisibleForTest() const { return m_remoteSymbolWindowVisible; }
     bool isRemoteToolTipVisibleForTest() const { return m_remoteToolTipVisible; }
     HWND uiHostCallbackHwndForTest() const { return m_uiHostClient.callbackHwnd(); }
     bool ensureFloatingBarWindowForTest() { return ensureFloatingBarWindow(); }
@@ -268,6 +269,8 @@ private:
     bool ensureUiHostClient();
     bool shouldDelegateToUiHost(HWND probePopupHwnd = nullptr);
     void hideAllLocalPopups();
+    void hideLocalPopupsRespectingMenus();
+    void restoreSymbolWindowIfWanted();
     void hideAllRemotePopups();
     void dismissToolTipWindow();
     void handleUiHostCallback(UiHostCallbackType type, LPARAM lp);

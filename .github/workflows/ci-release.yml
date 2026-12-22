@@ -99,7 +99,7 @@ jobs:
             foreach ($target in (Get-ChildItem dist\KeyKeyWin-Setup-*.exe, dist\KeyKeyWin-Portable-*-win11.zip)) {
               $out = & $mpCmd -Scan -ScanType 3 -File $target.FullName -DisableRemediation 2>&1 | Out-String
               Write-Host "MpCmdRun [$($target.Name)] (exit=$LASTEXITCODE): $($out.Trim())"
-              if ($out -match 'found\s+[1-9]\d*\s+threats' -or $out -match 'Threat\s*:') {
+              if ($LASTEXITCODE -eq 2 -or $out -match 'found\s+[1-9]\d*\s+threats' -or $out -match 'Threat\s*:') {
                 throw "Microsoft Defender flagged staged release artifact '$($target.Name)':`n$out"
               }
             }

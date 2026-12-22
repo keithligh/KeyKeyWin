@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.29-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.30-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -1669,6 +1669,10 @@ fn parse_and_clean_quick3_cin(
             ("ml", &["面"][..]),
             ("re", &["嚟"][..]),
             ("jt", &["𨋢"][..]),
+            ("zb", &["，", "╴", "︿"][..]),
+            ("zc", &["、", "︴", "﹀", "①", "②"][..]),
+            ("zd", &["。", "﹏", "「"][..]),
+            ("zx", &["︱", "︾", "‵"][..]),
         ] {
             entries.insert(k.to_string(), vals.iter().map(|s| s.to_string()).collect());
         }
@@ -2239,6 +2243,7 @@ fn rebuild_cin_reverse(cin: &mut CinTable) {
 fn cook_cantonese_and_hk_tables(
     cantonese_dir: Option<&Path>,
     cj3_fallback: &CinTable,
+    quick3_table: &CinTable,
     unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
     bigrams: &mut BTreeMap<(String, String, String), (String, f32)>,
 ) -> Result<(Vec<(CinTable, bool)>, HashMap<String, u32>), String> {
@@ -3462,34 +3467,60 @@ fn cook_cantonese_and_hk_tables(
     };
     rebuild_cin_reverse(&mut cj5_table);
 
-    // 6. Derive Generic-simplex5-hk-cin (`速成五代（香港）`) from Cangjie 5 HK, sorted by HK frequency
+    // 6. Derive Generic-simplex5-hk-cin (`速成五代（香港）`) from Cangjie 5 HK, sorted by HK frequency.
+    //    Seed `z*` buckets strictly FIRST with classic MIT OpenVanilla Quick punctuation/symbols
+    //    (from `quick3_table`) and `Cangjie5_HK` `zx*` symbols before any `z*` CJK Compatibility
+    //    Ideographs or Kangxi Radicals, and skip HK frequency re-sorting on `z*` buckets so `zb` -> `，`,
+    //    `zc` -> `、` `︴` `﹀` `①..⑩`, `zd` -> `。` `﹏` `「`, and `zx` -> `︱` `︾` `‵` always lead Page 1.
     let mut q5_entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut q5_nfc_maps: HashMap<String, HashMap<String, usize>> = HashMap::new();
-    for (code, vals) in &cj5_table.entries {
-        let b = code.as_bytes();
-        let qkey = if b.len() <= 2 {
-            code.clone()
-        } else {
-            let mut s = String::with_capacity(2);
-            s.push(b[0] as char);
-            s.push(b[b.len() - 1] as char);
-            s
-        };
-        let bucket = q5_entries.entry(qkey.clone()).or_default();
-        let nfc_pos = q5_nfc_maps.entry(qkey).or_default();
+    for (code, vals) in &quick3_table.entries {
+        if !code.starts_with('z') {
+            continue;
+        }
+        let bucket = q5_entries.entry(code.clone()).or_default();
+        let nfc_pos = q5_nfc_maps.entry(code.clone()).or_default();
         for ch in vals {
-            if is_private_use_tofu(ch) {
+            if is_private_use_tofu(ch) || contains_legacy_brand(ch) {
                 continue;
             }
             push_bucket_dedup_nfc(bucket, nfc_pos, ch.clone());
         }
     }
-    for vals in q5_entries.values_mut() {
-        if vals.len() > 1 {
-            let mut indexed: Vec<(usize, String)> = vals.drain(..).enumerate().collect();
-            indexed.sort_by_key(|(idx, ch)| hk_sort_key(ch, &hk_char_rank, *idx));
-            *vals = indexed.into_iter().map(|(_, ch)| ch).collect();
+    let mut fold_cj5_into_q5 = |only_zx: bool| {
+        for (code, vals) in &cj5_table.entries {
+            let is_zx = code.starts_with("zx");
+            if is_zx != only_zx {
+                continue;
+            }
+            let b = code.as_bytes();
+            let qkey = if b.len() <= 2 {
+                code.clone()
+            } else {
+                let mut s = String::with_capacity(2);
+                s.push(b[0] as char);
+                s.push(b[b.len() - 1] as char);
+                s
+            };
+            let bucket = q5_entries.entry(qkey.clone()).or_default();
+            let nfc_pos = q5_nfc_maps.entry(qkey).or_default();
+            for ch in vals {
+                if is_private_use_tofu(ch) {
+                    continue;
+                }
+                push_bucket_dedup_nfc(bucket, nfc_pos, ch.clone());
+            }
         }
+    };
+    fold_cj5_into_q5(true);
+    fold_cj5_into_q5(false);
+    for (qkey, vals) in &mut q5_entries {
+        if qkey.starts_with('z') || vals.len() <= 1 {
+            continue;
+        }
+        let mut indexed: Vec<(usize, String)> = vals.drain(..).enumerate().collect();
+        indexed.sort_by_key(|(idx, ch)| hk_sort_key(ch, &hk_char_rank, *idx));
+        *vals = indexed.into_iter().map(|(_, ch)| ch).collect();
     }
     let mut simplex5_table = CinTable {
         id: "Generic-simplex5-hk-cin".to_string(),
@@ -3845,6 +3876,7 @@ fn run() -> Result<(), String> {
     let (hk_tables, spoken_word_hits) = cook_cantonese_and_hk_tables(
         args.cantonese_dir.as_deref(),
         &system_cins[0],
+        &system_cins[1],
         &mut unigrams,
         &mut bigrams,
     )?;

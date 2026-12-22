@@ -493,6 +493,11 @@ private:
         m_floatingBarWindow.setInPopupMenu(false);
         m_inPopupMenu = false;
         finishDeferredMenuHide(savedClientHwnd, savedClientPid, savedGen, false);
+        if (m_activeClientHwnd != savedClientHwnd ||
+            m_clientBindGeneration != savedGen ||
+            !m_symbolWindow.isVisible()) {
+            return 0;
+        }
         return cmd;
     }
 
@@ -734,10 +739,18 @@ private:
                 return 1;
             }
             case UiHostCommand::HideSymbolWindow: {
+                LRESULT ack = static_cast<LRESULT>(kUiHostAckHandled);
                 if (m_activeClientHwnd == nullptr || m_activeClientHwnd == senderHwnd) {
-                    m_symbolWindow.hide();
+                    if (m_inPopupMenu && m_activeClientHwnd == senderHwnd) {
+                        m_deferredHideAfterMenu = true;
+                        if (m_symbolWindow.isVisible()) {
+                            ack |= static_cast<LRESULT>(kUiHostAckSymbolWindowDeferred);
+                        }
+                    } else {
+                        m_symbolWindow.hide();
+                    }
                 }
-                return 1;
+                return ack;
             }
             case UiHostCommand::SymbolNavKey: {
                 uint32_t vk = 0;

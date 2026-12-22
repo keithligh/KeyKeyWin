@@ -69,7 +69,7 @@ public:
                               const std::string& themeMode,
                               const std::string& uiLanguage,
                               size_t initialCategory);
-    bool sendHideSymbolWindow();
+    bool sendHideSymbolWindow(bool* outDeferred = nullptr);
     bool sendSymbolNavKey(UINT vk, bool shiftDown, bool altDown);
     bool sendHideAll(bool* outFloatingBarDeferred = nullptr, bool* outSymbolDeferred = nullptr);
     bool sendLaunchPreferences(UiHostPrefTarget target);

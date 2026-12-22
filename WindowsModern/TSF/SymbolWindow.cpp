@@ -60,6 +60,7 @@ bool SymbolWindow::ensureCreated(HINSTANCE hInst, HWND ownerHwnd) {
         }
         DestroyWindow(oldHwnd);
         m_mouseDown = false;
+        m_pressedInteractive = false;
         m_dragging = false;
         m_trackingMouseLeave = false;
         m_inDropdownMenu = false;
@@ -124,6 +125,7 @@ void SymbolWindow::destroy() {
         DestroyWindow(hwnd);
     }
     m_mouseDown = false;
+    m_pressedInteractive = false;
     m_dragging = false;
     m_trackingMouseLeave = false;
     m_inDropdownMenu = false;
@@ -393,6 +395,7 @@ void SymbolWindow::hide() {
         }
     }
     m_mouseDown = false;
+    m_pressedInteractive = false;
     m_dragging = false;
     m_trackingMouseLeave = false;
     m_hoverItem = -1;
@@ -503,7 +506,35 @@ void SymbolWindow::showCategoryDropdownMenu() {
     }
     if (IsWindow(savedHwnd) && m_hwnd == savedHwnd && cmd >= 100 && (cmd - 100) < m_categories.size()) {
         selectCategory(static_cast<size_t>(cmd - 100), true);
+        if (!IsWindowVisible(savedHwnd)) {
+            ShowWindow(savedHwnd, SW_SHOWNOACTIVATE);
+            render();
+        }
     }
+}
+
+bool SymbolWindow::isInteractivePoint(POINT pt) const {
+    if (PtInRect(&m_closeRect, pt) || PtInRect(&m_dropdownRect, pt)) {
+        return true;
+    }
+    if (m_prevItemPageRect.right > m_prevItemPageRect.left && PtInRect(&m_prevItemPageRect, pt)) {
+        return true;
+    }
+    if (m_nextItemPageRect.right > m_nextItemPageRect.left && PtInRect(&m_nextItemPageRect, pt)) {
+        return true;
+    }
+    if (m_sendBtnRect.right > m_sendBtnRect.left && PtInRect(&m_sendBtnRect, pt)) {
+        return true;
+    }
+    if (m_editBtnRect.right > m_editBtnRect.left && PtInRect(&m_editBtnRect, pt)) {
+        return true;
+    }
+    for (size_t i = 0; i < m_itemRects.size() && i < m_visibleItemIndices.size(); ++i) {
+        if (PtInRect(&m_itemRects[i], pt)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void SymbolWindow::emitSelectedSymbol(size_t itemIdx) {
@@ -1072,7 +1103,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (m_mouseDown) {
+        if (m_mouseDown && !m_pressedInteractive) {
             POINT scr = pt;
             ClientToScreen(hwnd, &scr);
             int dx = scr.x - m_dragStartScreen.x;
@@ -1146,6 +1177,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         m_mouseDown = true;
+        m_pressedInteractive = isInteractivePoint(pt);
         m_dragging = false;
         m_dragStartScreen = pt;
         ClientToScreen(hwnd, &m_dragStartScreen);
@@ -1173,6 +1205,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const bool hadMouseDown = m_mouseDown;
         bool wasDragging = m_dragging;
         m_mouseDown = false;
+        m_pressedInteractive = false;
         m_dragging = false;
         if (GetCapture() == hwnd) {
             ReleaseCapture();
@@ -1237,6 +1270,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CAPTURECHANGED:
         m_mouseDown = false;
+        m_pressedInteractive = false;
         m_dragging = false;
         return 0;
     case WM_DPICHANGED: {
@@ -1256,6 +1290,7 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCDESTROY:
         discardD2DResources();
         m_mouseDown = false;
+        m_pressedInteractive = false;
         m_dragging = false;
         m_trackingMouseLeave = false;
         m_inDropdownMenu = false;

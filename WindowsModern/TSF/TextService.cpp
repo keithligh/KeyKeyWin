@@ -1208,14 +1208,20 @@ void KeyKeyTextService::detachCompositionWithoutClearingSession(ITfContext* oldC
     m_inputBufferWindow.hide();
     m_punctuationKeyboardWindow.hide();
     m_toolTipWindow.hide();
-    m_symbolWindow.hide();
+    if (!m_symbolWindow.isInDropdownMenu()) {
+        m_symbolWindow.hide();
+    }
     if (m_useRemoteUiHost || m_forceRemoteUiHostForTest) {
         if (m_remoteCandidateVisible) { m_uiHostClient.sendHideCandidate(); m_remoteCandidateVisible = false; }
         if (m_remoteInputBufferVisible) { m_uiHostClient.sendHideInputBuffer(); m_remoteInputBufferVisible = false; }
         if (m_remotePunctKeyboardVisible) { m_uiHostClient.sendHidePunctKeyboard(); m_remotePunctKeyboardVisible = false; }
         m_uiHostClient.sendHideNotify(true);
         m_remoteToolTipVisible = false;
-        if (m_remoteSymbolWindowVisible) { m_uiHostClient.sendHideSymbolWindow(); m_remoteSymbolWindowVisible = false; }
+        if (m_remoteSymbolWindowVisible) {
+            bool symDeferred = false;
+            m_uiHostClient.sendHideSymbolWindow(&symDeferred);
+            m_remoteSymbolWindowVisible = m_remoteSymbolWindowVisible && symDeferred;
+        }
     }
     m_symbolKeyboardNavActive = false;
     endUIElementIfNeeded();
@@ -1517,6 +1523,55 @@ void KeyKeyTextService::hideAllLocalPopups() {
     m_notifyWindow.hide();
     m_toolTipWindow.hide();
     m_symbolWindow.hide();
+}
+
+void KeyKeyTextService::hideLocalPopupsRespectingMenus() {
+    const bool keepBar = m_floatingBarWindow.isInPopupMenu() || m_symbolWindow.isInDropdownMenu();
+    const bool keepSym = m_symbolWindow.isInDropdownMenu();
+    if (!keepBar && !keepSym) {
+        hideAllLocalPopups();
+        return;
+    }
+    m_candidateWindow.hide();
+    m_inputBufferWindow.hide();
+    m_punctuationKeyboardWindow.hide();
+    m_notifyWindow.hide();
+    m_toolTipWindow.hide();
+    if (!keepBar) {
+        m_floatingBarWindow.hide();
+    }
+    if (!keepSym) {
+        m_symbolWindow.hide();
+    }
+}
+
+void KeyKeyTextService::restoreSymbolWindowIfWanted() {
+    if (!m_symbolWindowWanted || m_hasThreadFocusLoss || !isSymbolPickerAvailable() || isSymbolWindowVisibleEffective()) {
+        return;
+    }
+    if (shouldDelegateToUiHost(m_symbolWindow.hwnd())) {
+        auto app = m_runtime->appearanceSettings();
+        m_remoteSymbolCategories = m_runtime->symbolCategories();
+        if (m_uiHostClient.sendShowSymbolWindow(
+                m_remoteSymbolCategories, fallbackCaretRect(), m_remoteFloatingBarVisible,
+                app.themeMode, app.uiLanguage, app.lastSymbolTablePage)) {
+            m_remoteSymbolWindowVisible = true;
+            syncFloatingBar(false, false);
+        }
+        return;
+    }
+    RECT anchor = fallbackCaretRect();
+    if (m_floatingBarWindow.hwnd() && m_floatingBarWindow.isVisible()) {
+        RECT barRc = {};
+        if (GetWindowRect(m_floatingBarWindow.hwnd(), &barRc)) {
+            anchor = barRc;
+        }
+    }
+    if (ensureSymbolWindow()) {
+        auto app = m_runtime->appearanceSettings();
+        m_symbolWindow.show(m_runtime->symbolCategories(), anchor, app.themeMode, app.uiLanguage, app.lastSymbolTablePage);
+        syncFloatingBar(false, false);
+    }
 }
 
 void KeyKeyTextService::hideAllRemotePopups() {
@@ -1928,11 +1983,13 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
         m_inputBufferWindow.hide();
         m_punctuationKeyboardWindow.hide();
         m_toolTipWindow.hide();
-        m_symbolWindow.hide();
+        if (!m_symbolWindow.isInDropdownMenu()) {
+            m_symbolWindow.hide();
+        }
         m_symbolKeyboardNavActive = false;
         const bool sameProcessStillForeground = IsCurrentProcessInputForeground();
         if (!sameProcessStillForeground) {
-            if (!m_floatingBarWindow.isInPopupMenu()) {
+            if (!m_floatingBarWindow.isInPopupMenu() && !m_symbolWindow.isInDropdownMenu()) {
                 m_floatingBarWindow.hide();
             }
             hideAllRemotePopups();
@@ -1942,7 +1999,11 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
             if (m_remotePunctKeyboardVisible) { m_uiHostClient.sendHidePunctKeyboard(); m_remotePunctKeyboardVisible = false; }
             m_uiHostClient.sendHideNotify(true);
             m_remoteToolTipVisible = false;
-            if (m_remoteSymbolWindowVisible) { m_uiHostClient.sendHideSymbolWindow(); m_remoteSymbolWindowVisible = false; }
+            if (m_remoteSymbolWindowVisible) {
+                bool symDeferred = false;
+                m_uiHostClient.sendHideSymbolWindow(&symDeferred);
+                m_remoteSymbolWindowVisible = m_remoteSymbolWindowVisible && symDeferred;
+            }
         }
         endUIElementIfNeeded();
     } else {
@@ -1952,27 +2013,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
         }
         if (m_isProfileActive) {
             syncFloatingBar(true, true);
-            if (m_symbolWindowWanted && isSymbolPickerAvailable() && !isSymbolWindowVisibleEffective()) {
-                if (shouldDelegateToUiHost()) {
-                    auto app = m_runtime->appearanceSettings();
-                    m_remoteSymbolCategories = m_runtime->symbolCategories();
-                    if (m_uiHostClient.sendShowSymbolWindow(
-                            m_remoteSymbolCategories, fallbackCaretRect(), true,
-                            app.themeMode, app.uiLanguage, app.lastSymbolTablePage)) {
-                        m_remoteSymbolWindowVisible = true;
-                        syncFloatingBar(false, false);
-                    }
-                } else {
-                    RECT anchor = {};
-                    if (m_floatingBarWindow.hwnd() && m_floatingBarWindow.isVisible() && GetWindowRect(m_floatingBarWindow.hwnd(), &anchor)) {
-                        if (ensureSymbolWindow()) {
-                            auto app = m_runtime->appearanceSettings();
-                            m_symbolWindow.show(m_runtime->symbolCategories(), anchor, app.themeMode, app.uiLanguage, app.lastSymbolTablePage);
-                            syncFloatingBar(false, false);
-                        }
-                    }
-                }
-            }
+            restoreSymbolWindowIfWanted();
         }
     }
     if (m_langBarButton) {
@@ -1996,6 +2037,7 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
         syncDynamicPreservedKeys();
     }
     syncFloatingBar(true, true);
+    restoreSymbolWindowIfWanted();
     if (hasActiveInput) {
         ITfContext* focusedCtx = getFocusedContext();
         if (focusedCtx) {
@@ -2022,16 +2064,7 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
 STDMETHODIMP KeyKeyTextService::OnKillThreadFocus() {
     m_hasThreadFocusLoss = true;
     disarmFirstKeyPromotion(true);
-    if (m_floatingBarWindow.isInPopupMenu()) {
-        m_candidateWindow.hide();
-        m_inputBufferWindow.hide();
-        m_punctuationKeyboardWindow.hide();
-        m_notifyWindow.hide();
-        m_toolTipWindow.hide();
-        m_symbolWindow.hide();
-    } else {
-        hideAllLocalPopups();
-    }
+    hideLocalPopupsRespectingMenus();
     hideAllRemotePopups();
     m_symbolKeyboardNavActive = false;
     endUIElementIfNeeded();
@@ -2136,27 +2169,7 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
     }
     if (hasFocusedDoc || !m_hasExplicitFocusLoss) {
         syncFloatingBar(true, true);
-        if (m_symbolWindowWanted && isSymbolPickerAvailable() && !isSymbolWindowVisibleEffective()) {
-            if (shouldDelegateToUiHost()) {
-                auto app = m_runtime->appearanceSettings();
-                m_remoteSymbolCategories = m_runtime->symbolCategories();
-                if (m_uiHostClient.sendShowSymbolWindow(
-                        m_remoteSymbolCategories, fallbackCaretRect(), true,
-                        app.themeMode, app.uiLanguage, app.lastSymbolTablePage)) {
-                    m_remoteSymbolWindowVisible = true;
-                    syncFloatingBar(false, false);
-                }
-            } else {
-                RECT anchor = {};
-                if (m_floatingBarWindow.hwnd() && m_floatingBarWindow.isVisible() && GetWindowRect(m_floatingBarWindow.hwnd(), &anchor)) {
-                    if (ensureSymbolWindow()) {
-                        auto app = m_runtime->appearanceSettings();
-                        m_symbolWindow.show(m_runtime->symbolCategories(), anchor, app.themeMode, app.uiLanguage, app.lastSymbolTablePage);
-                        syncFloatingBar(false, false);
-                    }
-                }
-            }
-        }
+        restoreSymbolWindowIfWanted();
     }
     if (m_langBarButton) {
         m_langBarButton->notifyUpdate();
@@ -2174,33 +2187,13 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
     }
     if (!fForeground) {
         disarmFirstKeyPromotion(true);
-        hideAllLocalPopups();
+        hideLocalPopupsRespectingMenus();
         hideAllRemotePopups();
         m_symbolKeyboardNavActive = false;
         endUIElementIfNeeded();
     } else if (m_isProfileActive) {
         syncFloatingBar(true, false);
-        if (m_symbolWindowWanted && isSymbolPickerAvailable() && !isSymbolWindowVisibleEffective()) {
-            if (shouldDelegateToUiHost()) {
-                auto app = m_runtime->appearanceSettings();
-                m_remoteSymbolCategories = m_runtime->symbolCategories();
-                if (m_uiHostClient.sendShowSymbolWindow(
-                        m_remoteSymbolCategories, fallbackCaretRect(), true,
-                        app.themeMode, app.uiLanguage, app.lastSymbolTablePage)) {
-                    m_remoteSymbolWindowVisible = true;
-                    syncFloatingBar(false, false);
-                }
-            } else {
-                RECT anchor = {};
-                if (m_floatingBarWindow.hwnd() && m_floatingBarWindow.isVisible() && GetWindowRect(m_floatingBarWindow.hwnd(), &anchor)) {
-                    if (ensureSymbolWindow()) {
-                        auto app = m_runtime->appearanceSettings();
-                        m_symbolWindow.show(m_runtime->symbolCategories(), anchor, app.themeMode, app.uiLanguage, app.lastSymbolTablePage);
-                        syncFloatingBar(false, false);
-                    }
-                }
-            }
-        }
+        restoreSymbolWindowIfWanted();
     }
     return S_OK;
 }
@@ -4867,6 +4860,7 @@ void KeyKeyTextService::showPopupMenuFromFloatingBar(HMENU hMenu, POINT screenAn
     }
     if (m_hasThreadFocusLoss && !IsCurrentThreadInputForeground()) {
         m_floatingBarWindow.hide();
+        m_symbolWindow.hide();
     }
 }
 
@@ -4905,11 +4899,26 @@ UINT KeyKeyTextService::showPopupMenuFromSymbolWindow(HMENU hMenu, POINT screenA
         nullptr,
         resolveActiveOwnerHwnd());
 
-    if (m_hasThreadFocusLoss && IsCurrentThreadInputForeground()) {
+    if (IsCurrentThreadInputForeground()) {
         m_hasThreadFocusLoss = false;
-    }
-    if (m_hasThreadFocusLoss && !IsCurrentThreadInputForeground()) {
+        if (m_hasExplicitFocusLoss && m_threadMgr) {
+            ITfDocumentMgr* focusedDoc = nullptr;
+            if (SUCCEEDED(m_threadMgr->GetFocus(&focusedDoc)) && focusedDoc) {
+                m_hasExplicitFocusLoss = false;
+                if (!m_activeContext) {
+                    ITfContext* restoredCtx = nullptr;
+                    if (SUCCEEDED(focusedDoc->GetTop(&restoredCtx)) && restoredCtx) {
+                        m_activeContext = restoredCtx;
+                        adviseTextLayoutSink(m_activeContext);
+                    }
+                }
+                focusedDoc->Release();
+            }
+        }
+    } else if (m_hasThreadFocusLoss || m_hasExplicitFocusLoss) {
         m_floatingBarWindow.hide();
+        m_symbolWindow.hide();
+        return 0;
     }
     return (m_threadMgr && m_isProfileActive) ? cmd : 0;
 }

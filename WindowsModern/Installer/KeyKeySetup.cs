@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.29.0")]
-[assembly: AssemblyFileVersion("1.0.29.0")]
-[assembly: AssemblyInformationalVersion("1.0.29-win11-2026")]
+[assembly: AssemblyVersion("1.0.30.0")]
+[assembly: AssemblyFileVersion("1.0.30.0")]
+[assembly: AssemblyInformationalVersion("1.0.30-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.29";
+        public const string ReleaseVersion = "1.0.30";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -554,7 +554,6 @@ namespace KeyKeyInstaller
         {
             string fullDest = Path.GetFullPath(destinationDir);
             Directory.CreateDirectory(fullDest);
-            string fullDestPrefix = fullDest.EndsWith("\\", StringComparison.Ordinal) ? fullDest : (fullDest + "\\");
 
             IntPtr selfModule = GetModuleHandleW(null);
             using (var fs = OpenVerifiedMappedModuleStream(selfModule))
@@ -578,7 +577,7 @@ namespace KeyKeyInstaller
                     }
                 }
 
-                // Stream-verify SHA-256 across the exact PE EOF overlay payload bounds before inflating ZIP entries.
+                // Stream-verify SHA-256 across the exact PE EOF overlay payload bounds before inflating tar.gz entries.
                 using (var sha = SHA256.Create())
                 {
                     byte[] buf = new byte[65536];
@@ -1562,7 +1561,7 @@ namespace KeyKeyInstaller
                     FreeLibrary(hProbe);
                 }
 
-                // 1c. Verify --payload-sha256 mismatch is rejected before ZIP extraction.
+                // 1c. Verify --payload-sha256 mismatch is rejected before tar.gz extraction.
                 bool badShaRejected = false;
                 try
                 {
