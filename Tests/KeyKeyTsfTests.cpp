@@ -9061,14 +9061,19 @@ int main(int argc, char* argv[]) {
         Expect(SUCCEEDED(hrTm25) && realTm25 != nullptr, "Section 25c: Real CLSID_TF_ThreadMgr created");
         if (SUCCEEDED(hrTm25) && realTm25) {
             TfClientId realTid25 = TF_CLIENTID_NULL;
-            if (SUCCEEDED(realTm25->Activate(&realTid25))) {
+            HRESULT hrRealAct25 = realTm25->Activate(&realTid25);
+            Expect(SUCCEEDED(hrRealAct25), "Section 25c: realTm25->Activate succeeded");
+            if (SUCCEEDED(hrRealAct25)) {
                 auto* adaptedTm25 = new RealMsctfThreadMgrAdapter(realTm25);
                 auto* liveSvc25 = new KeyKeyTextService();
                 HRESULT hrAct25 = liveSvc25->ActivateEx(adaptedTm25, realTid25, 0);
                 Expect(SUCCEEDED(hrAct25), "Section 25c: ActivateEx succeeded against real msctf.dll");
                 if (SUCCEEDED(hrAct25)) {
                     ITfCompartmentMgr* compMgr25 = nullptr;
-                    if (SUCCEEDED(realTm25->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&compMgr25))) && compMgr25) {
+                    HRESULT hrCompMgr25 = realTm25->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&compMgr25));
+                    Expect(SUCCEEDED(hrCompMgr25) && compMgr25 != nullptr,
+                           "Section 25c: QueryInterface(IID_ITfCompartmentMgr) succeeded");
+                    if (SUCCEEDED(hrCompMgr25) && compMgr25) {
                         MockEditableTfContext liveCtx25;
                         MockSingleContextDocMgr liveDoc25(&liveCtx25);
                         liveSvc25->OnSetFocus(&liveDoc25, nullptr);
@@ -9084,7 +9089,10 @@ int main(int argc, char* argv[]) {
                                "Section 25c: Real msctf.dll session shows AssociatedPhrase popup after 心");
 
                         ITfCompartment* openComp = nullptr;
-                        if (SUCCEEDED(compMgr25->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &openComp)) && openComp) {
+                        HRESULT hrOpenComp = compMgr25->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &openComp);
+                        Expect(SUCCEEDED(hrOpenComp) && openComp != nullptr,
+                               "Section 25c: GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) succeeded");
+                        if (SUCCEEDED(hrOpenComp) && openComp) {
                             VARIANT v;
                             VariantInit(&v);
                             v.vt = VT_I4;

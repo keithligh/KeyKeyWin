@@ -639,6 +639,9 @@ impl EngineRuntime {
         rt.last_tracked_module_id = rt.primary_input_method();
         let active_im = rt.last_tracked_module_id.clone();
         rt.ensure_module_plist_loaded(&active_im);
+        // Preload SmartCantonese settings so OneKey metadata ordering honors persisted
+        // RomanizationScheme (e.g. Jyutping) even before SmartCantonese is first selected.
+        rt.ensure_module_plist_loaded("SmartCantonese");
         Ok(rt)
     }
 
@@ -3870,16 +3873,6 @@ impl EngineSession {
                 found_chars = lookup_cin(&active_cin, &norm_key);
                 active_cin_matched = !found_chars.is_empty();
             }
-            if found_chars.is_empty() {
-                for cin in rt.user_cins.values() {
-                    let hits = lookup_cin(cin, raw_rad_keys);
-                    if !hits.is_empty() {
-                        found_chars = hits;
-                        active_cin_matched = true;
-                        break;
-                    }
-                }
-            }
             let cj3 = rt.lookup_cin_table("Generic-cj-cin");
             let cj5 = rt.lookup_cin_table("Generic-cj5-hk-cin");
             let simp3 = rt.lookup_cin_table("Generic-simplex-cin");
@@ -3913,6 +3906,31 @@ impl EngineSession {
                 for ch in quick_hits {
                     if !found_chars.contains(&ch) {
                         found_chars.push(ch);
+                    }
+                }
+            }
+            // Fall back to imported user .cin tables only after built-in Cangjie/Quick tables
+            // so phonetic tables (e.g. NewYale.cin, KeyPinyin.cin) never shadow Cangjie `ha -> 白`
+            // or Quick `ha -> 香`; prefer Cangjie-like custom tables first.
+            if found_chars.is_empty() {
+                for (id, cin) in &rt.user_cins {
+                    if cin.is_cangjie_like(id) {
+                        let hits = lookup_cin(cin, raw_rad_keys);
+                        if !hits.is_empty() {
+                            found_chars = hits;
+                            break;
+                        }
+                    }
+                }
+            }
+            if found_chars.is_empty() {
+                for (id, cin) in &rt.user_cins {
+                    if !cin.is_cangjie_like(id) {
+                        let hits = lookup_cin(cin, raw_rad_keys);
+                        if !hits.is_empty() {
+                            found_chars = hits;
+                            break;
+                        }
                     }
                 }
             }
@@ -4582,13 +4600,16 @@ impl EngineSession {
                     .as_ref()
                     .map(|cin| cin.case_sensitive)
                     .unwrap_or(false);
-                let block_alpha_sel = !generic_case_sensitive
-                    && (shift || caps_lock)
+                let is_generic_panel = generic_cin.is_some();
+                let block_alpha_sel = ((is_generic_panel && !generic_case_sensitive && shift)
+                    || caps_lock)
                     && raw_ch.is_ascii_alphabetic();
+                let exact_sel_match =
+                    generic_case_sensitive || (!is_generic_panel && shift);
                 if !block_alpha_sel {
                     if let Some(pos) = self.cand_sel_keys.iter().position(|k| {
                         *k != ' '
-                            && if generic_case_sensitive {
+                            && if exact_sel_match {
                                 *k == raw_ch
                             } else {
                                 k.to_ascii_lowercase() == ch
@@ -13774,6 +13795,12 @@ abc 乙
             "%gen_inp\n%ename KeepCase28\n%keep_key_case\n%selkey 123456789\n%keyname begin\nA 甲\na 乙\n%keyname end\n%chardef begin\nA 甲\na 乙\n%chardef end\n",
         )
         .unwrap();
+        // Phonetic user .cin table containing `ha -> 哈` MUST NOT shadow built-in Cangjie/Quick OneKey `cha`.
+        fs::write(
+            user_gen_dir.join("phonetic28.cin"),
+            "%gen_inp\n%ename Phonetic28\n%selkey 1234567890\n%keyname begin\nh h\na a\n%keyname end\n%chardef begin\nha 哈\n%chardef end\n",
+        )
+        .unwrap();
 
         let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
             version: "1.0.28-test".to_string(),
@@ -13810,6 +13837,23 @@ abc 乙
         let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
         let mut sess = EngineSession::new();
         sess.activate(&mut rt);
+
+        // 0. OneKey `c` metadata on FRESH startup in Generic-cj-cin (BEFORE SmartCantonese is ever selected):
+        //    persisted RomanizationScheme=Jyutping orders 粵拼 before 耶魯.
+        let mut ok_fresh = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"chda" {
+            ok_fresh = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let xiang_fresh = ok_fresh
+            .candidates
+            .iter()
+            .find(|c| c.starts_with('香'))
+            .expect("Fresh OneKey `chda` must surface 香");
+        assert!(
+            xiang_fresh.find("粵拼:").unwrap() < xiang_fresh.find("耶魯:").unwrap(),
+            "Fresh runtime starting in Generic-cj-cin must honor persisted SmartCantonese Jyutping scheme, got {xiang_fresh}"
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         // 1. MOD_CAPSLOCK commits uppercase "A" across all 4 engine families with 1:1 test_ov_key bijection.
         for im in [
@@ -13914,7 +13958,9 @@ abc 乙
         assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "甲");
         assert_eq!(sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "").committed_text, "A");
 
-        // 6. OneKey `c` metadata: both 粵拼 and 耶魯 (粵拼 first when Jyutping), 2-key Quick fallback, and 注音 in Mandarin / ReverseLookup context.
+        // 6. OneKey `c` metadata in SmartCantonese:
+        //    persisted RomanizationScheme=Jyutping orders 粵拼 before 耶魯, and phonetic user .cin `ha -> 哈`
+        //    must NEVER shadow Cangjie `白` or 2-key Quick `香` when active_im is SmartCantonese/SmartMandarin.
         assert!(rt.set_primary_input_method("SmartCantonese"));
         let mut ok_cj = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
         for b in b"chda" {
@@ -13937,7 +13983,12 @@ abc 乙
         }
         assert!(
             ok_quick.candidates.first().map(|c| c.starts_with('白')).unwrap_or(false),
-            "OneKey `cha` must keep exact Cangjie 白 first, got {:?}",
+            "OneKey `cha` must keep exact Cangjie 白 first (not phonetic user table 哈), got {:?}",
+            ok_quick.candidates
+        );
+        assert!(
+            !ok_quick.candidates.iter().any(|c| c.starts_with('哈')),
+            "Phonetic user .cin table must not shadow Cangjie/Quick OneKey `cha`, got {:?}",
             ok_quick.candidates
         );
         let xiang_q = ok_quick
@@ -13949,6 +14000,46 @@ abc 乙
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         assert!(rt.set_primary_input_method("SmartMandarin"));
+        // 7. Shift+A with explicit uppercase SmartMandarin CandidateSelectionKeys="ASDFGHJKL" selects candidate 1;
+        //    CapsLock+A remains blocked/beeps.
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartMandarin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CandidateSelectionKeys</key><string>ASDFGHJKL</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'8' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "").candidate_visible);
+        let sm_upper_caps = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_CAPSLOCK, "");
+        assert!(sm_upper_caps.handled && sm_upper_caps.beep && sm_upper_caps.committed_text.is_empty());
+        let sm_upper_shift = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "");
+        assert!(sm_upper_shift.handled && !sm_upper_shift.beep, "Shift+A must select candidate 'A' when CandidateSelectionKeys=ASDFGHJKL");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // Restore lowercase selection keys and verify Shift+A does NOT pick lowercase 'a' (beeps & stays open)
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartMandarin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CandidateSelectionKeys</key><string>asdfghjkl</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'8' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "").candidate_visible);
+        let sm_lower_shift = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "");
+        assert!(
+            sm_lower_shift.handled
+                && sm_lower_shift.beep
+                && sm_lower_shift.committed_text.is_empty()
+                && sm_lower_shift.candidate_visible,
+            "Shift+A with lowercase asdfghjkl must not select candidate 'a'"
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         let mut ok_mand = sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
         for b in b"chda" {
             ok_mand = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
