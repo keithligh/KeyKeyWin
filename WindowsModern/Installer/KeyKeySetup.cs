@@ -4,9 +4,9 @@
 // - Launches asInvoker in the real desktop user's session so personalization writes to the user's
 //   own %APPDATA%\KeyKey and Win+Space activation takes effect live without sign-out.
 // - Spawns itself elevated (--elevated-worker) to extract its verified PE EOF overlay payload
-//   (KKPL2026 + SHA-256 + script-free KeyKeyPayload.zip) directly into an Admin-only
+//   (KKTG2026 + SHA-256 + script-free POSIX USTAR KeyKeyPayload.tar.gz, zero EOF ZipSfx EOCD) directly into an Admin-only
 //   %ProgramData%\KeyKeyWin-Setup-<guid> directory (zero %TEMP% or user-writable --install-dir
-//   TOCTOU / CWE-377 / CWE-732) with strict Zip-Slip path canonicalization (CWE-22), executing
+//   TOCTOU / CWE-377 / CWE-732) with strict Tar-Slip path canonicalization (CWE-22), executing
 //   canonical COM/TSF/ACL installation directly in compiled C# via TsfHotSwapInterop.InstallMachinePackage
 //   (zero hidden scripting, runtime compiler, WSH COM, WMI, or Windows shell-process termination).
 //
@@ -40,16 +40,16 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.28.0")]
-[assembly: AssemblyFileVersion("1.0.28.0")]
-[assembly: AssemblyInformationalVersion("1.0.28-win11-2026")]
+[assembly: AssemblyVersion("1.0.29.0")]
+[assembly: AssemblyFileVersion("1.0.29.0")]
+[assembly: AssemblyInformationalVersion("1.0.29-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.28";
-        private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKPL2026");
+        public const string ReleaseVersion = "1.0.29";
+        private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
 
@@ -324,11 +324,11 @@ namespace KeyKeyInstaller
 
             byte[] hdr = new byte[PayloadOverlayHeaderSize];
             fs.Seek(endOfSections, SeekOrigin.Begin);
-            ReadExactBytes(fs, hdr, hdr.Length, "KKPL2026 overlay header");
+            ReadExactBytes(fs, hdr, hdr.Length, "KKTG2026 overlay header");
             for (int i = 0; i < PayloadOverlayMagic.Length; ++i)
             {
                 if (hdr[i] != PayloadOverlayMagic[i])
-                    throw new InvalidDataException("Installer PE EOF overlay payload magic mismatch (expected KKPL2026).");
+                    throw new InvalidDataException("Installer PE EOF overlay payload magic mismatch (expected KKTG2026).");
             }
 
             payloadLength = BitConverter.ToInt64(hdr, 8);
@@ -606,33 +606,8 @@ namespace KeyKeyInstaller
                 }
 
                 using (var boundedStream = new BoundedReadOnlyFileStream(fs, payloadOffset, payloadLength))
-                using (var archive = new ZipArchive(boundedStream, ZipArchiveMode.Read, true))
                 {
-                    foreach (ZipArchiveEntry entry in archive.Entries)
-                    {
-                        if (string.IsNullOrEmpty(entry.FullName)) continue;
-                        string normalized = entry.FullName.Replace('/', '\\');
-                        string targetPath = Path.GetFullPath(Path.Combine(fullDest, normalized));
-                        if (!targetPath.StartsWith(fullDestPrefix, StringComparison.OrdinalIgnoreCase))
-                        {
-                            throw new InvalidOperationException("Blocked unsafe zip entry path: " + entry.FullName);
-                        }
-                        if (entry.FullName.EndsWith("/", StringComparison.Ordinal) || entry.FullName.EndsWith("\\", StringComparison.Ordinal))
-                        {
-                            Directory.CreateDirectory(targetPath);
-                            continue;
-                        }
-                        string parent = Path.GetDirectoryName(targetPath);
-                        if (!string.IsNullOrEmpty(parent))
-                        {
-                            Directory.CreateDirectory(parent);
-                        }
-                        using (Stream src = entry.Open())
-                        using (var dst = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                        {
-                            src.CopyTo(dst);
-                        }
-                    }
+                    TsfHotSwapInterop.ExtractTarGzToDirectorySafe(boundedStream, fullDest);
                 }
             }
         }
@@ -1368,8 +1343,8 @@ namespace KeyKeyInstaller
                 if (Directory.Exists(isolatedDir)) Directory.Delete(isolatedDir, true);
                 Directory.CreateDirectory(isolatedDir);
 
-                // 1. Verify PE EOF overlay KeyKeyPayload.zip extraction, zero script files, required bundle files,
-                //    valid PE header checksums across Setup + all 6 binaries, and low PE section entropy.
+                // 1. Verify PE EOF overlay KeyKeyPayload.tar.gz extraction, zero EOF ZipSfx EOCD marker,
+                //    zero script files, required bundle files, KeyKeyRunUiHostW export, valid PE checksums, and low entropy.
                 string extractDir = Path.Combine(isolatedDir, "payload");
                 ExtractEmbeddedPayloadSafe(extractDir);
                 string[] required = new[]
@@ -1425,6 +1400,8 @@ namespace KeyKeyInstaller
                     throw new Exception("Setup SizeOfCode unexpectedly bloated (" + sizeOfCode + " B; payload must remain in PE EOF overlay).");
                 if (maxSectionEntropy >= 6.6)
                     throw new Exception("Setup PE section '" + maxEntSecName + "' entropy too high (" + maxSectionEntropy.ToString("0.0000", CultureInfo.InvariantCulture) + " >= 6.6).");
+                if (TsfHotSwapInterop.HasTrailingZipEocdSignature(setupSelfPath))
+                    throw new Exception("Setup executable contains a trailing ZIP EOCD (PK\\x05\\x06) marker that triggers (ZipSfx) AV classification.");
 
                 string[] extractedBinaries = new[]
                 {
@@ -1443,7 +1420,78 @@ namespace KeyKeyInstaller
                         throw new Exception("Extracted binary '" + binRel + "' has invalid PE checksum: header=0x" + binHdr.ToString("X8") + " computed=0x" + binComp.ToString("X8"));
                 }
 
-                // 1b. Live NTFS SEC_IMAGE rename-and-substitute TOCTOU proof: map a probe x64 PE with a KKPL2026
+                // 1a. Verify extracted KeyKeyTSF64.dll exports KeyKeyRunUiHostW for managed KeyKeyUIHost.exe
+                //     and verify ExtractTarGzToDirectorySafe rejects Tar-Slip (../) and symlink (typeflag '2') entries.
+                IntPtr hTsfCheck = LoadLibraryExW(
+                    Path.Combine(extractDir, "KeyKeyTSF64.dll"),
+                    IntPtr.Zero,
+                    0x00000800u /* LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR */ | 0x00001000u /* LOAD_LIBRARY_SEARCH_DEFAULT_DIRS */);
+                if (hTsfCheck == IntPtr.Zero)
+                    throw new Exception("Failed to load extracted KeyKeyTSF64.dll (Win32 " + Marshal.GetLastWin32Error() + ").");
+                try
+                {
+                    if (GetProcAddress(hTsfCheck, "KeyKeyRunUiHostW") == IntPtr.Zero)
+                        throw new Exception("Extracted KeyKeyTSF64.dll is missing required export KeyKeyRunUiHostW.");
+                }
+                finally
+                {
+                    FreeLibrary(hTsfCheck);
+                }
+
+                Func<string, byte, byte[]> makeBadTarGz = (entryName, typeFlag) =>
+                {
+                    byte[] hdr = new byte[512];
+                    byte[] nb = Encoding.UTF8.GetBytes(entryName);
+                    Buffer.BlockCopy(nb, 0, hdr, 0, Math.Min(nb.Length, 100));
+                    byte[] mode = Encoding.ASCII.GetBytes("0000644\0"); Buffer.BlockCopy(mode, 0, hdr, 100, mode.Length);
+                    byte[] zero8 = Encoding.ASCII.GetBytes("0000000\0"); Buffer.BlockCopy(zero8, 0, hdr, 108, zero8.Length); Buffer.BlockCopy(zero8, 0, hdr, 116, zero8.Length);
+                    byte[] sz = Encoding.ASCII.GetBytes("00000000000\0"); Buffer.BlockCopy(sz, 0, hdr, 124, sz.Length); Buffer.BlockCopy(sz, 0, hdr, 136, sz.Length);
+                    for (int c = 148; c < 156; ++c) hdr[c] = 0x20;
+                    hdr[156] = typeFlag;
+                    byte[] ustar = Encoding.ASCII.GetBytes("ustar\0"); Buffer.BlockCopy(ustar, 0, hdr, 257, ustar.Length);
+                    hdr[263] = (byte)'0'; hdr[264] = (byte)'0';
+                    int sum = 0;
+                    for (int b = 0; b < 512; ++b) sum += hdr[b];
+                    byte[] sumB = Encoding.ASCII.GetBytes(Convert.ToString(sum, 8).PadLeft(6, '0'));
+                    Buffer.BlockCopy(sumB, 0, hdr, 148, 6);
+                    hdr[154] = 0; hdr[155] = 0x20;
+                    using (var ms = new MemoryStream())
+                    {
+                        using (var gz = new GZipStream(ms, CompressionMode.Compress, true))
+                        {
+                            gz.Write(hdr, 0, 512);
+                            gz.Write(new byte[1024], 0, 1024);
+                        }
+                        return ms.ToArray();
+                    }
+                };
+                string tarNegDir = Path.Combine(isolatedDir, "tar_neg");
+                bool slipBlocked = false;
+                try
+                {
+                    using (var ms = new MemoryStream(makeBadTarGz("../escape.txt", (byte)'0')))
+                    {
+                        TsfHotSwapInterop.ExtractTarGzToDirectorySafe(ms, tarNegDir);
+                    }
+                }
+                catch (InvalidOperationException) { slipBlocked = true; }
+                catch (InvalidDataException) { slipBlocked = true; }
+                if (!slipBlocked || File.Exists(Path.Combine(isolatedDir, "escape.txt")))
+                    throw new Exception("ExtractTarGzToDirectorySafe failed to reject Tar-Slip ../escape.txt entry.");
+
+                bool symlinkBlocked = false;
+                try
+                {
+                    using (var ms = new MemoryStream(makeBadTarGz("badlink", (byte)'2')))
+                    {
+                        TsfHotSwapInterop.ExtractTarGzToDirectorySafe(ms, tarNegDir);
+                    }
+                }
+                catch (InvalidDataException) { symlinkBlocked = true; }
+                if (!symlinkBlocked)
+                    throw new Exception("ExtractTarGzToDirectorySafe failed to reject symlink typeflag '2' entry.");
+
+                // 1b. Live NTFS SEC_IMAGE rename-and-substitute TOCTOU proof: map a probe x64 PE with a KKTG2026
                 //     overlay, rename it aside while mapped, place a trojan substitute at the original pathname,
                 //     and verify OpenVerifiedMappedModuleStream reads the true moved image and blocks further renames.
                 string probeSrcDll = Path.Combine(extractDir, "KeyKeyPhraseHelper.dll");
@@ -2385,7 +2433,7 @@ namespace KeyKeyInstaller
                     throw new Exception("ResolveTargetUserContext failed for current desktop user.");
 
                 Directory.Delete(isolatedDir, true);
-                Console.WriteLine("KeyKeyWin-Setup self-test PASSED (KKPL2026 PE EOF overlay & SHA-256 verified, zero scripts in payload, valid PE checksums & low section entropy, 3 locales x 6 DPI scales zero-clip fresh & upgrade layout, HK personalization, .cin pre-import, 13-scenario additive 0x0404 coexistence & cleanup, popup sweep, IShellLinkW/hardlink/WTS-SID/AppData SSOT).");
+                Console.WriteLine("KeyKeyWin-Setup self-test PASSED (KKTG2026 .tar.gz PE EOF overlay & SHA-256 verified, zero ZipSfx EOCD, Tar-Slip/symlink guards, KeyKeyRunUiHostW export, zero scripts in payload, valid PE checksums & low section entropy, 3 locales x 6 DPI scales zero-clip fresh & upgrade layout, HK personalization, .cin pre-import, 13-scenario additive 0x0404 coexistence & cleanup, popup sweep, IShellLinkW/hardlink/WTS-SID/AppData SSOT).");
                 return 0;
             }
             catch (Exception ex)

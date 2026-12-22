@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Assembles the self-contained Windows 11 portable bundle (dist\KeyKeyWin), single-file GUI
-    installer (dist\KeyKeyWin-Setup-1.0.28.exe), portable zip, and SHA256SUMS.txt.
+    installer (dist\KeyKeyWin-Setup-1.0.29.exe), portable zip, and SHA256SUMS.txt.
 #>
 [CmdletBinding()]
 param(
@@ -10,7 +10,7 @@ param(
     [string]$BuildX86 = "",
     [string]$DataDir = "",
     [string]$OutDir = "",
-    [string]$ReleaseVersion = "1.0.28"
+    [string]$ReleaseVersion = "1.0.29"
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,7 +69,7 @@ $verChecks = @(
     @{ Path = "Packaging\Windows\ReleaseNotes.md";            Pattern = "(?m)^## KeyKey for Windows 11 v$verEsc\r?$[\s\S]*^### \u7E41\u9AD4\u4E2D\u6587\r?$[\s\S]*^### English\r?$[\s\S]*KeyKeyWin-Setup-$verEsc\.exe[\s\S]*KeyKeyWin-Portable-$verEsc-win11\.zip" },
     @{ Path = "WindowsModern\Core\KeyKeyPhraseHelper.rc";     Pattern = "FILEVERSION $verCommaEsc[\s\S]*PRODUCTVERSION $verCommaEsc[\s\S]*""FileVersion"",\s*""$verEsc\.0""[\s\S]*""ProductVersion"",\s*""$verEsc-win11-2026""" },
     @{ Path = "WindowsModern\TSF\KeyKeyTSF.rc";               Pattern = "FILEVERSION $verCommaEsc[\s\S]*PRODUCTVERSION $verCommaEsc[\s\S]*""FileVersion"",\s*""$verEsc\.0""[\s\S]*""ProductVersion"",\s*""$verEsc-win11-2026""" },
-    @{ Path = "WindowsModern\TSF\KeyKeyUIHost.rc";            Pattern = "FILEVERSION $verCommaEsc[\s\S]*PRODUCTVERSION $verCommaEsc[\s\S]*""FileVersion"",\s*""$verEsc\.0""[\s\S]*""ProductVersion"",\s*""$verEsc-win11-2026""" },
+    @{ Path = "WindowsModern\TSF\KeyKeyUIHost.cs";            Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)" },
     @{ Path = "WindowsModern\TSF\KeyKeyUIHost.manifest";      Pattern = "assemblyIdentity\s+version=""$verEsc\.0""" },
     @{ Path = "WindowsModern\Installer\KeyKeySetup.cs";       Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)[\s\S]*const string ReleaseVersion\s*=\s*""$verEsc""" },
     @{ Path = "WindowsModern\Installer\KeyKeyUninstall.cs";   Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)" },
@@ -135,8 +135,8 @@ if (Test-Path $OutDir) {
 New-Item -ItemType Directory -Path (Join-Path $OutDir "Databases") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $OutDir "DataTables") -Force | Out-Null
 
-# Stage strictly the 11 script-free runtime & attribution files first so KeyKeyPayload.zip inside
-# KeyKeyWin-Setup-*.exe contains ZERO .cmd/.ps1/.cs files (portable scripts are added to $OutDir after zipping).
+# Stage strictly the 11 script-free runtime & attribution files first so KeyKeyPayload.tar.gz inside
+# KeyKeyWin-Setup-*.exe contains ZERO .cmd/.ps1/.cs files (portable scripts are added to $OutDir after packing).
 Copy-Item (Join-Path $BuildX64 "KeyKeyTSF64.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX86 "KeyKeyTSF32.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX64 "KeyKeyPhraseHelper.dll") -Destination $OutDir -Force
@@ -150,7 +150,7 @@ Copy-Item (Join-Path $RepoRoot "LICENSE.txt") -Destination $OutDir -Force
 Copy-Item (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination $OutDir -Force
 
 $uninstTool = Join-Path $BuildX64 "KeyKeyUninstall.exe"
-foreach ($managedExe in @("KeyKeyPreferences.exe", "KeyKeyUninstall.exe")) {
+foreach ($managedExe in @("KeyKeyPreferences.exe", "KeyKeyUIHost.exe", "KeyKeyUninstall.exe")) {
     $targetExe = Join-Path $OutDir $managedExe
     & $uninstTool --stamp-pe-checksum $targetExe | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -162,19 +162,14 @@ foreach ($binName in @("KeyKeyTSF64.dll", "KeyKeyTSF32.dll", "KeyKeyPhraseHelper
     Invoke-OptionalCodeSign -TargetPath (Join-Path $OutDir $binName)
 }
 
-# Build compressed script-free payload archive to append as a KKPL2026 PE EOF overlay (keeping Setup .text small & low-entropy).
-$hadStageLib = Test-Path Env:\LIB
-$savedStageLib = $env:LIB
-try {
-    if ($hadStageLib) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-} finally {
-    if ($hadStageLib) { $env:LIB = $savedStageLib }
-    elseif (Test-Path Env:\LIB) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
+# Build compressed script-free POSIX USTAR .tar.gz payload archive for the KKTG2026 PE EOF overlay
+# (keeps Setup .text pure unpacked IL AND eliminates EOF PK\x05\x06 ZipSfx dropper classification).
+$payloadTarGz = Join-Path $BuildX64 "KeyKeyPayload.tar.gz"
+if (Test-Path $payloadTarGz) { Remove-Item -Path $payloadTarGz -Force }
+& $uninstTool --pack-payload-targz $OutDir $payloadTarGz | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $payloadTarGz)) {
+    throw "Failed to build KeyKeyPayload.tar.gz (exit code $LASTEXITCODE)."
 }
-$payloadZip = Join-Path $BuildX64 "KeyKeyPayload.zip"
-if (Test-Path $payloadZip) { Remove-Item -Path $payloadZip -Force }
-[System.IO.Compression.ZipFile]::CreateFromDirectory($OutDir, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
 # Locate C# compiler (.NET Framework 4.8 Roslyn / inbox csc.exe)
 $cscCandidates = @(
@@ -247,8 +242,8 @@ if ($cscExitCode -ne 0) {
     throw "Failed to compile single-file setup executable: $setupOut (exit code $cscExitCode)"
 }
 
-# Append verified KKPL2026 PE EOF overlay ([8B "KKPL2026"][8B Int64 length][32B SHA-256][payloadZip])
-# strictly at EndOfLastSection so .text remains pure unpacked IL (~400 KB, entropy < 6.4).
+# Append verified KKTG2026 PE EOF overlay ([8B "KKTG2026"][8B Int64 length][32B SHA-256][payloadTarGz])
+# strictly at EndOfLastSection so .text remains pure unpacked IL (~400 KB, entropy < 6.4) with zero ZipSfx EOCD.
 $stubBytes = [System.IO.File]::ReadAllBytes($setupOut)
 if ($stubBytes.Length -lt 0x100 -or $stubBytes[0] -ne 0x4D -or $stubBytes[1] -ne 0x5A) {
     throw "Compiled Setup stub '$setupOut' missing DOS MZ header."
@@ -269,14 +264,14 @@ for ($si = 0; $si -lt $numSec; $si++) {
 if ($endOfSections -ne $stubBytes.Length) {
     throw "Unexpected trailing bytes on compiled Setup stub '$setupOut': EndOfLastSection=$endOfSections FileLength=$($stubBytes.Length)."
 }
-$payloadBytes = [System.IO.File]::ReadAllBytes($payloadZip)
+$payloadBytes = [System.IO.File]::ReadAllBytes($payloadTarGz)
 $shaAlg = [System.Security.Cryptography.SHA256]::Create()
 try {
     $payloadHash = $shaAlg.ComputeHash($payloadBytes)
 } finally {
     $shaAlg.Dispose()
 }
-$magicBytes = [System.Text.Encoding]::ASCII.GetBytes("KKPL2026")
+$magicBytes = [System.Text.Encoding]::ASCII.GetBytes("KKTG2026")
 $lenBytes = [System.BitConverter]::GetBytes([Int64]$payloadBytes.Length)
 $outFs = [System.IO.File]::Open($setupOut, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
 try {
@@ -297,7 +292,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Invoke-OptionalCodeSign -TargetPath $setupOut
 
-# Build-time self-test gate: verify KKPL2026 PE EOF overlay, SHA-256, zero-script payload, valid PE checksums,
+# Build-time self-test gate: verify KKTG2026 PE EOF overlay, zero ZipSfx EOCD, SHA-256, zero-script payload, valid PE checksums,
 # low section entropy, localization, .cin validation, and multi-DPI zero-clip layout.
 $setupSelfTestDir = Join-Path $env:TEMP ("KeyKeySetupStageTest_" + [Guid]::NewGuid().ToString("N"))
 $setupStdOut = Join-Path $env:TEMP ("KeyKeySetupStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
@@ -393,7 +388,7 @@ foreach ($psGateFile in @("Install-KeyKeyWin.ps1", "Uninstall-KeyKeyWin.ps1")) {
     }
 }
 
-# Add Portable CLI scripts to $OutDir AFTER KeyKeyPayload.zip was created (and WITHOUT TsfHotSwapInterop.cs).
+# Add Portable CLI scripts to $OutDir AFTER KeyKeyPayload.tar.gz was created (and WITHOUT TsfHotSwapInterop.cs).
 Copy-Item (Join-Path $scriptDir "Install-KeyKeyWin.cmd") -Destination $OutDir -Force
 Copy-Item (Join-Path $scriptDir "Install-KeyKeyWin.ps1") -Destination $OutDir -Force
 Copy-Item (Join-Path $scriptDir "Uninstall-KeyKeyWin.ps1") -Destination $OutDir -Force
@@ -455,6 +450,15 @@ if ($env:LIB -ne '%LIB%') { throw "Invoke-KeyKeyAddType failed to restore LIB='%
 }
 
 # Package portable zip archive & SHA256SUMS.txt for GitHub Releases
+$hadStageLib = Test-Path Env:\LIB
+$savedStageLib = $env:LIB
+try {
+    if ($hadStageLib) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+} finally {
+    if ($hadStageLib) { $env:LIB = $savedStageLib }
+    elseif (Test-Path Env:\LIB) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
+}
 $portableZip = Join-Path $distRoot "KeyKeyWin-Portable-$ReleaseVersion-win11.zip"
 if (Test-Path $portableZip) { Remove-Item -Path $portableZip -Force }
 [System.IO.Compression.ZipFile]::CreateFromDirectory($OutDir, $portableZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)

@@ -1,10 +1,11 @@
 //
 // KeyKeyUIHost.cpp
-// Lightweight native C++ Medium-IL UI broker for Windows 11 UWP AppContainer hosts
-// whose in-process WS_POPUP windows are confined to Band 15 (ZBID_IMMERSIVE_RESTRICTED)
-// and cloaked by DWM (DWMWA_CLOAKED = DWM_CLOAKED_SHELL).
-// Compiles the exact same 6 popup window classes + PopupMenuBuilder.h SSOT with zero
-// Rust/SQLite/network dependencies and exits in <20 ms on hot-swap/uninstall eviction.
+// Medium-IL UI broker implementation compiled into KeyKeyTSF64.dll (x64) and exported via
+// KeyKeyRunUiHostW, invoked by the thin .NET Framework 4.8 KeyKeyUIHost.exe launcher.
+// Hosts the 6 popup window classes + PopupMenuBuilder.h SSOT for Windows 11 UWP AppContainer
+// hosts whose in-process WS_POPUP windows are confined to Band 15 (ZBID_IMMERSIVE_RESTRICTED)
+// and cloaked by DWM (DWMWA_CLOAKED = DWM_CLOAKED_SHELL), without duplicating popup code
+// into a standalone native executable, and exits in <20 ms on hot-swap/uninstall eviction.
 // KeyKeyWin created by Keith Li. MIT License.
 //
 
@@ -871,13 +872,23 @@ private:
 
 } // namespace KeyKeyWin
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE /*hPrev*/, LPWSTR /*cmdLine*/, int /*showCmd*/) {
+extern "C" __declspec(dllexport) int WINAPI KeyKeyRunUiHostW(const wchar_t* reservedCmdLine) {
+    HMODULE hSelfMod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&KeyKeyRunUiHostW),
+        &hSelfMod);
+    HINSTANCE hInst = hSelfMod ? static_cast<HINSTANCE>(hSelfMod) : GetModuleHandleW(nullptr);
+
     std::wstring ipcClassName = KeyKeyWin::kUiHostWindowClassName;
     std::wstring evictEventName = KeyKeyWin::kUiHostEvictEventName;
     bool disableWatchdog = false;
 
+    const wchar_t* rawCmd = (reservedCmdLine && reservedCmdLine[0] != L'\0')
+        ? reservedCmdLine
+        : GetCommandLineW();
     int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    LPWSTR* argv = CommandLineToArgvW(rawCmd, &argc);
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             if (wcscmp(argv[i], L"--test-class") == 0 && i + 1 < argc) {

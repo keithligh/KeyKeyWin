@@ -2352,6 +2352,45 @@ int main(int argc, char* argv[]) {
         Expect(pGetClassObj && pCanUnload && pRegServer && pUnregServer,
                "TSF DLL exports DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer");
 
+#ifdef _WIN64
+        Expect(GetProcAddress(hDll, "KeyKeyRunUiHostW") != nullptr,
+               "x64 KeyKeyTSF64.dll exports KeyKeyRunUiHostW for managed KeyKeyUIHost.exe");
+#else
+        Expect(GetProcAddress(hDll, "KeyKeyRunUiHostW") == nullptr,
+               "x86 KeyKeyTSF32.dll does not export x64-only KeyKeyRunUiHostW");
+        {
+            const auto* base = reinterpret_cast<const uint8_t*>(hDll);
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+            bool foundAttachThreadInput = false;
+            bool walkedImports = false;
+            if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
+                const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+                if (nt->Signature == IMAGE_NT_SIGNATURE) {
+                    const IMAGE_DATA_DIRECTORY& impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+                    if (impDir.VirtualAddress != 0 && impDir.Size > 0) {
+                        walkedImports = true;
+                        const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + impDir.VirtualAddress);
+                        for (; desc->Name != 0; ++desc) {
+                            DWORD thunkRva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
+                            if (thunkRva == 0) continue;
+                            const auto* thunk = reinterpret_cast<const IMAGE_THUNK_DATA32*>(base + thunkRva);
+                            for (; thunk->u1.AddressOfData != 0; ++thunk) {
+                                if ((thunk->u1.Ordinal & IMAGE_ORDINAL_FLAG32) == 0) {
+                                    const auto* byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + thunk->u1.AddressOfData);
+                                    if (std::strcmp(reinterpret_cast<const char*>(byName->Name), "AttachThreadInput") == 0) {
+                                        foundAttachThreadInput = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Expect(walkedImports && !foundAttachThreadInput,
+                   "x86 KeyKeyTSF32.dll PE32 Import Table does not import dead AttachThreadInput");
+        }
+#endif
+
         if (pGetClassObj) {
             IClassFactory* factory = nullptr;
             HRESULT hr = pGetClassObj(CLSID_KeyKeyTextService, IID_IClassFactory, reinterpret_cast<void**>(&factory));

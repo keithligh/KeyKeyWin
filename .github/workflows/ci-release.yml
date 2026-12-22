@@ -37,7 +37,7 @@ jobs:
           cargo test --manifest-path EngineRust/Cargo.toml --target x86_64-pc-windows-msvc
           cargo test --manifest-path EngineRust/Cargo.toml --target i686-pc-windows-msvc
 
-      - name: Build x64 (Rust core, TSF64, PhraseHelper, Preferences, Uninstall, Cooker)
+      - name: Build x64 (Rust core, TSF64, PhraseHelper, Preferences, UIHost, Uninstall, Cooker)
         shell: cmd
         run: Tools\Build-KeyKeyWin.bat x64
 
@@ -90,6 +90,20 @@ jobs:
           $env:KEYKEYWIN_DATA_DIR = (Resolve-Path "dist\KeyKeyWin").Path
           $p3 = Start-Process -FilePath "dist\KeyKeyWin\KeyKeyPreferences.exe" -ArgumentList @("--self-test", $tmpPref) -Wait -PassThru -NoNewWindow
           if ($p3.ExitCode -ne 0) { throw "Staged Preferences --self-test failed: $($p3.ExitCode)" }
+
+      - name: Scan staged artifacts with Microsoft Defender (MpCmdRun)
+        shell: pwsh
+        run: |
+          $mpCmd = "C:\Program Files\Windows Defender\MpCmdRun.exe"
+          if (Test-Path -LiteralPath $mpCmd) {
+            foreach ($target in (Get-ChildItem dist\KeyKeyWin-Setup-*.exe, dist\KeyKeyWin-Portable-*-win11.zip)) {
+              $out = & $mpCmd -Scan -ScanType 3 -File $target.FullName -DisableRemediation 2>&1 | Out-String
+              Write-Host "MpCmdRun [$($target.Name)] (exit=$LASTEXITCODE): $($out.Trim())"
+              if ($out -match 'found\s+[1-9]\d*\s+threats' -or $out -match 'Threat\s*:') {
+                throw "Microsoft Defender flagged staged release artifact '$($target.Name)':`n$out"
+              }
+            }
+          }
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

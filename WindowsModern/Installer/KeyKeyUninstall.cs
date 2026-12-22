@@ -33,9 +33,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.28.0")]
-[assembly: AssemblyFileVersion("1.0.28.0")]
-[assembly: AssemblyInformationalVersion("1.0.28-win11-2026")]
+[assembly: AssemblyVersion("1.0.29.0")]
+[assembly: AssemblyFileVersion("1.0.29.0")]
+[assembly: AssemblyInformationalVersion("1.0.29-win11-2026")]
 
 namespace KeyKeyInstaller
 {
@@ -63,6 +63,19 @@ namespace KeyKeyInstaller
                     catch (Exception ex)
                     {
                         Console.Error.WriteLine("StampPeHeaderCheckSum failed: " + ex.Message);
+                        return 1;
+                    }
+                }
+                if (string.Equals(args[i], "--pack-payload-targz", StringComparison.OrdinalIgnoreCase) && i + 2 < args.Length)
+                {
+                    try
+                    {
+                        TsfHotSwapInterop.WriteDirectoryToTarGz(args[i + 1], args[i + 2]);
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine("WriteDirectoryToTarGz failed: " + ex.Message);
                         return 1;
                     }
                 }

@@ -15,6 +15,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Security.AccessControl;
@@ -6864,6 +6865,347 @@ namespace KeyKeyWinNative
                         }
                     }
                 }
+            }
+        }
+
+        private static void WriteAsciiField(byte[] dst, int offset, int length, string text)
+        {
+            byte[] ascii = Encoding.ASCII.GetBytes(text);
+            int n = Math.Min(ascii.Length, length);
+            Buffer.BlockCopy(ascii, 0, dst, offset, n);
+        }
+
+        private static int ReadExactStreamBytes(Stream s, byte[] buf, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                int n = s.Read(buf, total, count - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            return total;
+        }
+
+        private static long ParseTarOctal(byte[] hdr, int offset, int length)
+        {
+            int end = offset + length;
+            int idx = offset;
+            while (idx < end && (hdr[idx] == 0x20 || hdr[idx] == 0x00)) idx++;
+            long val = 0;
+            bool anyDigit = false;
+            while (idx < end && hdr[idx] != 0x00 && hdr[idx] != 0x20)
+            {
+                byte b = hdr[idx++];
+                if (b < (byte)'0' || b > (byte)'7')
+                {
+                    throw new InvalidDataException("Invalid octal digit in POSIX tar header.");
+                }
+                anyDigit = true;
+                val = (val * 8L) + (long)(uint)(b - (byte)'0');
+            }
+            if (!anyDigit)
+            {
+                throw new InvalidDataException("Empty octal field in POSIX tar header.");
+            }
+            return val;
+        }
+
+        // Standard, unencrypted POSIX USTAR .tar.gz writer (deterministic mtime=0, pure System.dll GZipStream).
+        public static void WriteDirectoryToTarGz(string sourceDir, string outTarGzPath)
+        {
+            if (string.IsNullOrWhiteSpace(sourceDir) || !Directory.Exists(sourceDir))
+            {
+                throw new DirectoryNotFoundException("Tar.gz source directory not found: " + sourceDir);
+            }
+            if (string.IsNullOrWhiteSpace(outTarGzPath))
+            {
+                throw new ArgumentException("Output .tar.gz path must not be empty.", "outTarGzPath");
+            }
+
+            string fullSrc = Path.GetFullPath(sourceDir).TrimEnd('\\', '/');
+            string fullSrcPrefix = fullSrc + "\\";
+            string[] absFiles = Directory.GetFiles(fullSrc, "*", SearchOption.AllDirectories);
+            if (absFiles.Length == 0)
+            {
+                throw new InvalidOperationException("Cannot pack empty payload directory: " + fullSrc);
+            }
+
+            var relList = new List<KeyValuePair<string, string>>(absFiles.Length);
+            for (int i = 0; i < absFiles.Length; ++i)
+            {
+                string abs = Path.GetFullPath(absFiles[i]);
+                if (!abs.StartsWith(fullSrcPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("Source file escapes source root: " + abs);
+                }
+                string rel = abs.Substring(fullSrcPrefix.Length).Replace('\\', '/');
+                byte[] relUtf8 = Encoding.UTF8.GetBytes(rel);
+                if (relUtf8.Length == 0 || relUtf8.Length > 100)
+                {
+                    throw new InvalidOperationException("Tar USTAR relative path exceeds 100 UTF-8 bytes: " + rel);
+                }
+                relList.Add(new KeyValuePair<string, string>(rel, abs));
+            }
+            relList.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+
+            string outParent = Path.GetDirectoryName(Path.GetFullPath(outTarGzPath));
+            if (!string.IsNullOrEmpty(outParent))
+            {
+                Directory.CreateDirectory(outParent);
+            }
+
+            byte[] ioBuf = new byte[65536];
+            byte[] zeroPad = new byte[1024];
+            using (var outFs = new FileStream(outTarGzPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                using (var gz = new GZipStream(outFs, CompressionMode.Compress, true))
+                {
+                    for (int i = 0; i < relList.Count; ++i)
+                    {
+                        string rel = relList[i].Key;
+                        string abs = relList[i].Value;
+                        long fileLen = new FileInfo(abs).Length;
+                        if (fileLen < 0 || fileLen > (256L * 1024L * 1024L))
+                        {
+                            throw new InvalidOperationException("Payload file size out of supported range: " + rel);
+                        }
+
+                        byte[] hdr = new byte[512];
+                        byte[] nameBytes = Encoding.UTF8.GetBytes(rel);
+                        Buffer.BlockCopy(nameBytes, 0, hdr, 0, nameBytes.Length);
+                        WriteAsciiField(hdr, 100, 8, "0000644\0");
+                        WriteAsciiField(hdr, 108, 8, "0000000\0");
+                        WriteAsciiField(hdr, 116, 8, "0000000\0");
+                        WriteAsciiField(hdr, 124, 12, Convert.ToString(fileLen, 8).PadLeft(11, '0') + "\0");
+                        WriteAsciiField(hdr, 136, 12, "00000000000\0");
+                        for (int c = 148; c < 156; ++c) hdr[c] = 0x20;
+                        hdr[156] = (byte)'0';
+                        WriteAsciiField(hdr, 257, 6, "ustar\0");
+                        WriteAsciiField(hdr, 263, 2, "00");
+
+                        int sum = 0;
+                        for (int b = 0; b < 512; ++b) sum += hdr[b];
+                        WriteAsciiField(hdr, 148, 6, Convert.ToString(sum, 8).PadLeft(6, '0'));
+                        hdr[154] = 0x00;
+                        hdr[155] = 0x20;
+
+                        gz.Write(hdr, 0, 512);
+
+                        long written = 0;
+                        using (var inFs = new FileStream(abs, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        {
+                            int n;
+                            while ((n = inFs.Read(ioBuf, 0, ioBuf.Length)) > 0)
+                            {
+                                gz.Write(ioBuf, 0, n);
+                                written += n;
+                            }
+                        }
+                        if (written != fileLen)
+                        {
+                            throw new IOException("Payload file length changed while packing: " + rel);
+                        }
+
+                        int pad = (int)((512L - (fileLen % 512L)) % 512L);
+                        if (pad > 0)
+                        {
+                            gz.Write(zeroPad, 0, pad);
+                        }
+                    }
+
+                    // Standard two 512-byte NUL end-of-archive blocks.
+                    gz.Write(zeroPad, 0, 1024);
+                }
+                outFs.Flush(true);
+            }
+        }
+
+        // Strict POSIX USTAR .tar.gz extractor with header checksum, typeflag allowlist,
+        // CWE-22 Tar-Slip canonicalization, and CWE-409 decompression-bomb caps.
+        public static void ExtractTarGzToDirectorySafe(Stream boundedTarGzStream, string destinationDir)
+        {
+            if (boundedTarGzStream == null) throw new ArgumentNullException("boundedTarGzStream");
+            if (string.IsNullOrWhiteSpace(destinationDir)) throw new ArgumentException("Destination directory required.", "destinationDir");
+
+            string fullDest = Path.GetFullPath(destinationDir);
+            Directory.CreateDirectory(fullDest);
+            string fullDestPrefix = fullDest.EndsWith("\\", StringComparison.Ordinal) ? fullDest : (fullDest + "\\");
+
+            const int maxEntries = 256;
+            const long maxSingleFileBytes = 256L * 1024L * 1024L;
+            const long maxTotalBytes = 512L * 1024L * 1024L;
+
+            int entryCount = 0;
+            long totalExtracted = 0;
+            byte[] hdr = new byte[512];
+            byte[] ioBuf = new byte[65536];
+            byte[] padBuf = new byte[512];
+
+            using (var gz = new GZipStream(boundedTarGzStream, CompressionMode.Decompress, true))
+            {
+                while (true)
+                {
+                    int got = ReadExactStreamBytes(gz, hdr, 512);
+                    if (got == 0)
+                    {
+                        break;
+                    }
+                    if (got != 512)
+                    {
+                        throw new InvalidDataException("Truncated POSIX tar header block (" + got + " bytes).");
+                    }
+
+                    bool allZero = true;
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        if (hdr[i] != 0)
+                        {
+                            allZero = false;
+                            break;
+                        }
+                    }
+                    if (allZero)
+                    {
+                        break;
+                    }
+
+                    entryCount++;
+                    if (entryCount > maxEntries)
+                    {
+                        throw new InvalidDataException("Tar.gz archive exceeded maximum entry limit (" + maxEntries + ").");
+                    }
+
+                    if (hdr[257] != (byte)'u' || hdr[258] != (byte)'s' || hdr[259] != (byte)'t' ||
+                        hdr[260] != (byte)'a' || hdr[261] != (byte)'r')
+                    {
+                        throw new InvalidDataException("Invalid POSIX ustar header magic in payload archive.");
+                    }
+
+                    long storedSum = ParseTarOctal(hdr, 148, 8);
+                    long computedSum = 0;
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        computedSum += (i >= 148 && i < 156) ? 0x20L : (long)hdr[i];
+                    }
+                    if (storedSum != computedSum)
+                    {
+                        throw new InvalidDataException("POSIX tar header checksum mismatch.");
+                    }
+
+                    byte typeFlag = hdr[156];
+                    if (typeFlag != 0 && typeFlag != (byte)'0' && typeFlag != (byte)'5')
+                    {
+                        throw new InvalidDataException("Blocked unsupported or unsafe tar entry typeflag: 0x" + typeFlag.ToString("X2", CultureInfo.InvariantCulture));
+                    }
+
+                    int nameLen = 0;
+                    while (nameLen < 100 && hdr[nameLen] != 0) nameLen++;
+                    string rawName = Encoding.UTF8.GetString(hdr, 0, nameLen);
+                    if (string.IsNullOrWhiteSpace(rawName) ||
+                        rawName.StartsWith("/", StringComparison.Ordinal) ||
+                        rawName.StartsWith("\\", StringComparison.Ordinal) ||
+                        rawName.IndexOf(':') >= 0)
+                    {
+                        throw new InvalidOperationException("Blocked unsafe tar entry path: " + rawName);
+                    }
+
+                    string normalized = rawName.Replace('/', '\\').TrimEnd('\\');
+                    string[] segments = normalized.Split('\\');
+                    for (int s = 0; s < segments.Length; ++s)
+                    {
+                        if (segments[s].Length == 0 || segments[s] == "." || segments[s] == "..")
+                        {
+                            throw new InvalidOperationException("Blocked unsafe tar entry path segment: " + rawName);
+                        }
+                    }
+
+                    string targetPath = Path.GetFullPath(Path.Combine(fullDest, normalized));
+                    if (!targetPath.StartsWith(fullDestPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("Blocked tar-slip entry path: " + rawName);
+                    }
+
+                    long entrySize = ParseTarOctal(hdr, 124, 12);
+                    if (entrySize < 0 || entrySize > maxSingleFileBytes || (totalExtracted + entrySize) > maxTotalBytes)
+                    {
+                        throw new InvalidDataException("Tar.gz entry size out of allowed bounds: " + rawName + " (" + entrySize + " B).");
+                    }
+
+                    if (typeFlag == (byte)'5')
+                    {
+                        if (entrySize != 0)
+                        {
+                            throw new InvalidDataException("Tar directory entry must have zero size: " + rawName);
+                        }
+                        Directory.CreateDirectory(targetPath);
+                        continue;
+                    }
+
+                    string parent = Path.GetDirectoryName(targetPath);
+                    if (!string.IsNullOrEmpty(parent))
+                    {
+                        Directory.CreateDirectory(parent);
+                    }
+
+                    using (var dst = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        long remaining = entrySize;
+                        while (remaining > 0)
+                        {
+                            int want = (remaining > ioBuf.Length) ? ioBuf.Length : (int)remaining;
+                            int n = gz.Read(ioBuf, 0, want);
+                            if (n <= 0)
+                            {
+                                throw new InvalidDataException("Unexpected EOF while extracting tar entry: " + rawName);
+                            }
+                            dst.Write(ioBuf, 0, n);
+                            remaining -= n;
+                            totalExtracted += n;
+                        }
+                    }
+
+                    int pad = (int)((512L - (entrySize % 512L)) % 512L);
+                    if (pad > 0)
+                    {
+                        int padRead = ReadExactStreamBytes(gz, padBuf, pad);
+                        if (padRead != pad)
+                        {
+                            throw new InvalidDataException("Truncated tar block padding after entry: " + rawName);
+                        }
+                    }
+                }
+            }
+
+            if (entryCount == 0)
+            {
+                throw new InvalidDataException("Payload tar.gz archive contained zero entries.");
+            }
+        }
+
+        // Detects any trailing ZIP End-of-Central-Directory marker (PK\x05\x06) that causes AV scanners
+        // to classify an executable as a (ZipSfx) self-extracting dropper container.
+        public static bool HasTrailingZipEocdSignature(string filePath, int tailWindowBytes = 65792)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            {
+                return false;
+            }
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                int window = (int)Math.Min(fs.Length, (long)Math.Max(22, tailWindowBytes));
+                if (window < 4) return false;
+                fs.Seek(fs.Length - window, SeekOrigin.Begin);
+                byte[] tail = new byte[window];
+                int got = ReadExactStreamBytes(fs, tail, window);
+                for (int i = 0; i <= got - 4; ++i)
+                {
+                    if (tail[i] == 0x50 && tail[i + 1] == 0x4B && tail[i + 2] == 0x05 && tail[i + 3] == 0x06)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
         }
     }

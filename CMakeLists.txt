@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(KeyKeyWin VERSION 1.0.28 LANGUAGES CXX)
+project(KeyKeyWin VERSION 1.0.29 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -201,54 +201,14 @@ if(MSVC)
     target_compile_options(KeyKeyTSF PRIVATE /W3 /wd4996 /EHsc)
     target_link_options(KeyKeyTSF PRIVATE /RELEASE)
 endif()
-
-# ---------------------------------------------------------------------------
-# 4b. Lightweight Medium-IL Immersive UI Host (KeyKeyUIHost.exe, x64)
-#     Hosts the 6 popup classes for Band-15 / DWM-cloaked UWP AppContainers
-#     with zero Rust, SQLite, or network library dependencies.
-# ---------------------------------------------------------------------------
 if(KEYKEY_IS_X64)
-    set_source_files_properties(
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.rc"
-        PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
-    )
-    add_executable(KeyKeyUIHost WIN32
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/CandidateWindow.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/FloatingBarWindow.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/InputBufferWindow.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/NotifyWindow.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/PunctuationKeyboardWindow.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/SymbolWindow.cpp"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.rc"
-        "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.manifest"
-    )
-    target_include_directories(KeyKeyUIHost PRIVATE "${CMAKE_SOURCE_DIR}/WindowsModern/TSF")
-    target_compile_definitions(KeyKeyUIHost PRIVATE
-        WIN32
-        _WIN32
-        UNICODE
-        _UNICODE
-        NOMINMAX
-        _CRT_SECURE_NO_WARNINGS
-    )
-    target_link_libraries(KeyKeyUIHost PRIVATE
-        user32
-        gdi32
-        shell32
-        advapi32
-        d2d1
-        dwrite
-        dwmapi
-    )
-    if(MSVC)
-        target_compile_options(KeyKeyUIHost PRIVATE /utf-8 /W3 /wd4996 /EHsc)
-        target_link_options(KeyKeyUIHost PRIVATE /RELEASE)
-    endif()
+    # Compile the Medium-IL UWP UI broker entry point (KeyKeyRunUiHostW) into KeyKeyTSF64.dll
+    # so the 6 popup classes are compiled once instead of duplicated in a standalone native EXE.
+    target_sources(KeyKeyTSF PRIVATE "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cpp")
 endif()
 
 # ---------------------------------------------------------------------------
-# 5. Modernized .NET Framework 4.8 Preferences & User Phrase Editor (x64)
+# 5. Modernized .NET Framework 4.8 Preferences, UIHost & Uninstaller (x64)
 # ---------------------------------------------------------------------------
 if(KEYKEY_IS_X64)
     find_program(KEYKEY_CSC_EXE
@@ -279,13 +239,41 @@ if(KEYKEY_IS_X64)
 
         set(PREF_SRC_DIR "${CMAKE_SOURCE_DIR}/WindowsModern/Preferences")
         set(PREF_OUT_EXE "${CMAKE_BINARY_DIR}/KeyKeyPreferences.exe")
+        set(UIHOST_OUT_EXE "${CMAKE_BINARY_DIR}/KeyKeyUIHost.exe")
         if(KEYKEY_EDITBIN_EXE)
             set(KEYKEY_STAMP_PREF_CMD COMMAND "${KEYKEY_EDITBIN_EXE}" /NOLOGO /RELEASE "${PREF_OUT_EXE}")
+            set(KEYKEY_STAMP_UIHOST_CMD COMMAND "${KEYKEY_EDITBIN_EXE}" /NOLOGO /RELEASE "${UIHOST_OUT_EXE}")
             set(KEYKEY_STAMP_UNINST_CMD COMMAND "${KEYKEY_EDITBIN_EXE}" /NOLOGO /RELEASE "${CMAKE_BINARY_DIR}/KeyKeyUninstall.exe")
         else()
             set(KEYKEY_STAMP_PREF_CMD "")
+            set(KEYKEY_STAMP_UIHOST_CMD "")
             set(KEYKEY_STAMP_UNINST_CMD "")
         endif()
+
+        add_custom_command(
+            OUTPUT "${UIHOST_OUT_EXE}"
+            COMMAND "${KEYKEY_CSC_EXE}"
+                /nologo
+                /target:winexe
+                /platform:x64
+                /optimize+
+                /utf8output
+                ${KEYKEY_CSC_DETERMINISTIC_FLAG}
+                "/win32manifest:${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.manifest"
+                "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
+                "/out:${UIHOST_OUT_EXE}"
+                /r:System.dll
+                "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cs"
+            ${KEYKEY_STAMP_UIHOST_CMD}
+            DEPENDS
+                KeyKeyTSF
+                "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
+                "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.manifest"
+                "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cs"
+            COMMENT "Compiling KeyKeyUIHost.exe (.NET Framework 4.8 launcher -> KeyKeyTSF64.dll!KeyKeyRunUiHostW)"
+            VERBATIM
+        )
+        add_custom_target(KeyKeyUIHost ALL DEPENDS "${UIHOST_OUT_EXE}")
 
         add_custom_command(
             OUTPUT "${PREF_OUT_EXE}"
@@ -363,7 +351,7 @@ if(KEYKEY_IS_X64)
         )
         add_custom_target(KeyKeyUninstall ALL DEPENDS "${UNINST_OUT_EXE}")
     else()
-        message(WARNING "csc.exe not found; skipping KeyKeyPreferences.exe and KeyKeyUninstall.exe builds.")
+        message(FATAL_ERROR "csc.exe not found; required for x64 KeyKeyUIHost.exe, KeyKeyPreferences.exe, and KeyKeyUninstall.exe builds.")
     endif()
 endif()
 
