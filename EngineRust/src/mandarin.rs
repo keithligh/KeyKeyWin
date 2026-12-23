@@ -869,6 +869,10 @@ impl BopomofoReadingBuffer {
         &self.raw_keys
     }
 
+    pub fn push_raw_key(&mut self, k: char) {
+        self.raw_keys.push(k);
+    }
+
     pub fn take_raw_keys(&mut self) -> String {
         std::mem::take(&mut self.raw_keys)
     }

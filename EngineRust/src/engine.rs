@@ -2306,6 +2306,7 @@ pub struct EngineSession {
     cantonese: SmartCantoneseComposer,
     bpmf: BopomofoReadingBuffer,
     generic_keys: Vec<char>,
+    generic_raw_keys: Vec<char>,
     eval_mode: bool,
     eval_expr: String,
     one_key_mode: bool,
@@ -2337,6 +2338,7 @@ impl EngineSession {
             cantonese: SmartCantoneseComposer::default(),
             bpmf: BopomofoReadingBuffer::new(KeyboardLayout::Standard),
             generic_keys: Vec::new(),
+            generic_raw_keys: Vec::new(),
             eval_mode: false,
             eval_expr: String::new(),
             one_key_mode: false,
@@ -2365,11 +2367,28 @@ impl EngineSession {
         rt.flush_user_cache();
     }
 
+    fn push_generic_key(&mut self, stored: char, raw_stored: char) {
+        self.generic_keys.push(stored);
+        self.generic_raw_keys.push(raw_stored);
+        debug_assert_eq!(self.generic_keys.len(), self.generic_raw_keys.len());
+    }
+
+    fn pop_generic_key(&mut self) {
+        self.generic_keys.pop();
+        self.generic_raw_keys.pop();
+        debug_assert_eq!(self.generic_keys.len(), self.generic_raw_keys.len());
+    }
+
+    fn clear_generic_keys(&mut self) {
+        self.generic_keys.clear();
+        self.generic_raw_keys.clear();
+    }
+
     pub fn clear(&mut self) {
         self.smart.clear();
         self.cantonese.clear();
         self.bpmf.clear();
-        self.generic_keys.clear();
+        self.clear_generic_keys();
         self.eval_mode = false;
         self.eval_expr.clear();
         self.one_key_mode = false;
@@ -2423,11 +2442,16 @@ impl EngineSession {
                 .smart
                 .shift_toggle_raw_text(self.bpmf.raw_keys(), |s| rt.convert_output_filters(s));
         }
+        if matches!(self.candidates, CandidateState::Traditional(_))
+            && !self.trad_cand_raw_keys.is_empty()
+        {
+            return self.trad_cand_raw_keys.clone();
+        }
         if !self.bpmf.is_empty() {
             return self.bpmf.raw_keys().to_string();
         }
-        if !self.generic_keys.is_empty() {
-            return self.generic_keys.iter().collect();
+        if !self.generic_raw_keys.is_empty() {
+            return self.generic_raw_keys.iter().collect();
         }
         if let CandidateState::Generic {
             live_compose: false,
@@ -2438,11 +2462,6 @@ impl EngineSession {
             if !query_key.is_empty() {
                 return query_key.clone();
             }
-        }
-        if matches!(self.candidates, CandidateState::Traditional(_))
-            && !self.trad_cand_raw_keys.is_empty()
-        {
-            return self.trad_cand_raw_keys.clone();
         }
         String::new()
     }
@@ -2628,7 +2647,7 @@ impl EngineSession {
             let is_generic = matches!(self.candidates, CandidateState::Generic { .. });
             self.close_candidates();
             if is_generic {
-                self.generic_keys.clear();
+                self.clear_generic_keys();
             }
             self.state_changed = true;
             return self.finalize_step_snapshot(rt, true);
@@ -2789,7 +2808,7 @@ impl EngineSession {
                             &mut rt.user_cache,
                         );
                     }
-                    self.generic_keys.clear();
+                    self.clear_generic_keys();
                     self.finalize_commit(rt, ch);
                     true
                 } else {
@@ -4267,7 +4286,7 @@ impl EngineSession {
                 let is_generic = matches!(self.candidates, CandidateState::Generic { .. });
                 self.close_candidates();
                 if is_generic {
-                    self.generic_keys.clear();
+                    self.clear_generic_keys();
                 }
                 self.state_changed = true;
                 Some(true)
@@ -4279,8 +4298,8 @@ impl EngineSession {
                     && matches!(self.candidates, CandidateState::Generic { .. })
                     && !self.generic_keys.is_empty() =>
             {
-                let raw: String = self.generic_keys.iter().collect();
-                self.generic_keys.clear();
+                let raw: String = self.generic_raw_keys.iter().collect();
+                self.clear_generic_keys();
                 self.close_candidates();
                 self.finalize_commit(rt, &raw);
                 Some(true)
@@ -6208,7 +6227,9 @@ impl EngineSession {
             }
             KEY_SPACE => {
                 if !self.bpmf.is_empty() {
-                    // Tone-1 finalization
+                    // Tone-1 finalization: record pressed Space in raw_keys before consuming bpmf
+                    // (cleared automatically if the syllable is invalid and rejected on error beep).
+                    self.bpmf.push_raw_key(' ');
                     return self.commit_current_smart_syllable(rt);
                 }
                 if !self.smart.is_empty() {
@@ -6595,7 +6616,7 @@ impl EngineSession {
             }
             KEY_SPACE => {
                 if !self.bpmf.is_empty() {
-                    return self.finalize_traditional_syllable(rt, &cfg);
+                    return self.finalize_traditional_syllable(rt, &cfg, true);
                 }
                 return false;
             }
@@ -6675,7 +6696,7 @@ impl EngineSession {
         if !ctrl && !alt && self.bpmf.is_valid_key(ch) {
             self.bpmf.combine_key(ch);
             if self.bpmf.has_tone_marker() {
-                return self.finalize_traditional_syllable(rt, &cfg);
+                return self.finalize_traditional_syllable(rt, &cfg, false);
             }
             self.state_changed = true;
             return true;
@@ -6720,6 +6741,7 @@ impl EngineSession {
         &mut self,
         rt: &EngineRuntime,
         cfg: &TraditionalMandarinConfig,
+        tone1_space: bool,
     ) -> bool {
         let abs = self.bpmf.absolute_order_query_string();
         let mut items = rt.lexicon.find_bpmf_chars(&abs);
@@ -6746,6 +6768,11 @@ impl EngineSession {
             return true;
         }
         self.candidates = CandidateState::Traditional(items);
+        self.trad_cand_raw_keys = if tone1_space {
+            format!("{} ", self.bpmf.raw_keys())
+        } else {
+            self.bpmf.raw_keys().to_string()
+        };
         self.cand_sel_keys = cfg.selection_keys.clone();
         self.cand_page = 0;
         self.cand_highlight = 0;
@@ -6796,7 +6823,7 @@ impl EngineSession {
             if send_if_single {
                 self.beep = true;
                 if cfg.clear_reading_on_error && !cfg.compose_while_typing {
-                    self.generic_keys.clear();
+                    self.clear_generic_keys();
                 }
             }
             self.close_candidates();
@@ -6804,7 +6831,7 @@ impl EngineSession {
             return;
         }
         if cands.len() == 1 && send_if_single {
-            self.generic_keys.clear();
+            self.clear_generic_keys();
             self.close_candidates();
             self.finalize_commit(rt, &cands[0]);
             return;
@@ -6904,7 +6931,7 @@ impl EngineSession {
         match key_code {
             KEY_BACKSPACE => {
                 if !self.generic_keys.is_empty() {
-                    self.generic_keys.pop();
+                    self.pop_generic_key();
                     self.close_candidates();
                     if cfg.compose_while_typing && !self.generic_keys.is_empty() {
                         self.compose_generic(rt, module_id, &cin, &cfg, false, true);
@@ -6916,7 +6943,7 @@ impl EngineSession {
             }
             KEY_ESC => {
                 if !self.generic_keys.is_empty() {
-                    self.generic_keys.clear();
+                    self.clear_generic_keys();
                     self.close_candidates();
                     self.state_changed = true;
                     return true;
@@ -6927,8 +6954,8 @@ impl EngineSession {
                 if self.generic_keys.is_empty() {
                     return false;
                 }
-                let raw: String = self.generic_keys.iter().collect();
-                self.generic_keys.clear();
+                let raw: String = self.generic_raw_keys.iter().collect();
+                self.clear_generic_keys();
                 self.close_candidates();
                 self.finalize_commit(rt, &raw);
                 return true;
@@ -6957,7 +6984,8 @@ impl EngineSession {
         if !(33..=126).contains(&key_code) {
             return !self.generic_keys.is_empty();
         }
-        let mut ch = key_code as u8 as char;
+        let physical_ch = key_code as u8 as char;
+        let mut ch = physical_ch;
 
         // Physical Numpad (`MOD_NUMLOCK`):
         // - When opt-in G6 one-handed mode (`UseNumpadStrokeKeys`) is active on `Generic-stroke5-cin`:
@@ -6974,7 +7002,7 @@ impl EngineSession {
                     ch = mapped;
                 } else if ch == '.' {
                     if !self.generic_keys.is_empty() {
-                        self.generic_keys.pop();
+                        self.pop_generic_key();
                         self.close_candidates();
                         if cfg.compose_while_typing && !self.generic_keys.is_empty() {
                             self.compose_generic(rt, module_id, &cin, &cfg, false, true);
@@ -7005,7 +7033,7 @@ impl EngineSession {
                 if self.generic_keys.is_empty() {
                     return false;
                 }
-                self.generic_keys.clear();
+                self.clear_generic_keys();
                 self.close_candidates();
                 self.finalize_commit(rt, &ch.to_string());
                 return true;
@@ -7015,7 +7043,7 @@ impl EngineSession {
         // Shift + Alpha (in case-insensitive tables) or Caps Lock ON + Alpha commits English directly
         // (`OVIMGeneric.cpp:382-415`, respecting per-module `ShiftKeyAlwaysCommitUppercaseCharacters`).
         if !numlock && ((shift && !cin.case_sensitive) || caps_lock) && ch.is_ascii_alphabetic() {
-            self.generic_keys.clear();
+            self.clear_generic_keys();
             self.close_candidates();
             let out_ch = Self::resolve_direct_alpha_case(
                 ch,
@@ -7154,7 +7182,8 @@ impl EngineSession {
                 } else {
                     ch.to_ascii_lowercase()
                 };
-                self.generic_keys.push(stored);
+                let raw_stored = if numlock { physical_ch } else { stored };
+                self.push_generic_key(stored, raw_stored);
                 self.state_changed = true;
             } else {
                 self.beep = true;
@@ -7187,7 +7216,7 @@ impl EngineSession {
             let (cands, _) = rt.lookup_generic_candidates(module_id, &cin, &cfg, &pat, 4, true);
             if let Some(first_cand) = cands.first() {
                 let start_len = self.committed.len();
-                self.generic_keys.clear();
+                self.clear_generic_keys();
                 self.close_candidates();
                 self.finalize_commit(rt, first_cand);
                 self.close_candidates();
@@ -7199,7 +7228,7 @@ impl EngineSession {
             }
             self.beep = true;
             if cfg.clear_reading_on_error && !cfg.compose_while_typing {
-                self.generic_keys.clear();
+                self.clear_generic_keys();
             }
             self.state_changed = true;
             return true;
@@ -14361,6 +14390,12 @@ abc 乙
             .absolute_order_string();
         let q_hao = crate::mandarin::BopomofoSyllable::from_composed_string("ㄏㄠˇ")
             .absolute_order_string();
+        let q_wo = crate::mandarin::BopomofoSyllable::from_composed_string("ㄨㄛ")
+            .absolute_order_string();
+        let q_wo3 = crate::mandarin::BopomofoSyllable::from_composed_string("ㄨㄛˇ")
+            .absolute_order_string();
+        let q_he = crate::mandarin::BopomofoSyllable::from_composed_string("ㄏㄜ")
+            .absolute_order_string();
 
         let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
         unigrams.insert("@C:ngo".to_string(), vec![("我".to_string(), -1.2, 0.0)]);
@@ -14380,10 +14415,16 @@ abc 乙
         unigrams.insert("_punctuation_>".to_string(), vec![("。".to_string(), -0.5, 0.0)]);
         unigrams.insert(q_ni.clone(), vec![("你".to_string(), -1.0, 0.0), ("擬".to_string(), -2.0, 0.0)]);
         unigrams.insert(q_hao.clone(), vec![("好".to_string(), -1.0, 0.0)]);
+        unigrams.insert(q_wo.clone(), vec![("窩".to_string(), -1.0, 0.0), ("倭".to_string(), -2.0, 0.0)]);
+        unigrams.insert(q_wo3.clone(), vec![("我".to_string(), -1.0, 0.0), ("婐".to_string(), -2.0, 0.0)]);
+        unigrams.insert(q_he.clone(), vec![("喝".to_string(), -1.0, 0.0)]);
 
         let mut bpmf_fwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
         bpmf_fwd.insert(q_ni, vec!["你".to_string(), "擬".to_string()]);
         bpmf_fwd.insert(q_hao, vec!["好".to_string()]);
+        bpmf_fwd.insert(q_wo, vec!["窩".to_string(), "倭".to_string()]);
+        bpmf_fwd.insert(q_wo3, vec!["我".to_string(), "婐".to_string()]);
+        bpmf_fwd.insert(q_he, vec!["喝".to_string()]);
 
         let mut assoc: BTreeMap<String, String> = BTreeMap::new();
         assoc.insert("心".to_string(), "情,意,裡".to_string());
@@ -14407,6 +14448,11 @@ abc 乙
             "%gen_inp\n%ename RelaxHK\n%cname 鬆馳耶魯\n%selkey 123456789\n%keyname begin\ng g\ni i\nt t\n%keyname end\n%chardef begin\ng 記\ngi 技\ngit 結\n%chardef end\n",
         )
         .unwrap();
+        let stroke5_cin = CinTable::parse_str(
+            "Generic-stroke5-cin",
+            "%gen_inp\n%ename Stroke5\n%cname 五筆畫\n%selkey 123456789\n%keyname begin\nh 一\ns 丨\np 丿\nn 丶\nz 乙\nl ＊\n%keyname end\n%chardef begin\np 人\npn 入\npn 八\n%chardef end\n",
+        )
+        .unwrap();
 
         let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
             version: "test-v1032-issue34".to_string(),
@@ -14417,7 +14463,7 @@ abc 乙
             assoc,
             tc2sc_stage0,
             tc2sc_stage1: BTreeMap::new(),
-            system_cins: vec![cj_cin, simplex_cin, relax_cin],
+            system_cins: vec![cj_cin, simplex_cin, relax_cin, stroke5_cin],
             canned_messages_xml:
                 "<plist><dict><key>CannedMessages</key><array></array></dict></plist>".to_string(),
         })
@@ -14601,6 +14647,112 @@ abc 乙
         }
         assert!(sess.is_candidate_visible());
         assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "su3");
+
+        // 5b. Tone-1 KEY_SPACE raw-space preservation (SmartMandarin Standard & HanyuPinyin + TraditionalMandarin):
+        assert!(rt.set_primary_input_method("SmartMandarin"));
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        for b in b"there" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "ji there");
+
+        // Invalid Tone-1 syllable + Space clears cleanly with zero leftover space
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        let bad_tone1 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(bad_tone1.beep && !sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "");
+
+        // Non-Space implicit finalization (`ji` + Shift+'A') must NOT add a phantom space
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "");
+        assert!(sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "jiA");
+
+        // SmartMandarin HanyuPinyin layout: `he ` + `there` -> `he there`
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartMandarin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>KeyboardLayout</key><string>HanyuPinyin</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'e' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        for b in b"there" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "he there");
+        let _ = fs::remove_file(user_dir.join("com.keykeywin.KeyKey.SmartMandarin.plist"));
+        rt.check_and_reload_config_if_needed(true, false);
+
+        // TraditionalMandarin Tone-1 KEY_SPACE opens CandidateState::Traditional -> Shift rescues `"ji "`,
+        // while Backspace dismissal restores pristine `"ji"` so pressing `'3'` yields `"ji3"` (never `"ji 3"`).
+        assert!(rt.set_primary_input_method("TraditionalMandarin"));
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(sess.is_candidate_visible() && sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "ji ");
+        sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
+        assert!(!sess.is_candidate_visible() && sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "ji");
+        sess.handle_ov_key(&mut rt, b'3' as u32, 0, "");
+        assert!(sess.is_candidate_visible() && sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "ji3");
+
+        // 5c. Generic-stroke5-cin physical Numpad raw keys (`UseNumpadStrokeKeys=true`) vs main-keyboard UIOJKL:
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-stroke5-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>UseNumpadStrokeKeys</key><string>true</string>\
+             <key>UseUiojklStrokeKeys</key><string>true</string>\
+             <key>ComposeWhileTyping</key><string>true</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        assert!(rt.set_primary_input_method("Generic-stroke5-cin"));
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'9' as u32, MOD_NUMLOCK, "");
+        let np_snap = sess.handle_ov_key(&mut rt, b'4' as u32, MOD_NUMLOCK, "");
+        assert!(sess.is_composing() && np_snap.candidate_visible);
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "94");
+        // Lock live_compose=false with Numpad '0': physical `"94"` still wins over normalized `query_key` `"pn"`
+        sess.handle_ov_key(&mut rt, b'0' as u32, MOD_NUMLOCK, "");
+        assert!(sess.is_candidate_visible());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "94");
+        assert!(sess.test_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT));
+        let np_shift_enter = sess.handle_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT, "");
+        assert!(
+            np_shift_enter.handled
+                && np_shift_enter.committed_text == "94"
+                && !sess.is_composing()
+        );
+        // Numpad '.' backspace pops both generic_keys and generic_raw_keys in lockstep
+        sess.handle_ov_key(&mut rt, b'9' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'4' as u32, MOD_NUMLOCK, "");
+        sess.handle_ov_key(&mut rt, b'.' as u32, MOD_NUMLOCK, "");
+        assert!(sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "9");
+        // Main-keyboard UseUiojklStrokeKeys (`numlock == false`) keeps literal `'o'`, `'j'`
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'j' as u32, 0, "");
+        assert!(sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "oj");
 
         // 6. Special modes (explicit internal state-precondition assertions before output checks):
         //    CandidateState::Associated, one_key_mode (`` `c `` and `` `=1+2 ``), and eval_mode (Ctrl+9 `1+2`)

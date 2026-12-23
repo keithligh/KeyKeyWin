@@ -5984,7 +5984,8 @@ int main(int argc, char* argv[]) {
                "Section 42c: Generic-Relaxhk-cin 'git' + bare Shift commits 'git' and switches to English");
         tapBareShift();
 
-        // 42d. SmartMandarin: 'git' + bare Shift -> 'git'
+        // 42d. SmartMandarin & TraditionalMandarin: 'git', Tone-1 Space ('ji there' & 'ji '), Backspace dismissal,
+        //      and Generic-stroke5-cin physical Numpad raw keys ('94').
         Expect(rt42.setPrimaryInputMethod("SmartMandarin"), "Section 42d: switch to SmartMandarin");
         for (UINT vk : {UINT('G'), UINT('I'), UINT('T')}) {
             s42->handleVirtualKey(vk, 0, plain, false, false);
@@ -5993,6 +5994,68 @@ int main(int argc, char* argv[]) {
         Expect(mandShift.handled && mandShift.committedText == L"git" && s42->isAlphanumericMode(),
                "Section 42d: SmartMandarin 'git' + bare Shift commits 'git' and switches to English");
         tapBareShift();
+
+        // SmartMandarin Tone-1 KEY_SPACE preserves trailing space (`ji ` + `there` -> `ji there`)
+        for (UINT vk : {UINT('J'), UINT('I'), UINT(VK_SPACE), UINT('T'), UINT('H'), UINT('E'), UINT('R'), UINT('E')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        Expect(s42->isComposing(), "Section 42d: SmartMandarin 'ji there' stays composing before bare Shift");
+        KeyKeyStepResult mandSpaceShift = tapBareShift();
+        Expect(mandSpaceShift.handled && mandSpaceShift.committedText == L"ji there" && s42->isAlphanumericMode(),
+               "Section 42d: SmartMandarin Tone-1 Space 'ji there' + bare Shift commits 'ji there'");
+        tapBareShift();
+
+        // TraditionalMandarin Tone-1 KEY_SPACE -> open candidate popup rescues 'ji ', while Backspace + '4' yields 'ji4'
+        Expect(rt42.setPrimaryInputMethod("TraditionalMandarin"), "Section 42d: switch to TraditionalMandarin");
+        for (UINT vk : {UINT('J'), UINT('I'), UINT(VK_SPACE)}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        Expect(s42->isCandidateVisible() && s42->isComposing(),
+               "Section 42d: TraditionalMandarin 'ji ' opens homophone candidate popup");
+        KeyKeyStepResult tradSpaceShift = tapBareShift();
+        Expect(tradSpaceShift.handled && tradSpaceShift.committedText == L"ji " && s42->isAlphanumericMode(),
+               "Section 42d: TraditionalMandarin Tone-1 Space 'ji ' + bare Shift commits 'ji '");
+        tapBareShift();
+
+        for (UINT vk : {UINT('J'), UINT('I'), UINT(VK_SPACE)}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        Expect(s42->isCandidateVisible(), "Section 42d: TraditionalMandarin 'ji ' popup reopened before Backspace");
+        s42->handleVirtualKey(VK_BACK, 0, plain, false, false);
+        Expect(!s42->isCandidateVisible() && s42->isComposing(),
+               "Section 42d: Backspace closes TraditionalMandarin popup and returns to bpmf editing");
+        s42->handleVirtualKey('4', 0, plain, false, false);
+        Expect(s42->isCandidateVisible(), "Section 42d: TraditionalMandarin 'ji4' opens homophone popup");
+        KeyKeyStepResult tradDismissShift = tapBareShift();
+        Expect(tradDismissShift.handled && tradDismissShift.committedText == L"ji4" && s42->isAlphanumericMode(),
+               "Section 42d: TraditionalMandarin Backspace + '4' commits 'ji4' without phantom space");
+        tapBareShift();
+
+        // Generic-stroke5-cin with UseNumpadStrokeKeys=true preserves physical Numpad digits '94' on Shift & Shift+Enter
+        {
+            std::ofstream strokePlist(c42User / "com.keykeywin.KeyKey.Generic-stroke5-cin.plist", std::ios::binary);
+            strokePlist << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                           "<plist version=\"1.0\"><dict>"
+                           "<key>UseNumpadStrokeKeys</key><string>true</string>"
+                           "<key>ComposeWhileTyping</key><string>true</string>"
+                           "</dict></plist>\n";
+        }
+        rt42.checkAndReloadConfigIfNeeded(true);
+        Expect(rt42.setPrimaryInputMethod("Generic-stroke5-cin"), "Section 42d: switch to Generic-stroke5-cin");
+        s42->handleVirtualKey(VK_NUMPAD9, 0, plain, false, false);
+        s42->handleVirtualKey(VK_NUMPAD4, 0, plain, false, false);
+        Expect(s42->isComposing(), "Section 42d: Stroke5 Numpad 9,4 is composing");
+        KeyKeyStepResult npShift = tapBareShift();
+        Expect(npShift.handled && npShift.committedText == L"94" && s42->isAlphanumericMode(),
+               "Section 42d: Stroke5 UseNumpadStrokeKeys Numpad 9,4 + bare Shift commits '94'");
+        tapBareShift();
+
+        s42->handleVirtualKey(VK_NUMPAD9, 0, plain, false, false);
+        s42->handleVirtualKey(VK_NUMPAD4, 0, plain, false, false);
+        Expect(s42->isComposing(), "Section 42d: Stroke5 Numpad 9,4 is composing before Shift+Enter");
+        KeyKeyStepResult npShiftEnter = s42->handleVirtualKey(VK_RETURN, 0, shiftOnly, false, false);
+        Expect(npShiftEnter.handled && npShiftEnter.committedText == L"94" && !s42->isAlphanumericMode(),
+               "Section 42d: Stroke5 UseNumpadStrokeKeys Numpad 9,4 + Shift+Enter commits '94' and stays in Chinese");
 
         // 42e. Strict caller isolation when CommitRawAsciiOnShiftToggle=true:
         //      commitDirectText, cycleInputMethodWithToast (Ctrl+\), and non-Shift toggleAlphanumericModeWithToast(false)
