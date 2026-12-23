@@ -2641,6 +2641,9 @@ STDMETHODIMP KeyKeyTextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM l
     if (!m_session || !m_isProfileActive) {
         return S_OK;
     }
+    if (pic) {
+        ensureActiveContext(pic);
+    }
     ITfContext* effCtx = pic ? pic : m_activeContext;
     if (isContextDisabledOrPassword(effCtx)) {
         cleanupForDisabledContext(effCtx);
@@ -2652,6 +2655,8 @@ STDMETHODIMP KeyKeyTextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM l
     KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, true, false);
     *pfEaten = res.handled ? TRUE : FALSE;
     if (res.handled || res.stateChanged || !res.committedText.empty()) {
+        disarmFirstKeyPromotion(effCtx == nullptr);
+        syncDynamicPreservedKeys();
         dismissToolTipWindow();
         applyStepResult(effCtx, res);
     }

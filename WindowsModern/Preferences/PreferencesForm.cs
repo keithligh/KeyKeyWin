@@ -62,7 +62,9 @@ namespace KeyKeyPreferences
         private ComboBox _cmbPrimaryIm;
         private ComboBox _cmbInitialMode;
         private CheckBox _chkShiftToggle;
+        private CheckBox _chkShiftCommitRawAscii;
         private CheckBox _chkCapsLockAlpha;
+        private bool _syncingShiftToggle;
         private CheckBox _chkCtrlBackslash;
         private CheckBox _chkSimplified;
         private ComboBox _cmbOneKeyTrigger;
@@ -1766,7 +1768,7 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 2,
-                RowCount = 3,
+                RowCount = 4,
                 Margin = SPad(0, 2, 0, 0)
             });
             toggleGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
@@ -1774,23 +1776,75 @@ namespace KeyKeyPreferences
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _chkShiftToggle = new CheckBox { Text = T("使用 Shift 鍵切換中／英文", "使用 Shift 键切换中／英文", "Shift toggles Chinese / English"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
+            _chkShiftCommitRawAscii = new CheckBox { Text = T("組字時按 Shift 送出已輸入英文字母", "组字时按 Shift 送出已输入英文字母", "Shift while composing outputs typed English"), AutoSize = true, Margin = SPad(18, 0, 2, 4) };
             _chkCapsLockAlpha = new CheckBox { Text = T("使用 Caps Lock 切換中／英文", "使用 Caps Lock 切换中／英文", "Caps Lock toggles Chinese / English"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
             _chkShiftToggle.CheckedChanged += (s, e) =>
             {
-                if (_suppressDirty) return;
-                if (_chkShiftToggle.Checked && _chkCapsLockAlpha.Checked)
+                if (_suppressDirty || _syncingShiftToggle) return;
+                _syncingShiftToggle = true;
+                try
                 {
-                    _chkCapsLockAlpha.Checked = false;
+                    if (_chkShiftToggle.Checked && _chkCapsLockAlpha.Checked)
+                    {
+                        _chkCapsLockAlpha.Checked = false;
+                    }
+                    if (!_chkShiftToggle.Checked && _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked)
+                    {
+                        _chkShiftCommitRawAscii.Checked = false;
+                    }
+                }
+                finally
+                {
+                    _syncingShiftToggle = false;
+                }
+            };
+            _chkShiftCommitRawAscii.CheckedChanged += (s, e) =>
+            {
+                if (_suppressDirty || _syncingShiftToggle) return;
+                _syncingShiftToggle = true;
+                try
+                {
+                    if (_chkShiftCommitRawAscii.Checked)
+                    {
+                        if (_chkCapsLockAlpha.Checked)
+                        {
+                            _chkCapsLockAlpha.Checked = false;
+                        }
+                        if (!_chkShiftToggle.Checked)
+                        {
+                            _chkShiftToggle.Checked = true;
+                        }
+                    }
+                }
+                finally
+                {
+                    _syncingShiftToggle = false;
                 }
             };
             _chkCapsLockAlpha.CheckedChanged += (s, e) =>
             {
-                if (_suppressDirty) return;
-                if (_chkCapsLockAlpha.Checked && _chkShiftToggle.Checked)
+                if (_suppressDirty || _syncingShiftToggle) return;
+                _syncingShiftToggle = true;
+                try
                 {
-                    _chkShiftToggle.Checked = false;
+                    if (_chkCapsLockAlpha.Checked)
+                    {
+                        if (_chkShiftToggle.Checked)
+                        {
+                            _chkShiftToggle.Checked = false;
+                        }
+                        if (_chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked)
+                        {
+                            _chkShiftCommitRawAscii.Checked = false;
+                        }
+                    }
+                }
+                finally
+                {
+                    _syncingShiftToggle = false;
                 }
             };
             _chkCtrlBackslash = new CheckBox { Text = T("使用 Ctrl + \\ 切換輸入法", "使用 Ctrl + \\ 切换输入法", "Ctrl + \\ switches Input Method"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
@@ -1820,10 +1874,12 @@ namespace KeyKeyPreferences
 
             toggleGrid.Controls.Add(_chkShiftToggle, 0, 0);
             toggleGrid.Controls.Add(_chkCapsLockAlpha, 1, 0);
-            toggleGrid.Controls.Add(_chkCtrlBackslash, 0, 1);
-            toggleGrid.Controls.Add(_chkShowNotify, 1, 1);
-            toggleGrid.Controls.Add(_chkAssociatedPhrase, 0, 2);
-            toggleGrid.Controls.Add(_chkSimplified, 1, 2);
+            toggleGrid.Controls.Add(_chkShiftCommitRawAscii, 0, 1);
+            toggleGrid.SetColumnSpan(_chkShiftCommitRawAscii, 2);
+            toggleGrid.Controls.Add(_chkCtrlBackslash, 0, 2);
+            toggleGrid.Controls.Add(_chkShowNotify, 1, 2);
+            toggleGrid.Controls.Add(_chkAssociatedPhrase, 0, 3);
+            toggleGrid.Controls.Add(_chkSimplified, 1, 3);
             AddRow(basicGrid, null, toggleGrid);
 
             _cmbAssociatedPhraseMode = CreateAssociatedPhraseModeCombo();
@@ -4744,7 +4800,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.31",
+                Text = "KeyKey  1.0.32",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -6152,6 +6208,11 @@ namespace KeyKeyPreferences
             {
                 _chkShiftToggle.Checked = false;
             }
+            if (_chkShiftCommitRawAscii != null)
+            {
+                _chkShiftCommitRawAscii.Checked =
+                    _chkShiftToggle.Checked && _generalDoc.GetBool("CommitRawAsciiOnShiftToggle", false);
+            }
             _chkCtrlBackslash.Checked = _generalDoc.GetBool("ToggleInputMethodWithControlBackslash", true);
 
             var outFilters = _generalDoc.GetArray("ActivatedOutputFilters");
@@ -6368,6 +6429,9 @@ namespace KeyKeyPreferences
             _generalDoc.SetString("PrimaryInputMethod", chosenPrimary);
             _generalDoc.SetString("InitialInputMode", SelectedComboKey(_cmbInitialMode, "Chinese"));
             _generalDoc.SetBool("IgnoreShiftAsAlphanumericModeToggleKey", !_chkShiftToggle.Checked);
+            _generalDoc.SetBool(
+                "CommitRawAsciiOnShiftToggle",
+                _chkShiftToggle.Checked && _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked);
             _generalDoc.SetBool("EnablesCapsLockAsAlphanumericModeToggle", _chkCapsLockAlpha.Checked);
             _generalDoc.SetBool("ToggleInputMethodWithControlBackslash", _chkCtrlBackslash.Checked);
             _generalDoc.SetString("OneKeyTriggerKey", SelectedComboKey(_cmbOneKeyTrigger, ""));
@@ -8568,6 +8632,45 @@ namespace KeyKeyPreferences
                 ResetUpdateUiForTest();
                 Hide();
             }
+        }
+
+        public void SetShiftCommitRawAsciiForTest(bool enabled)
+        {
+            if (_chkShiftCommitRawAscii != null)
+            {
+                _chkShiftCommitRawAscii.Checked = enabled;
+            }
+        }
+
+        public void SetShiftToggleForTest(bool enabled)
+        {
+            if (_chkShiftToggle != null)
+            {
+                _chkShiftToggle.Checked = enabled;
+            }
+        }
+
+        public void SetCapsLockAlphaForTest(bool enabled)
+        {
+            if (_chkCapsLockAlpha != null)
+            {
+                _chkCapsLockAlpha.Checked = enabled;
+            }
+        }
+
+        public bool IsShiftToggleCheckedForTest()
+        {
+            return _chkShiftToggle != null && _chkShiftToggle.Checked;
+        }
+
+        public bool IsShiftCommitRawAsciiCheckedForTest()
+        {
+            return _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked;
+        }
+
+        public bool IsCapsLockAlphaCheckedForTest()
+        {
+            return _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
         }
 
         public bool TestAuthorCreditLinksForTest()

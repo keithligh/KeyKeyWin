@@ -83,6 +83,7 @@ struct KeyKeyAppearanceSettings {
     std::string backgroundColor;
     std::string textColor;
     int lastSymbolTablePage = 0;
+    bool commitRawAsciiOnShiftToggle = false;
 };
 
 struct KeyKeyStepResult {
@@ -292,7 +293,7 @@ public:
     bool dismissAssociatedPhrasesIfAny(KeyKeyStepResult* outStep = nullptr);
 
     // Mode helpers that return toast info when notifications are enabled.
-    KeyKeyStepResult toggleAlphanumericModeWithToast();
+    KeyKeyStepResult toggleAlphanumericModeWithToast(bool fromShiftTap = false);
     KeyKeyStepResult toggleFullWidthModeWithToast();
     KeyKeyStepResult toggleSimplifiedChineseWithToast();
     KeyKeyStepResult cycleInputMethodWithToast();
@@ -309,6 +310,7 @@ private:
     bool m_alphanumericMode = false;
     bool m_fullWidthMode = false;
     bool m_shiftTapPending = false;
+    bool m_shiftTapAccepted = false;
     ULONGLONG m_shiftDownTick = 0;
 };
 

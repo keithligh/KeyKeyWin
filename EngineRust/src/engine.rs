@@ -60,6 +60,7 @@ pub struct AppearanceSettings {
     pub candidate_font_size: i32,
     pub show_notify_window: bool,
     pub ignore_shift_toggle: bool,
+    pub commit_raw_ascii_on_shift_toggle: bool,
     pub caps_lock_alphanumeric: bool,
     pub initial_input_mode: String,
     pub chinese_converter_toggle_key: String,
@@ -89,6 +90,7 @@ impl Default for AppearanceSettings {
             candidate_font_size: 14,
             show_notify_window: false,
             ignore_shift_toggle: true,
+            commit_raw_ascii_on_shift_toggle: false,
             caps_lock_alphanumeric: false,
             initial_input_mode: "Chinese".to_string(),
             chinese_converter_toggle_key: String::new(),
@@ -1734,6 +1736,8 @@ impl EngineRuntime {
         app.show_notify_window = root.get_bool("ShouldUseNotifyWindow", false);
         app.play_sound_on_typing_error = root.get_bool("ShouldPlaySoundOnTypingError", true);
         app.ignore_shift_toggle = root.get_bool("IgnoreShiftAsAlphanumericModeToggleKey", true);
+        app.commit_raw_ascii_on_shift_toggle =
+            root.get_bool("CommitRawAsciiOnShiftToggle", false);
         app.caps_lock_alphanumeric =
             root.get_bool("EnablesCapsLockAsAlphanumericModeToggle", false);
         if let Some(mode) = root.get_str("InitialInputMode") {
@@ -2308,6 +2312,7 @@ pub struct EngineSession {
     one_key_input: String,
     one_key_locked: bool,
     candidates: CandidateState,
+    trad_cand_raw_keys: String,
     cand_page: usize,
     cand_highlight: usize,
     cand_sel_keys: Vec<char>,
@@ -2338,6 +2343,7 @@ impl EngineSession {
             one_key_input: String::new(),
             one_key_locked: false,
             candidates: CandidateState::None,
+            trad_cand_raw_keys: String::new(),
             cand_page: 0,
             cand_highlight: 0,
             cand_sel_keys: "1234567890".chars().collect(),
@@ -2395,6 +2401,50 @@ impl EngineSession {
         } else {
             rt.convert_output_filters(&raw)
         }
+    }
+
+    /// Returns raw typed ASCII rescue text strictly for bare-`Shift` mid-composition toggles
+    /// when `CommitRawAsciiOnShiftToggle` is enabled, keeping `residue_composing_text` untouched
+    /// for all non-Shift callers (`commit_direct_text`, `Ctrl+\`, `CapsLock`, Floating Bar).
+    pub fn shift_toggle_raw_ascii_text(&self, rt: &EngineRuntime) -> String {
+        if self.eval_mode {
+            return self.eval_expr.clone();
+        }
+        if self.one_key_mode {
+            return String::new();
+        }
+        if !self.cantonese.is_empty() {
+            return self
+                .cantonese
+                .shift_toggle_raw_text(|s| rt.convert_output_filters(s));
+        }
+        if !self.smart.is_empty() {
+            return self
+                .smart
+                .shift_toggle_raw_text(self.bpmf.raw_keys(), |s| rt.convert_output_filters(s));
+        }
+        if !self.bpmf.is_empty() {
+            return self.bpmf.raw_keys().to_string();
+        }
+        if !self.generic_keys.is_empty() {
+            return self.generic_keys.iter().collect();
+        }
+        if let CandidateState::Generic {
+            live_compose: false,
+            query_key,
+            ..
+        } = &self.candidates
+        {
+            if !query_key.is_empty() {
+                return query_key.clone();
+            }
+        }
+        if matches!(self.candidates, CandidateState::Traditional(_))
+            && !self.trad_cand_raw_keys.is_empty()
+        {
+            return self.trad_cand_raw_keys.clone();
+        }
+        String::new()
     }
 
     pub fn is_composing(&self) -> bool {
@@ -2456,6 +2506,7 @@ impl EngineSession {
 
     fn close_candidates(&mut self) {
         self.candidates = CandidateState::None;
+        self.trad_cand_raw_keys.clear();
         self.cand_page = 0;
         self.cand_highlight = 0;
     }
@@ -2649,6 +2700,7 @@ impl EngineSession {
 
     fn apply_candidate_index(&mut self, rt: &mut EngineRuntime, global_idx: usize) -> bool {
         let state = std::mem::replace(&mut self.candidates, CandidateState::None);
+        self.trad_cand_raw_keys.clear();
         self.cand_page = 0;
         self.cand_highlight = 0;
         match state {
@@ -4218,6 +4270,19 @@ impl EngineSession {
                     self.generic_keys.clear();
                 }
                 self.state_changed = true;
+                Some(true)
+            }
+            KEY_RETURN
+                if shift
+                    && !ctrl
+                    && !alt
+                    && matches!(self.candidates, CandidateState::Generic { .. })
+                    && !self.generic_keys.is_empty() =>
+            {
+                let raw: String = self.generic_keys.iter().collect();
+                self.generic_keys.clear();
+                self.close_candidates();
+                self.finalize_commit(rt, &raw);
                 Some(true)
             }
             KEY_RETURN => {
@@ -6218,9 +6283,14 @@ impl EngineSession {
                     .first()
                     .map(|h| h.value.to_string())
                     .unwrap_or_else(|| ch.to_string());
+                let raw_punct = if !ctrl && !alt {
+                    ch.to_string()
+                } else {
+                    String::new()
+                };
                 let ov = self
                     .smart
-                    .insert_slot(punct_q, fb, &rt.lexicon, &rt.user_cache);
+                    .insert_slot_with_raw(punct_q, fb, raw_punct, &rt.lexicon, &rt.user_cache);
                 if !ov.is_empty() {
                     self.finalize_commit(rt, &ov);
                 }
@@ -6237,7 +6307,12 @@ impl EngineSession {
                     caps_lock,
                     cfg.shift_key_always_commit_uppercase,
                 );
-                self.insert_or_commit_passthrough_char(rt, out_ch);
+                let raw_ascii = if shift ^ caps_lock {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch.to_ascii_lowercase()
+                };
+                self.insert_or_commit_passthrough_char_with_raw(rt, out_ch, raw_ascii.to_string());
                 return true;
             }
             return self.is_composing();
@@ -6251,7 +6326,12 @@ impl EngineSession {
                 caps_lock,
                 cfg.shift_key_always_commit_uppercase,
             );
-            self.insert_or_commit_passthrough_char(rt, out_ch);
+            let raw_ascii = if shift ^ caps_lock {
+                ch.to_ascii_uppercase()
+            } else {
+                ch.to_ascii_lowercase()
+            };
+            self.insert_or_commit_passthrough_char_with_raw(rt, out_ch, raw_ascii.to_string());
             return true;
         }
 
@@ -6278,9 +6358,13 @@ impl EngineSession {
                     .first()
                     .map(|h| h.value.to_string())
                     .unwrap_or_else(|| ch.to_string());
-                let ov = self
-                    .smart
-                    .insert_slot(punct_q, fb, &rt.lexicon, &rt.user_cache);
+                let ov = self.smart.insert_slot_with_raw(
+                    punct_q,
+                    fb,
+                    ch.to_string(),
+                    &rt.lexicon,
+                    &rt.user_cache,
+                );
                 if !ov.is_empty() {
                     self.finalize_commit(rt, &ov);
                 }
@@ -6331,12 +6415,24 @@ impl EngineSession {
     }
 
     fn insert_or_commit_passthrough_char(&mut self, rt: &mut EngineRuntime, ch: char) {
+        self.insert_or_commit_passthrough_char_with_raw(rt, ch, ch.to_string());
+    }
+
+    fn insert_or_commit_passthrough_char_with_raw(
+        &mut self,
+        rt: &mut EngineRuntime,
+        ch: char,
+        raw_ascii: String,
+    ) {
         if self.smart.is_empty() {
             self.finalize_commit(rt, &ch.to_string());
         } else {
-            let ov = self
-                .smart
-                .insert_passthrough_char(ch, &rt.lexicon, &rt.user_cache);
+            let ov = self.smart.insert_passthrough_char_with_raw(
+                ch,
+                raw_ascii,
+                &rt.lexicon,
+                &rt.user_cache,
+            );
             if !ov.is_empty() {
                 self.finalize_commit(rt, &ov);
             }
@@ -6347,12 +6443,17 @@ impl EngineSession {
     fn commit_current_smart_syllable(&mut self, rt: &mut EngineRuntime) -> bool {
         let q = self.bpmf.absolute_order_query_string();
         let fallback = self.bpmf.composed_string();
+        let raw_keys = self.bpmf.take_raw_keys();
 
         if rt.lexicon.has_unigrams(&q) || rt.user_cache.unigrams.contains_key(&q) {
             self.bpmf.clear();
-            let overflow = self
-                .smart
-                .insert_slot(q, fallback, &rt.lexicon, &rt.user_cache);
+            let overflow = self.smart.insert_slot_with_raw(
+                q,
+                fallback,
+                raw_keys,
+                &rt.lexicon,
+                &rt.user_cache,
+            );
             if !overflow.is_empty() {
                 self.finalize_commit(rt, &overflow);
             }
@@ -6376,15 +6477,17 @@ impl EngineSession {
                         } else {
                             let cfg = rt.smart_mandarin_config();
                             self.candidates = CandidateState::Traditional(hits);
+                            self.trad_cand_raw_keys = raw_keys;
                             self.cand_sel_keys = cfg.selection_keys;
                             self.cand_page = 0;
                             self.cand_highlight = 0;
                             self.state_changed = true;
                         }
                     } else {
-                        let overflow = self.smart.insert_slot(
+                        let overflow = self.smart.insert_slot_with_raw(
                             format!("_punctuation_zhuyin_{fallback}"),
                             hits[0].clone(),
+                            raw_keys,
                             &rt.lexicon,
                             &rt.user_cache,
                         );
@@ -6542,6 +6645,11 @@ impl EngineSession {
                     return true;
                 } else if !items.is_empty() {
                     self.candidates = CandidateState::Traditional(items);
+                    self.trad_cand_raw_keys = if !ctrl && !alt {
+                        ch.to_string()
+                    } else {
+                        String::new()
+                    };
                     self.cand_sel_keys = cfg.selection_keys;
                     self.cand_page = 0;
                     self.cand_highlight = 0;
@@ -6591,6 +6699,7 @@ impl EngineSession {
                     return true;
                 } else if !items.is_empty() {
                     self.candidates = CandidateState::Traditional(items);
+                    self.trad_cand_raw_keys = ch.to_string();
                     self.cand_sel_keys = cfg.selection_keys;
                     self.cand_page = 0;
                     self.cand_highlight = 0;
@@ -6813,6 +6922,16 @@ impl EngineSession {
                     return true;
                 }
                 return false;
+            }
+            KEY_RETURN if shift && !ctrl && !alt => {
+                if self.generic_keys.is_empty() {
+                    return false;
+                }
+                let raw: String = self.generic_keys.iter().collect();
+                self.generic_keys.clear();
+                self.close_candidates();
+                self.finalize_commit(rt, &raw);
+                return true;
             }
             KEY_SPACE | KEY_RETURN => {
                 if self.generic_keys.is_empty() {
@@ -14217,6 +14336,304 @@ abc 乙
         assert!(!sess.test_ov_key(&mut rt, KEY_RIGHT, 0));
         let h_right = sess.handle_ov_key(&mut rt, KEY_RIGHT, 0, "");
         assert!(!h_right.handled && !h_right.candidate_visible);
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1032_issue34_shift_toggle_raw_ascii_and_generic_shift_enter() {
+        use std::collections::BTreeMap;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("keykey_v1032_issue34_{stamp}"));
+        let data_dir = root.join("Data");
+        let user_dir = root.join("User");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let q_ni = crate::mandarin::BopomofoSyllable::from_composed_string("ㄋㄧˇ")
+            .absolute_order_string();
+        let q_hao = crate::mandarin::BopomofoSyllable::from_composed_string("ㄏㄠˇ")
+            .absolute_order_string();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert("@C:ngo".to_string(), vec![("我".to_string(), -1.2, 0.0)]);
+        unigrams.insert("@C:dung".to_string(), vec![("東".to_string(), -1.2, 0.0)]);
+        unigrams.insert("@C:aa".to_string(), vec![("亞".to_string(), -1.2, 0.0)]);
+        unigrams.insert(
+            "@C:dung-aa".to_string(),
+            vec![("東亞".to_string(), -0.8, 0.0)],
+        );
+        unigrams.insert("@C:git".to_string(), vec![("結".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:heung".to_string(), vec![("香".to_string(), -1.1, 0.0)]);
+        unigrams.insert("@C:foo".to_string(), vec![("苦".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:bar".to_string(), vec![("吧".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:xi".to_string(), vec![("思".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:an".to_string(), vec![("安".to_string(), -1.5, 0.0)]);
+        unigrams.insert("_punctuation_<".to_string(), vec![("，".to_string(), -0.5, 0.0)]);
+        unigrams.insert("_punctuation_>".to_string(), vec![("。".to_string(), -0.5, 0.0)]);
+        unigrams.insert(q_ni.clone(), vec![("你".to_string(), -1.0, 0.0), ("擬".to_string(), -2.0, 0.0)]);
+        unigrams.insert(q_hao.clone(), vec![("好".to_string(), -1.0, 0.0)]);
+
+        let mut bpmf_fwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        bpmf_fwd.insert(q_ni, vec!["你".to_string(), "擬".to_string()]);
+        bpmf_fwd.insert(q_hao, vec!["好".to_string()]);
+
+        let mut assoc: BTreeMap<String, String> = BTreeMap::new();
+        assoc.insert("心".to_string(), "情,意,裡".to_string());
+
+        let mut tc2sc_stage0: BTreeMap<String, String> = BTreeMap::new();
+        tc2sc_stage0.insert("東".to_string(), "东".to_string());
+        tc2sc_stage0.insert("亞".to_string(), "亚".to_string());
+
+        let cj_cin = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie\n%cname 倉頡三代\n%selkey 123456789\n%keyname begin\ng 土\ni 戈\nt 廿\np 心\n%keyname end\n%chardef begin\np 心\ngi 丟\ngit 結\n%chardef end\n",
+        )
+        .unwrap();
+        let simplex_cin = CinTable::parse_str(
+            "Generic-simplex-cin",
+            "%gen_inp\n%ename Quick\n%cname 速成三代\n%selkey 123456789\n%keyname begin\ng 土\nn 弓\nl 中\n%keyname end\n%chardef begin\nnl 陳\nnl 陣\n%chardef end\n",
+        )
+        .unwrap();
+        let relax_cin = CinTable::parse_str(
+            "Generic-Relaxhk-cin",
+            "%gen_inp\n%ename RelaxHK\n%cname 鬆馳耶魯\n%selkey 123456789\n%keyname begin\ng g\ni i\nt t\n%keyname end\n%chardef begin\ng 記\ngi 技\ngit 結\n%chardef end\n",
+        )
+        .unwrap();
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "test-v1032-issue34".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd,
+            bpmf_rev: BTreeMap::new(),
+            assoc,
+            tc2sc_stage0,
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![cj_cin, simplex_cin, relax_cin],
+            canned_messages_xml:
+                "<plist><dict><key>CannedMessages</key><array></array></dict></plist>".to_string(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>PrimaryInputMethod</key><string>SmartCantonese</string>\
+             <key>OneKeyTriggerKey</key><string>`</string>\
+             <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>false</string>\
+             <key>CommitRawAsciiOnShiftToggle</key><string>true</string>\
+             <key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>RomanizationScheme</key><string>Jyutping</string>\
+             <key>ShiftKeyAlwaysCommitUppercaseCharacters</key><string>false</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        assert!(rt.appearance.commit_raw_ascii_on_shift_toggle);
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 1. SmartCantonese unpinned: github, foo.bar, heungHk, xi'an
+        for b in b"github" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "github");
+        // Caller isolation: commit_direct_text MUST use residue_composing_text, never raw ASCII!
+        sess.clear();
+        for b in b"ngo" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let direct_punct = sess.commit_direct_text(&mut rt, "，");
+        assert_eq!(direct_punct.committed_text, "我，");
+
+        sess.clear();
+        for b in b"foo.bar" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "foo.bar");
+
+        sess.clear();
+        for b in b"heung" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        sess.handle_ov_key(&mut rt, b'H' as u32, MOD_SHIFT, "");
+        sess.handle_ov_key(&mut rt, b'k' as u32, 0, "");
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "heungHk");
+
+        sess.clear();
+        for b in b"xi'an" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "xi'an");
+
+        // 2. SmartCantonese pinned prefix + unpinned tail: `我` + `github.com` -> `我github.com`,
+        //    and `我` + `,` + `github.com` -> `我，github.com`.
+        sess.clear();
+        for b in b"ngog" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        // Pin leading `我` (cand #1 on `ngo`, leaving incomplete `g` unpinned)
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        assert!(sess.is_composing(), "Pinning 我 with trailing incomplete g must keep composition active");
+        for b in b"ithub.com" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "我github.com");
+
+        sess.clear();
+        for b in b"ngo," {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        // Move left onto `ngo` and pin `我`, then return to end and append `github.com`
+        sess.handle_ov_key(&mut rt, KEY_LEFT, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_LEFT, 0, "");
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_END, 0, "");
+        for b in b"github.com" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "我，github.com");
+
+        // 3. SmartCantonese TC2SC enabled: pinned `東亞` + unpinned `git` -> `东亚git`
+        rt.set_simplified_chinese_enabled(true);
+        sess.clear();
+        for b in b"dungaag" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        for b in b"it" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "东亚git");
+        rt.set_simplified_chinese_enabled(false);
+
+        // 4. Generic (.cin): Cangjie, Quick (1-key & 2-key panel), RelaxHK live compose,
+        //    plus always-on Shift+Enter parity with test_ov_key bijection.
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        sess.clear();
+        for b in b"git" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "git");
+        assert!(sess.residue_composing_text(&rt).is_empty(), "HNG-6 invariant preserved");
+        assert!(sess.test_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT));
+        let cj_shift_enter = sess.handle_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT, "");
+        assert!(cj_shift_enter.handled && cj_shift_enter.committed_text == "git" && !sess.is_composing());
+
+        assert!(rt.set_primary_input_method("Generic-simplex-cin"));
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'g' as u32, 0, "");
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "g");
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'n' as u32, 0, "");
+        let quick_panel = sess.handle_ov_key(&mut rt, b'l' as u32, 0, "");
+        assert!(quick_panel.candidate_visible);
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "nl");
+        assert!(sess.test_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT));
+        let quick_shift_enter = sess.handle_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT, "");
+        assert!(
+            quick_shift_enter.handled
+                && quick_shift_enter.committed_text == "nl"
+                && !quick_shift_enter.candidate_visible
+                && !sess.is_composing()
+        );
+
+        assert!(rt.set_primary_input_method("Generic-Relaxhk-cin"));
+        sess.clear();
+        for b in b"git" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "git");
+        assert!(sess.test_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT));
+        let relax_shift_enter = sess.handle_ov_key(&mut rt, KEY_RETURN, MOD_SHIFT, "");
+        assert!(relax_shift_enter.handled && relax_shift_enter.committed_text == "git");
+
+        // 5. SmartMandarin & TraditionalMandarin: consonant-overwrite `git`, backspace-to-empty,
+        //    multi-syllable `su3cl3`, pinned `你` + `git`, and Traditional open candidate panel.
+        assert!(rt.set_primary_input_method("SmartMandarin"));
+        sess.clear();
+        for b in b"git" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "git");
+        // Backspace Bopomofo to empty must leave zero phantom raw_keys
+        sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
+        sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
+        assert!(!sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "");
+
+        for b in b"su3cl3" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "su3cl3");
+
+        // Pin `你` (`su3`), then type `git` -> `你git`
+        sess.clear();
+        for b in b"su3" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
+        sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        for b in b"git" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "你git");
+
+        assert!(rt.set_primary_input_method("TraditionalMandarin"));
+        sess.clear();
+        for b in b"su3" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.is_candidate_visible());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "su3");
+
+        // 6. Special modes (explicit internal state-precondition assertions before output checks):
+        //    CandidateState::Associated, one_key_mode (`` `c `` and `` `=1+2 ``), and eval_mode (Ctrl+9 `1+2`)
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'p' as u32, 0, "");
+        let assoc_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(assoc_commit.committed_text, "心");
+        assert!(assoc_commit.candidate_visible && !sess.is_composing());
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "");
+
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'c' as u32, 0, "");
+        assert!(sess.one_key_mode && !sess.eval_mode);
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "");
+
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"=1+2" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.one_key_mode && !sess.eval_mode);
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "");
+
+        sess.clear();
+        sess.handle_ov_key(&mut rt, b'9' as u32, MOD_CTRL, "");
+        assert!(sess.eval_mode && !sess.one_key_mode);
+        for b in b"1+2" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "1+2");
+        assert_eq!(sess.residue_composing_text(&rt), "1+2");
 
         sess.deactivate(&mut rt);
         drop(rt);

@@ -101,6 +101,7 @@ fn encode_appearance(a: &AppearanceSettings) -> Vec<u8> {
     push_str(&mut b, &a.background_color);
     push_str(&mut b, &a.text_color);
     push_i32(&mut b, a.last_symbol_table_page);
+    push_u8(&mut b, a.commit_raw_ascii_on_shift_toggle as u8);
     b
 }
 
@@ -573,6 +574,21 @@ pub extern "C" fn kk_session_residue_text(s: *const KkSession, rt: *const KkRunt
             return KkBytes::empty();
         }
         let txt = unsafe { (*s).0.residue_composing_text(&(*rt).0) };
+        KkBytes::from_string(txt)
+    }))
+    .unwrap_or_else(|_| KkBytes::empty())
+}
+
+#[no_mangle]
+pub extern "C" fn kk_session_shift_toggle_raw_text(
+    s: *const KkSession,
+    rt: *const KkRuntime,
+) -> KkBytes {
+    catch_unwind(AssertUnwindSafe(|| {
+        if s.is_null() || rt.is_null() {
+            return KkBytes::empty();
+        }
+        let txt = unsafe { (*s).0.shift_toggle_raw_ascii_text(&(*rt).0) };
         KkBytes::from_string(txt)
     }))
     .unwrap_or_else(|_| KkBytes::empty())

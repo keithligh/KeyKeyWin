@@ -1,44 +1,40 @@
-## KeyKey for Windows 11 v1.0.31
+## KeyKey for Windows 11 v1.0.32
 
 本版本以繁體中文與英文雙語發佈版本說明。
 KeyKey for Windows 11 publishes bilingual Traditional Chinese and English release notes.
 
 ### 繁體中文
 
-- **「鬆馳粵拼」正式更名為「鬆馳耶魯」（`RelaxHK`）：**
-  - 由於內建 `DataTables/Relaxhk.cin` 個人碼表實質改編自粵語耶魯拼音（與香港粵拼無關），由本版本起統一將顯示名稱由「鬆馳粵拼」（簡體：松驰粤拼）更名為「鬆馳耶魯」（簡體：松驰耶鲁），並同步修正偏好設定、安裝精靈、反查字根與授權說明中的來源描述。
-  - 模組識別碼（`Generic-Relaxhk-cin`）、工作列圖示（`鬆`）、偏好設定 `.plist` 鍵值及全數 11,671 筆字根對照完全維持不變，舊版用戶升級後無需重新設定。
-- **修正打字後切換標點符號鍵盤、符號表或全／半形時重覆送出上一個中文字的問題（#31）：**
-  - 將核心引擎的單次上字與提示音輸出改為一次性消費，避免開啟標點符號鍵盤（`Ctrl + Alt + ,`）、符號表（`Ctrl + Alt + .`）、切換全／半形（`Shift + Space`）或浮動語言列按鈕時重播上一個已上字的字元。
-  - 開啟標點符號鍵盤或符號表時，會同時乾淨關閉暫時顯示的聯想字選字窗，避免兩個視窗重疊。
-- **修正「香港粵拼（Jyutping）」簡拼混合輸入選字重設循環及混入耶魯／劉錫祥 `j -> z` 候選字的問題（#30）：**
-  - 在智慧粵語解碼器中將用戶已釘選詞組邊界設為硬性不可跨越約束（例如輸入 `dukjamj` 選取「讀音」後會鎖定「讀音」並順暢推進至剩餘 `j` 候選字，不再被跨邊界詞條覆蓋或重設回完整拼音）。
-  - 在純「香港粵拼（Jyutping）」模式下，當原生粵拼前綴已有匹配（如 `j` 對應 `jiu`/`jam`/`jan`）時不再混入劉錫祥／耶魯 `j -> z`（如「枝」）前綴補全，同時保留非粵拼拼寫（如 `cheung`、`heung`、`shing`）的容錯支援。
-- **改善聯想字上下翻頁體驗（#32）：**
-  - 聯想字選字窗支援以 `↑` / `↓` 單鍵直接翻頁（直排與橫排一致），並在直排模式下支援以 `←` / `→` 直接翻頁（與速成／倉頡選字窗一致，同時保留 `Shift + ←/→` 選取編輯器文字不干擾）。
-- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.31.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表與偏好設定）。
+- **新增「組字時按 Shift 送出已輸入英文字母」選項（#34）：**
+  - 於「偏好設定 -> 一般」新增「組字時按 Shift 送出已輸入英文字母」勾選項目（預設關閉，維持經典 KeyKey 行為；勾選時會自動啟用「使用 Shift 鍵切換中／英文」）。
+  - 啟用後，在中文組字過程中短按 `Shift` 會將尚未選字的拼音、字根或注音按鍵還原為原始輸入的英文字母並送出，同時切換至英文模式（例如忘記切換英文輸入 `git` 後按一下 `Shift` 再續打 `hub`，即可直接得到 `github`；再次短按 `Shift` 即可切回中文）。
+  - 全面涵蓋四大輸入法引擎（智慧粵語、倉頡／速成／鬆馳耶魯／新耶魯／五筆畫等 `.cin` 表格、智慧注音與傳統注音）；在智慧粵語與智慧注音中若已主動選取前段中文字，則會保留已選取的中文字並僅將後段未選字按鍵還原為英文（例如已選「我」再輸入 `github.com` 按 `Shift` 會輸出 `我github.com`）。
+  - 嚴格隔離非 `Shift` 切換路徑：組字中點擊標點符號鍵盤、符號表、`Ctrl + \` 切換輸入法、`Caps Lock` 切換或點擊浮動語言列仍完整維持原有中文行為。
+- **擴展 `Shift + Enter` 原始英文上字至所有 `.cin` 表格輸入法：**
+  - 倉頡、速成、鬆馳耶魯、新耶魯、五筆畫及自訂 `.cin` 表格現在均與智慧粵語一致，組字中（含候選窗開啟時）按 `Shift + Enter` 可直接送出當前已輸入的英文字母並留在中文模式（即使未啟用單鍵 `Shift` 切換亦可使用，完全不影響 IDE 連按兩下 `Shift` 快捷鍵）。
+- **強化 TSF `Shift` 短按與首字組字切換穩定性：**
+  - 消除 `OnTestKeyUp` 與 `OnKeyUp` 跨越 300ms 邊界時可能漏觸發切換的競態，並在 `OnKeyUp` 同步解除 Excel 首字提升監聽狀態，確保單字組字後立即按 `Shift` 能穩定替換組字並切換至英文。
+- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.32.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表與偏好設定）。
 
 ### English
 
-- **Rename `鬆馳粵拼` to `鬆馳耶魯` (`RelaxHK`):**
-  - Updated the Chinese display name of Keith Li's bundled personal `.cin` table (`Generic-Relaxhk-cin`) from `鬆馳粵拼` (`松驰粤拼`) to `鬆馳耶魯` (`松驰耶鲁`) across the cooked lexicon (`KeyKeyLexicon.klm`), `DataTables/Relaxhk.cin` header, Preferences, Setup wizard, Reverse Lookup labels, and attribution docs to accurately reflect its Cantonese Yale origin rather than Jyutping.
-  - Preserved the module identifier (`Generic-Relaxhk-cin`), English name (`RelaxHK`), taskbar badge (`鬆`), `.plist` settings, and all 11,671 `%chardef` entries untouched for seamless upgrades.
-- **Fix Duplicate Character Commit & Overlapping Associated Phrases on Punctuation/Symbol/Mode Toggles (#31):**
-  - Made per-step committed text and error beep single-consumption in `EngineSession` so read-only snapshot calls on `Ctrl + Alt + ,` (Punctuation Keyboard), `Ctrl + Alt + .` (Symbol Table), `Shift + Space` (Full/Half-Width), `Ctrl + Alt + S`, and Floating Bar toggles never replay the previous committed character.
-  - Opening the Punctuation Keyboard or Symbol Table now cleanly dismisses any transient Associated Phrase popup so the two windows never overlap.
-- **Fix Strict Jyutping Pin Boundary Crossing & Sidney Lau/Yale `j -> z` Prefix Pollution (#30):**
-  - Enforced explicit user `CantonesePin` spans as hard non-crossing Viterbi boundaries so pinning a multi-character prefix before an incomplete trailing letter (such as `dukjamj` -> picking `讀音`) stays locked and advances cleanly to trailing `j` without resetting into a loop.
-  - In strict `Jyutping` mode, skipped Pass 1 Sidney Lau `j -> z` prefix completion whenever native Jyutping prefix matches already exist (removing `枝` pollution on `dukjamj` / `j` while keeping forgiving non-Jyutping fallbacks like `cheung`, `heung`, and `shing`).
-- **Improve Associated Phrase Paging with Arrow Keys (#32):**
-  - Made `Up` / `Down` flip Associated Phrase pages in a single keypress in both vertical and horizontal layouts, and mapped bare `Left` / `Right` arrows to Previous / Next Page in vertical layout (matching Cangjie/Quick candidate paging while keeping `Shift + Left/Right` editor text selection non-modal).
-- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.31.exe` directly while preserving `%APPDATA%\KeyKey` user data.
+- **Add Opt-In "Shift while composing outputs typed English" Option (#34):**
+  - Added a new **Shift while composing outputs typed English** checkbox (`CommitRawAsciiOnShiftToggle`, default `false`) under **Preferences -> General** directly below **Shift toggles Chinese / English** (clicking it automatically enables Shift toggle and disables Caps Lock toggle).
+  - When enabled, tapping bare `Shift` mid-composition converts uncommitted phonetic/radical/Bopomofo keystrokes back into the raw typed English letters, commits them, and switches to English mode (matching Google Input Tools / Rime `commit_code`: typing `git` -> `Shift` -> `hub` outputs `github`, and tapping `Shift` again returns to Chinese).
+  - Works uniformly across all four engine families (`SmartCantonese`, `Generic` `.cin` tables including Cangjie/Quick/RelaxHK/NewYale/5-Stroke/custom `.cin`, `SmartMandarin`, and `TraditionalMandarin`). Explicitly selected/pinned leading Chinese phrases in `SmartCantonese` and `SmartMandarin` are preserved ahead of the unpinned raw ASCII tail (e.g. pinned `我` + `github.com` + `Shift` commits `我github.com`), and Full-Width mode converts ASCII characters consistently.
+  - Strictly isolated from non-Shift paths: clicking the Punctuation Keyboard or Symbol Table, cycling input methods with `Ctrl + \`, toggling via `Caps Lock`, or clicking the Floating Bar continues to follow classic KeyKey residue/discard rules.
+- **Extend Always-On `Shift + Enter` Raw ASCII Commit to `Generic` `.cin` Input Methods:**
+  - Cangjie, Quick, RelaxHK, NewYale, 5-Stroke, and custom `.cin` tables now match `SmartCantonese`: pressing `Shift + Enter` while radicals are buffered (directly or with the candidate panel open) commits the raw typed ASCII letters and stays in Chinese mode, even when bare `Shift` toggle stays off for IDE Double-Shift compatibility.
+- **Harden TSF `Shift` Tap Timing & First-Key Promotion Handling:**
+  - Latched accepted `OnTestKeyUp(VK_SHIFT)` decisions across `OnKeyUp(VK_SHIFT)` to eliminate the 300ms boundary race, and added first-key promotion disarming in `OnKeyUp` for reliable 1-key Excel composition rescue on bare `Shift`.
+- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.32.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
 ### 下載與校驗 / Downloads & Checksums
 
-- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.0.31.exe` (Windows 11 x64 + WOW64)
-- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.0.31-win11.zip`
+- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.0.32.exe` (Windows 11 x64 + WOW64)
+- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.0.32-win11.zip`
 - **SHA-256 校驗碼 / Checksums:** `SHA256SUMS.txt`
 
 KeyKeyWin created by Keith Li, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com/). MIT License.
 
-**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.0.30...v1.0.31
+**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.0.31...v1.0.32

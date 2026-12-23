@@ -1716,6 +1716,10 @@ void KeyKeyEngineRuntime::refreshAppearanceLocked() {
         if (r.readI32(lastSymPage)) {
             app.lastSymbolTablePage = (lastSymPage > 0) ? lastSymPage : 0;
         }
+        bool commitRawOnShift = false;
+        if (r.readBool(commitRawOnShift)) {
+            app.commitRawAsciiOnShiftToggle = commitRawOnShift;
+        }
         app.candidateFontSize = static_cast<int>(fontSize);
         if (!app.uiLanguage.empty()) {
             m_locale = app.uiLanguage;
@@ -2027,15 +2031,18 @@ void KeyKeyEngineSession::clearComposition() {
         kk_session_clear(m_rustSession);
     }
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
 }
 
 void KeyKeyEngineSession::cancelPendingShiftTap() {
     if (!m_runtime) {
         m_shiftTapPending = false;
+        m_shiftTapAccepted = false;
         return;
     }
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
 }
 
 bool KeyKeyEngineSession::isAlphanumericMode() const {
@@ -2118,7 +2125,7 @@ const wchar_t* LocalizedToastText(const std::string& uiLang,
 
 } // namespace
 
-KeyKeyStepResult KeyKeyEngineSession::toggleAlphanumericModeWithToast() {
+KeyKeyStepResult KeyKeyEngineSession::toggleAlphanumericModeWithToast(bool fromShiftTap) {
     KeyKeyStepResult res;
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
@@ -2126,9 +2133,38 @@ KeyKeyStepResult KeyKeyEngineSession::toggleAlphanumericModeWithToast() {
         return res;
     }
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
     if (m_rustSession && m_runtime->m_rustRuntime && (isComposing() || isCandidateVisible())) {
-        if (isComposing()) {
-            std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
+        const auto& app = m_runtime->m_appearance;
+        const bool useRawOnShift =
+            fromShiftTap &&
+            !m_alphanumericMode &&
+            !app.ignoreShiftToggle &&
+            !app.capsLockAlphanumeric &&
+            app.commitRawAsciiOnShiftToggle;
+        if (useRawOnShift) {
+            std::string raw = ConsumeBytesToString(
+                kk_session_shift_toggle_raw_text(m_rustSession, m_runtime->m_rustRuntime));
+            if (!raw.empty()) {
+                std::wstring wide = KeyKeyEngineRuntime::Utf8ToWide(raw);
+                if (m_fullWidthMode) {
+                    std::wstring converted;
+                    converted.reserve(wide.size());
+                    for (wchar_t ch : wide) {
+                        if (ch >= 0x20 && ch <= 0x7E) {
+                            converted += toFullWidthAscii(static_cast<char>(ch));
+                        } else {
+                            converted.push_back(ch);
+                        }
+                    }
+                    res.committedText = std::move(converted);
+                } else {
+                    res.committedText = std::move(wide);
+                }
+            }
+        } else if (isComposing()) {
+            std::string residue = ConsumeBytesToString(
+                kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
             if (!residue.empty()) {
                 res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
             }
@@ -2159,6 +2195,7 @@ KeyKeyStepResult KeyKeyEngineSession::toggleFullWidthModeWithToast() {
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
     if (m_rustSession && m_runtime->m_rustRuntime) {
         res = populateSnapshotLocked(true);
     }
@@ -2180,6 +2217,7 @@ KeyKeyStepResult KeyKeyEngineSession::toggleSimplifiedChineseWithToast() {
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
     if (m_rustSession && m_runtime->m_rustRuntime) {
         res = populateSnapshotLocked(true);
     }
@@ -2201,6 +2239,7 @@ KeyKeyStepResult KeyKeyEngineSession::cycleInputMethodWithToast() {
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
     if (m_rustSession && m_runtime->m_rustRuntime && (isComposing() || isCandidateVisible())) {
         if (isComposing()) {
             std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
@@ -2226,6 +2265,7 @@ KeyKeyStepResult KeyKeyEngineSession::selectInputMethodWithToast(const std::stri
     if (!m_runtime) return res;
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
     if (m_rustSession && m_runtime->m_rustRuntime && (isComposing() || isCandidateVisible())) {
         if (isComposing()) {
             std::string residue = ConsumeBytesToString(kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
@@ -2272,34 +2312,45 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
         const auto& cfg = m_runtime->m_appearance;
         if (cfg.ignoreShiftToggle || cfg.capsLockAlphanumeric) {
             m_shiftTapPending = false;
+            m_shiftTapAccepted = false;
             return res;
         }
         if (!isKeyUp) {
             if (!ctrlDown && !altDown && !winDown && !mouseDown) {
                 if (!m_shiftTapPending) {
                     m_shiftTapPending = true;
+                    m_shiftTapAccepted = false;
                     m_shiftDownTick = GetTickCount64();
                 }
             } else {
                 m_shiftTapPending = false;
+                m_shiftTapAccepted = false;
             }
             return res;
         } else {
+            const bool withinTimeout =
+                m_shiftTapAccepted || ((GetTickCount64() - m_shiftDownTick) < kShiftTapTimeoutMs);
             if (m_shiftTapPending && !ctrlDown && !altDown && !winDown && !mouseDown &&
-                (GetTickCount64() - m_shiftDownTick) < kShiftTapTimeoutMs) {
+                withinTimeout) {
                 if (testOnly) {
+                    m_shiftTapAccepted = true;
                     res.handled = true;
                     return res;
                 }
                 m_shiftTapPending = false;
-                return toggleAlphanumericModeWithToast();
+                m_shiftTapAccepted = false;
+                return toggleAlphanumericModeWithToast(true);
             }
             m_shiftTapPending = false;
+            m_shiftTapAccepted = false;
             return res;
         }
     }
 
-    if (!isKeyUp) m_shiftTapPending = false;
+    if (!isKeyUp) {
+        m_shiftTapPending = false;
+        m_shiftTapAccepted = false;
+    }
     if (isKeyUp) return res;
 
     const bool composingOrCand = isComposing() || isCandidateVisible();

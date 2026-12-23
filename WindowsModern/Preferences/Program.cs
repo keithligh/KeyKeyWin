@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.31.0")]
-[assembly: AssemblyFileVersion("1.0.31.0")]
-[assembly: AssemblyInformationalVersion("1.0.31-win11-2026")]
+[assembly: AssemblyVersion("1.0.32.0")]
+[assembly: AssemblyFileVersion("1.0.32.0")]
+[assembly: AssemblyInformationalVersion("1.0.32-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -442,6 +442,8 @@ namespace KeyKeyPreferences
                     throw new Exception("OneKeyTriggerKey should default to empty string (disabled), got: " + reloaded.GetString("OneKeyTriggerKey", "BAD"));
                 if (!reloaded.GetBool("IgnoreShiftAsAlphanumericModeToggleKey", false))
                     throw new Exception("IgnoreShiftAsAlphanumericModeToggleKey should default to true (disabled for 1st-time users).");
+                if (reloaded.GetBool("CommitRawAsciiOnShiftToggle", true))
+                    throw new Exception("CommitRawAsciiOnShiftToggle should default to false.");
                 if (reloaded.GetString("ChineseConverterToggleKey", "BAD") != "")
                     throw new Exception("ChineseConverterToggleKey should default to empty string (disabled), got: " + reloaded.GetString("ChineseConverterToggleKey", "BAD"));
                 if (reloaded.GetString("RepeatLastCommitTextKey", "BAD") != "")
@@ -483,6 +485,46 @@ namespace KeyKeyPreferences
                 var afterLangSwap = PlistStore.Load(generalPlist);
                 if (afterLangSwap.GetString("ChineseConverterToggleKey", "s") != "")
                     throw new Exception("Disabled ChineseConverterToggleKey=\"\" did not persist cleanly.");
+
+                // 1b-2. Verify Issue #34 CommitRawAsciiOnShiftToggle UI coordination & persistence:
+                //       checking CommitRawAsciiOnShiftToggle auto-enables Shift toggle and disables Caps Lock toggle;
+                //       disabling Shift toggle auto-unchecks CommitRawAsciiOnShiftToggle.
+                using (var shiftForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (shiftForm.IsShiftToggleCheckedForTest() || shiftForm.IsShiftCommitRawAsciiCheckedForTest())
+                        throw new Exception("Shift toggle and CommitRawAsciiOnShiftToggle should initially be unchecked.");
+                    shiftForm.SetCapsLockAlphaForTest(true);
+                    shiftForm.SetShiftCommitRawAsciiForTest(true);
+                    if (!shiftForm.IsShiftToggleCheckedForTest() ||
+                        !shiftForm.IsShiftCommitRawAsciiCheckedForTest() ||
+                        shiftForm.IsCapsLockAlphaCheckedForTest())
+                    {
+                        throw new Exception("Checking CommitRawAsciiOnShiftToggle must auto-enable Shift toggle and disable Caps Lock toggle.");
+                    }
+                    shiftForm.SaveSettings();
+                }
+                var shiftEnabledDoc = PlistStore.Load(generalPlist);
+                if (shiftEnabledDoc.GetBool("IgnoreShiftAsAlphanumericModeToggleKey", true) ||
+                    !shiftEnabledDoc.GetBool("CommitRawAsciiOnShiftToggle", false) ||
+                    shiftEnabledDoc.GetBool("EnablesCapsLockAsAlphanumericModeToggle", true))
+                {
+                    throw new Exception("CommitRawAsciiOnShiftToggle=true coordination did not persist cleanly.");
+                }
+                using (var shiftReloadForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (!shiftReloadForm.IsShiftToggleCheckedForTest() || !shiftReloadForm.IsShiftCommitRawAsciiCheckedForTest())
+                        throw new Exception("Reloading PreferencesForm did not restore Shift toggle + CommitRawAsciiOnShiftToggle checked state.");
+                    shiftReloadForm.SetShiftToggleForTest(false);
+                    if (shiftReloadForm.IsShiftCommitRawAsciiCheckedForTest())
+                        throw new Exception("Unchecking Shift toggle must auto-uncheck CommitRawAsciiOnShiftToggle.");
+                    shiftReloadForm.SaveSettings();
+                }
+                var shiftDisabledDoc = PlistStore.Load(generalPlist);
+                if (!shiftDisabledDoc.GetBool("IgnoreShiftAsAlphanumericModeToggleKey", false) ||
+                    shiftDisabledDoc.GetBool("CommitRawAsciiOnShiftToggle", true))
+                {
+                    throw new Exception("Disabling Shift toggle did not persist CommitRawAsciiOnShiftToggle=false.");
+                }
 
                 // 1c. Verify zero clipped/hidden controls across all 9 tabs + ExcludedPhrasesDialog
                 //     for zh-HK, zh-CN, en across live host DPI and simulated 100%..200% scales.

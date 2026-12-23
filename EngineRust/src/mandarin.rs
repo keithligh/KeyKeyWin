@@ -835,6 +835,7 @@ pub struct BopomofoReadingBuffer {
     layout: KeyboardLayout,
     syllable: BopomofoSyllable,
     pinyin_seq: String,
+    raw_keys: String,
 }
 
 impl BopomofoReadingBuffer {
@@ -843,6 +844,7 @@ impl BopomofoReadingBuffer {
             layout,
             syllable: BopomofoSyllable(0),
             pinyin_seq: String::new(),
+            raw_keys: String::new(),
         }
     }
 
@@ -860,6 +862,15 @@ impl BopomofoReadingBuffer {
     pub fn clear(&mut self) {
         self.syllable = BopomofoSyllable(0);
         self.pinyin_seq.clear();
+        self.raw_keys.clear();
+    }
+
+    pub fn raw_keys(&self) -> &str {
+        &self.raw_keys
+    }
+
+    pub fn take_raw_keys(&mut self) -> String {
+        std::mem::take(&mut self.raw_keys)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -898,6 +909,7 @@ impl BopomofoReadingBuffer {
         if !self.is_valid_key(k) {
             return false;
         }
+        self.raw_keys.push(k);
         if self.layout == KeyboardLayout::HanyuPinyin {
             self.pinyin_seq.push(k.to_ascii_lowercase());
             self.syllable = BopomofoSyllable::from_hanyu_pinyin(&self.pinyin_seq);
@@ -910,14 +922,21 @@ impl BopomofoReadingBuffer {
     }
 
     pub fn backspace(&mut self) {
+        self.raw_keys.pop();
         if self.layout == KeyboardLayout::HanyuPinyin {
             self.pinyin_seq.pop();
             self.syllable = BopomofoSyllable::from_hanyu_pinyin(&self.pinyin_seq);
+            if self.is_empty() {
+                self.raw_keys.clear();
+            }
             return;
         }
         let mut seq = self.layout.key_sequence_from_syllable(self.syllable);
         if seq.pop().is_some() {
             self.syllable = self.layout.syllable_from_key_sequence(&seq);
+        }
+        if self.is_empty() {
+            self.raw_keys.clear();
         }
     }
 

@@ -9683,6 +9683,132 @@ int main(int argc, char* argv[]) {
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }
 
+    // 28. v1.0.32 (Issue #34): End-to-end TSF bare Shift raw-ASCII commit + English mode switch
+    //     across inline ITfComposition, Floating Input Buffer fallback, and 1-key composition.
+    {
+        std::filesystem::path u28 = tempUser / "issue34_shift_raw_tsf";
+        std::filesystem::create_directories(u28, ec);
+        {
+            std::ofstream p28(u28 / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            p28 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>SmartCantonese</string>\n"
+                << "  <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>false</string>\n"
+                << "  <key>CommitRawAsciiOnShiftToggle</key><string>true</string>\n"
+                << "  <key>EnablesCapsLockAsAlphanumericModeToggle</key><string>false</string>\n"
+                << "</dict></plist>\n";
+        }
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", u28.wstring().c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        MockThreadMgr tm28;
+        auto* svc28 = new KeyKeyTextService();
+        Expect(SUCCEEDED(svc28->ActivateEx(&tm28, 128, 0)),
+               "Section 28: ActivateEx succeeds for Issue #34 TSF suite");
+
+        BYTE savedKeys28[256] = {};
+        GetKeyboardState(savedKeys28);
+        BYTE plain28[256] = {};
+        BYTE shift28[256] = {};
+        shift28[VK_SHIFT] = 0x80;
+
+        auto sendKey28 = [&](MockEditableTfContext& ctx, WPARAM vk) -> BOOL {
+            SetKeyboardState(plain28);
+            BOOL eaten = FALSE;
+            svc28->OnTestKeyDown(&ctx, vk, 0, &eaten);
+            if (eaten) {
+                svc28->OnKeyDown(&ctx, vk, 0, &eaten);
+            }
+            return eaten;
+        };
+
+        auto tapShift28 = [&](MockEditableTfContext& ctx) {
+            SetKeyboardState(shift28);
+            BOOL dnEaten = FALSE;
+            svc28->OnTestKeyDown(&ctx, VK_SHIFT, 0, &dnEaten);
+            Expect(dnEaten == FALSE, "Section 28: OnTestKeyDown(VK_SHIFT) does not eat Shift");
+            SetKeyboardState(plain28);
+            BOOL upTestEaten = FALSE;
+            svc28->OnTestKeyUp(&ctx, VK_SHIFT, 0, &upTestEaten);
+            Expect(upTestEaten == TRUE, "Section 28: OnTestKeyUp(VK_SHIFT) eats bare Shift tap");
+            BOOL upEaten = FALSE;
+            svc28->OnKeyUp(&ctx, VK_SHIFT, 0, &upEaten);
+            Expect(upEaten == TRUE, "Section 28: OnKeyUp(VK_SHIFT) handles bare Shift tap");
+        };
+
+        // 28a. Inline ITfComposition: type 'g','i','t' -> bare Shift replaces composition with "git",
+        //      closes popups, enters English mode so 'h','u','b' pass through, 2nd Shift returns to Chinese.
+        {
+            MockEditableTfContext inlineCtx;
+            inlineCtx.backend.provideActiveView = true;
+            inlineCtx.backend.layoutRect = RECT{200, 200, 202, 222};
+            MockSingleContextDocMgr inlineDoc(&inlineCtx);
+            svc28->OnSetFocus(&inlineDoc, nullptr);
+
+            Expect(sendKey28(inlineCtx, 'G') == TRUE &&
+                       sendKey28(inlineCtx, 'I') == TRUE &&
+                       sendKey28(inlineCtx, 'T') == TRUE,
+                   "Section 28a: 'g','i','t' eaten into inline TSF composition");
+            Expect(svc28->hasActiveCompositionForTest(),
+                   "Section 28a: Inline ITfComposition active before Shift tap");
+
+            tapShift28(inlineCtx);
+
+            std::wstring committed;
+            for (const auto& s : inlineCtx.backend.committedHistory) committed += s;
+            Expect(committed == L"git" &&
+                       !svc28->hasActiveCompositionForTest() &&
+                       !svc28->candidateWindowForTest().isVisible() &&
+                       svc28->isAlphanumericMode(),
+                   "Section 28a: Bare Shift replaces inline composition with 'git', closes popups, enters English mode");
+            Expect(sendKey28(inlineCtx, 'H') == FALSE &&
+                       sendKey28(inlineCtx, 'U') == FALSE &&
+                       sendKey28(inlineCtx, 'B') == FALSE,
+                   "Section 28a: Subsequent 'h','u','b' pass straight through in English mode");
+
+            tapShift28(inlineCtx);
+            Expect(!svc28->isAlphanumericMode(),
+                   "Section 28a: Second bare Shift returns cleanly to Chinese mode");
+            svc28->OnSetFocus(nullptr, &inlineDoc);
+        }
+
+        // 28b. Floating Input Buffer fallback (`StartComposition` rejected) + 1-key composition + immediate Shift tap.
+        {
+            MockEditableTfContext floatCtx;
+            floatCtx.backend.rejectStartCompositionNullOk = true;
+            floatCtx.backend.provideActiveView = true;
+            floatCtx.backend.layoutRect = RECT{260, 240, 262, 262};
+            MockSingleContextDocMgr floatDoc(&floatCtx);
+            svc28->OnSetFocus(&floatDoc, nullptr);
+
+            Expect(sendKey28(floatCtx, 'G') == TRUE,
+                   "Section 28b: Single key 'g' eaten in floating input buffer context");
+            Expect(svc28->isUsingFloatingInputBufferForTest() &&
+                       svc28->inputBufferWindowForTest().isVisible(),
+                   "Section 28b: Floating input buffer visible on 1st keystroke");
+
+            tapShift28(floatCtx);
+
+            std::wstring committed;
+            for (const auto& s : floatCtx.backend.committedHistory) committed += s;
+            Expect(committed == L"g" &&
+                       !svc28->isUsingFloatingInputBufferForTest() &&
+                       !svc28->inputBufferWindowForTest().isVisible() &&
+                       !svc28->candidateWindowForTest().isVisible() &&
+                       svc28->isAlphanumericMode(),
+                   "Section 28b: 1-key floating-buffer composition + bare Shift commits 'g', hides popups, enters English mode");
+            tapShift28(floatCtx);
+            svc28->OnSetFocus(nullptr, &floatDoc);
+        }
+
+        svc28->Deactivate();
+        svc28->Release();
+        SetKeyboardState(savedKeys28);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+    }
+
     KeyKeyEngineRuntime::EvictSharedInstance();
     EvictSharedDirect2DFactories();
 

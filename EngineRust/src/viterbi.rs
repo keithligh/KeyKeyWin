@@ -23,6 +23,7 @@ const PHRASE_LENGTH_BONUS_PER_EXTRA_SLOT: f32 = 0.30;
 pub struct SyllableSlot {
     pub qstring: String,
     pub fallback_text: String,
+    pub raw_ascii: String,
     pub is_punctuation: bool,
 }
 
@@ -124,6 +125,64 @@ impl SmartMandarinComposer {
         out
     }
 
+    /// Returns Shift-toggle rescue text: explicitly pinned Chinese spans (passed through `filter_fn`)
+    /// plus post-pin Chinese punctuation are preserved, while unpinned slots and any pending
+    /// incomplete `BopomofoReadingBuffer` keys at `self.cursor` emit their raw typed ASCII.
+    pub fn shift_toggle_raw_text<F>(&self, pending_bpmf_raw: &str, mut filter_fn: F) -> String
+    where
+        F: FnMut(&str) -> String,
+    {
+        let mut out = String::new();
+        let mut last_emitted_pin = false;
+        let mut pending_emitted = false;
+        let cursor = self.cursor.min(self.slots.len());
+        let mut i = 0usize;
+        while i < self.slots.len() {
+            if !pending_emitted && i == cursor {
+                if !pending_bpmf_raw.is_empty() {
+                    out.push_str(pending_bpmf_raw);
+                    last_emitted_pin = false;
+                }
+                pending_emitted = true;
+            }
+            if let Some(pin) = self.pinned.iter().find(|p| {
+                p.start_slot == i
+                    && p.span_len > 0
+                    && p.start_slot + p.span_len <= self.slots.len()
+            }) {
+                out.push_str(&filter_fn(&pin.text));
+                last_emitted_pin = true;
+                let end = pin.start_slot + pin.span_len;
+                if !pending_emitted && cursor > i && cursor < end {
+                    if !pending_bpmf_raw.is_empty() {
+                        out.push_str(pending_bpmf_raw);
+                        last_emitted_pin = false;
+                    }
+                    pending_emitted = true;
+                }
+                i = end;
+                continue;
+            }
+            let slot = &self.slots[i];
+            let is_chinese_punct =
+                slot.is_punctuation && !slot.qstring.starts_with(PASSTHRU_KEY_PREFIX);
+            if is_chinese_punct && (last_emitted_pin || slot.raw_ascii.is_empty()) {
+                out.push_str(&filter_fn(&slot.fallback_text));
+            } else if !slot.raw_ascii.is_empty() {
+                out.push_str(&slot.raw_ascii);
+                last_emitted_pin = false;
+            } else {
+                out.push_str(&filter_fn(&slot.fallback_text));
+                last_emitted_pin = false;
+            }
+            i += 1;
+        }
+        if !pending_emitted && !pending_bpmf_raw.is_empty() {
+            out.push_str(pending_bpmf_raw);
+        }
+        out
+    }
+
     /// Inserts a literal ASCII/digit passthrough slot (`\x1Fpassthru:<ch>`) that never merges
     /// across adjacent Chinese syllables.
     pub fn insert_passthrough_char(
@@ -132,9 +191,20 @@ impl SmartMandarinComposer {
         lexicon: &LexiconStore,
         user_cache: &UserLearningCache,
     ) -> String {
-        self.insert_slot(
+        self.insert_passthrough_char_with_raw(ch, ch.to_string(), lexicon, user_cache)
+    }
+
+    pub fn insert_passthrough_char_with_raw(
+        &mut self,
+        ch: char,
+        raw_ascii: String,
+        lexicon: &LexiconStore,
+        user_cache: &UserLearningCache,
+    ) -> String {
+        self.insert_slot_with_raw(
             format!("{PASSTHRU_KEY_PREFIX}{ch}"),
             ch.to_string(),
+            raw_ascii,
             lexicon,
             user_cache,
         )
@@ -149,6 +219,17 @@ impl SmartMandarinComposer {
         lexicon: &LexiconStore,
         user_cache: &UserLearningCache,
     ) -> String {
+        self.insert_slot_with_raw(qstring, fallback_text, String::new(), lexicon, user_cache)
+    }
+
+    pub fn insert_slot_with_raw(
+        &mut self,
+        qstring: String,
+        fallback_text: String,
+        raw_ascii: String,
+        lexicon: &LexiconStore,
+        user_cache: &UserLearningCache,
+    ) -> String {
         self.mark_anchor = None;
         let idx = self.cursor.min(self.slots.len());
         let is_punctuation = is_special_lexicon_key(&qstring);
@@ -157,6 +238,7 @@ impl SmartMandarinComposer {
             SyllableSlot {
                 qstring,
                 fallback_text,
+                raw_ascii,
                 is_punctuation,
             },
         );

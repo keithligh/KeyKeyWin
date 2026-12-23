@@ -2431,6 +2431,70 @@ impl SmartCantoneseComposer {
         out
     }
 
+    /// Returns Shift-toggle rescue text:
+    /// - When no explicit candidate pins exist (`self.pins.is_empty()`), emits pure `raw_ascii_text()`
+    ///   (e.g. `"github"`, `"foo.bar"`, `"heungHk"`, `"xi'an"`).
+    /// - When explicit candidate pins exist, preserves pinned Chinese segments (passed through
+    ///   `filter_fn` for TC2SC) and punctuation immediately following a pin (e.g. `"我，github.com"`),
+    ///   while emitting raw typed ASCII for every unpinned phonetic span and literal (`"我github.com"`).
+    pub fn shift_toggle_raw_text<F>(&self, mut filter_fn: F) -> String
+    where
+        F: FnMut(&str) -> String,
+    {
+        if self.is_empty() {
+            return String::new();
+        }
+        if self.pins.is_empty() {
+            return self.raw_ascii_text();
+        }
+        let mut out = String::new();
+        let mut last_emitted_explicit_pin = false;
+        for (eidx, entry) in self.entries.iter().enumerate() {
+            match entry {
+                CantoneseEntry::Phonetic(run) => {
+                    let mut entry_pins: Vec<&CantonesePin> =
+                        self.pins.iter().filter(|p| p.entry_idx == eidx).collect();
+                    entry_pins.sort_by_key(|p| p.raw_start);
+                    let mut pos = 0usize;
+                    for p in entry_pins {
+                        let ps = p.raw_start.min(run.len());
+                        let pe = p.raw_end.min(run.len());
+                        if pe <= ps || ps < pos {
+                            continue;
+                        }
+                        if pos < ps {
+                            out.push_str(&run[pos..ps]);
+                        }
+                        out.push_str(&filter_fn(&p.text));
+                        pos = pe;
+                        last_emitted_explicit_pin = true;
+                    }
+                    if pos < run.len() {
+                        let tail = &run[pos..run.len()];
+                        out.push_str(tail);
+                        if tail.bytes().any(|b| b != b'\'') {
+                            last_emitted_explicit_pin = false;
+                        }
+                    }
+                }
+                CantoneseEntry::Literal {
+                    text,
+                    raw_text,
+                    is_punctuation,
+                    ..
+                } => {
+                    if *is_punctuation && last_emitted_explicit_pin {
+                        out.push_str(&filter_fn(text));
+                    } else {
+                        out.push_str(raw_text);
+                        last_emitted_explicit_pin = false;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Returns `true` when `self.cursor` sits at the exact progressive-selection frontier
     /// immediately after a contiguous pinned/literal prefix (ending on a real pinned non-literal
     /// segment, with no straddling segment and no pinned non-literal segment at/after `cursor`).

@@ -5845,6 +5845,196 @@ int main(int argc, char* argv[]) {
         s39->deactivate();
     }
 
+    // 42. v1.0.32 (Issue #34): Opt-in CommitRawAsciiOnShiftToggle across all 4 IM families,
+    //     Full-Width conversion, Generic Shift+Enter parity, and strict caller isolation.
+    {
+        std::filesystem::path c42User = tempUser / "Issue34ShiftRawAsciiV1032";
+        std::filesystem::create_directories(c42User, ec);
+        auto writePlist42 = [&](bool commitRaw, bool capsAlpha = false) {
+            std::ofstream pfs(c42User / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>SmartCantonese</string>\n"
+                << "  <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>false</string>\n"
+                << "  <key>CommitRawAsciiOnShiftToggle</key><string>" << (commitRaw ? "true" : "false") << "</string>\n"
+                << "  <key>EnablesCapsLockAsAlphanumericModeToggle</key><string>" << (capsAlpha ? "true" : "false") << "</string>\n"
+                << "</dict></plist>\n";
+        };
+        writePlist42(false);
+
+        KeyKeyEngineRuntime rt42(dataDir, c42User.wstring(), "zh_HK", false);
+        Expect(rt42.isInitialized(), "Section 42: v1.0.32 runtime initialized");
+        Expect(!rt42.appearanceSettings().commitRawAsciiOnShiftToggle,
+               "Section 42: CommitRawAsciiOnShiftToggle defaults/loads false");
+        auto s42 = rt42.createSession();
+        s42->activate();
+
+        BYTE plain[256] = {};
+        BYTE shiftOnly[256] = {};
+        shiftOnly[VK_SHIFT] = 0x80;
+
+        auto tapBareShift = [&]() -> KeyKeyStepResult {
+            KeyKeyStepResult dnTest = s42->handleVirtualKey(VK_SHIFT, 0, shiftOnly, false, true);
+            Expect(!dnTest.handled, "Section 42: OnTestKeyDown(VK_SHIFT) does not eat Shift keydown");
+            KeyKeyStepResult upTest = s42->handleVirtualKey(VK_SHIFT, 0, plain, true, true);
+            Expect(upTest.handled, "Section 42: OnTestKeyUp(VK_SHIFT) eats Shift tap");
+            return s42->handleVirtualKey(VK_SHIFT, 0, plain, true, false);
+        };
+
+        // 42a. CommitRawAsciiOnShiftToggle=false preserves classic Chinese residue commit on bare Shift.
+        for (UINT vk : {UINT('N'), UINT('G'), UINT('O')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult classicShift = tapBareShift();
+        Expect(classicShift.handled && classicShift.committedText == L"\u6211" && s42->isAlphanumericMode(),
+               "Section 42a: CommitRawAsciiOnShiftToggle=false keeps classic Chinese residue (我) on bare Shift");
+        tapBareShift(); // back to Chinese
+        Expect(!s42->isAlphanumericMode(), "Section 42a: Second bare Shift returns to Chinese mode");
+
+        // 42b. Enable CommitRawAsciiOnShiftToggle=true: SmartCantonese 'git' -> Shift -> 'hub' => 'github'
+        writePlist42(true);
+        rt42.checkAndReloadConfigIfNeeded(true);
+        Expect(rt42.appearanceSettings().commitRawAsciiOnShiftToggle,
+               "Section 42b: Live reload picks up CommitRawAsciiOnShiftToggle=true");
+
+        for (UINT vk : {UINT('G'), UINT('I'), UINT('T')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult rawShift = tapBareShift();
+        Expect(rawShift.handled && rawShift.committedText == L"git" &&
+                   !s42->isComposing() && !s42->isCandidateVisible() && s42->isAlphanumericMode(),
+               "Section 42b: SmartCantonese 'git' + bare Shift commits 'git' and enters English mode");
+        KeyKeyStepResult hPass = s42->handleVirtualKey('H', 0, plain, false, true);
+        Expect(!hPass.handled, "Section 42b: Subsequent 'H' passes straight through in English mode");
+        tapBareShift(); // back to Chinese
+        Expect(!s42->isAlphanumericMode(), "Section 42b: Second bare Shift returns to Chinese mode");
+
+        // Pinned Chinese prefix + raw ASCII tail in SmartCantonese (`我` + `git` + Shift -> `我git`):
+        // On 'ngogit', candidate #0 is 2-syllable '我結' while single-char '我' (spanning 0..3 only)
+        // is on Page 1; selecting '我' leaves 'git' (3..6) unpinned so Shift commits '我git'.
+        KeyKeyStepResult ngogitStep;
+        for (UINT vk : {UINT('N'), UINT('G'), UINT('O'), UINT('G'), UINT('I'), UINT('T')}) {
+            ngogitStep = s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        size_t ngoIdx = ngogitStep.candidates.size();
+        for (size_t i = 0; i < ngogitStep.candidates.size(); ++i) {
+            if (ngogitStep.candidates[i] == L"\u6211") {
+                ngoIdx = i;
+                break;
+            }
+        }
+        Expect(ngoIdx < ngogitStep.candidates.size(),
+               "Section 42b: SmartCantonese 'ngogit' exposes single-char candidate 我 on Page 1");
+        if (ngoIdx < ngogitStep.candidates.size()) {
+            s42->selectCandidateAtPageIndex(ngoIdx);
+        }
+        Expect(s42->isComposing(),
+               "Section 42b: Pinning single-char 我 on 'ngogit' leaves trailing 'git' active in composition");
+        KeyKeyStepResult pinnedRawShift = tapBareShift();
+        Expect(pinnedRawShift.handled && pinnedRawShift.committedText == L"\u6211git" && s42->isAlphanumericMode(),
+               "Section 42b: SmartCantonese pinned 我 + git + bare Shift commits 我git");
+        tapBareShift();
+
+        // Full-Width mode converts ASCII on bare Shift raw commit (`hk` -> `ｈｋ`)
+        s42->setFullWidthMode(true);
+        s42->handleVirtualKey('H', 0, plain, false, false);
+        s42->handleVirtualKey('K', 0, plain, false, false);
+        KeyKeyStepResult fwRawShift = tapBareShift();
+        Expect(fwRawShift.handled && fwRawShift.committedText == L"\uFF48\uFF4B" && s42->isAlphanumericMode(),
+               "Section 42b: Full-Width mode converts Shift raw commit hk -> ｈｋ");
+        s42->setFullWidthMode(false);
+        tapBareShift();
+
+        // 42c. Generic (.cin) families: Cangjie, Quick (2-key panel open), RelaxHK + Generic Shift+Enter parity
+        Expect(rt42.setPrimaryInputMethod("Generic-cj-cin"), "Section 42c: switch to Generic-cj-cin");
+        for (UINT vk : {UINT('G'), UINT('I'), UINT('T')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult cjShift = tapBareShift();
+        Expect(cjShift.handled && cjShift.committedText == L"git" && s42->isAlphanumericMode(),
+               "Section 42c: Generic-cj-cin 'git' + bare Shift commits 'git' and switches to English");
+        tapBareShift();
+
+        // Always-on Generic Shift+Enter commits 'git' and stays in Chinese mode
+        for (UINT vk : {UINT('G'), UINT('I'), UINT('T')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult cjShiftEnterTest = s42->handleVirtualKey(VK_RETURN, 0, shiftOnly, false, true);
+        KeyKeyStepResult cjShiftEnter = s42->handleVirtualKey(VK_RETURN, 0, shiftOnly, false, false);
+        Expect(cjShiftEnterTest.handled && cjShiftEnter.handled &&
+                   cjShiftEnter.committedText == L"git" && !s42->isAlphanumericMode(),
+               "Section 42c: Generic-cj-cin 'git' + Shift+Enter commits 'git' and stays in Chinese mode");
+
+        Expect(rt42.setPrimaryInputMethod("Generic-simplex-cin"), "Section 42c: switch to Generic-simplex-cin");
+        s42->handleVirtualKey('N', 0, plain, false, false);
+        s42->handleVirtualKey('L', 0, plain, false, false);
+        Expect(s42->isCandidateVisible(), "Section 42c: Quick 2-key candidate panel open");
+        KeyKeyStepResult quickShift = tapBareShift();
+        Expect(quickShift.handled && quickShift.committedText == L"nl" &&
+                   !s42->isCandidateVisible() && s42->isAlphanumericMode(),
+               "Section 42c: Quick 2-key open panel + bare Shift commits 'nl' and switches to English");
+        tapBareShift();
+
+        Expect(rt42.setPrimaryInputMethod("Generic-Relaxhk-cin"), "Section 42c: switch to Generic-Relaxhk-cin");
+        for (UINT vk : {UINT('G'), UINT('I'), UINT('T')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult relaxShift = tapBareShift();
+        Expect(relaxShift.handled && relaxShift.committedText == L"git" && s42->isAlphanumericMode(),
+               "Section 42c: Generic-Relaxhk-cin 'git' + bare Shift commits 'git' and switches to English");
+        tapBareShift();
+
+        // 42d. SmartMandarin: 'git' + bare Shift -> 'git'
+        Expect(rt42.setPrimaryInputMethod("SmartMandarin"), "Section 42d: switch to SmartMandarin");
+        for (UINT vk : {UINT('G'), UINT('I'), UINT('T')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult mandShift = tapBareShift();
+        Expect(mandShift.handled && mandShift.committedText == L"git" && s42->isAlphanumericMode(),
+               "Section 42d: SmartMandarin 'git' + bare Shift commits 'git' and switches to English");
+        tapBareShift();
+
+        // 42e. Strict caller isolation when CommitRawAsciiOnShiftToggle=true:
+        //      commitDirectText, cycleInputMethodWithToast (Ctrl+\), and non-Shift toggleAlphanumericModeWithToast(false)
+        //      MUST commit Chinese residue (never raw ASCII), and CapsLock mid-Generic still discards cleanly (HNG-6).
+        Expect(rt42.setPrimaryInputMethod("SmartCantonese"), "Section 42e: switch to SmartCantonese");
+        for (UINT vk : {UINT('N'), UINT('G'), UINT('O')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult directRes = s42->commitDirectText(L"\uFF0C");
+        Expect(directRes.committedText == L"\u6211\uFF0C",
+               "Section 42e: commitDirectText keeps Chinese residue 我， even when CommitRawAsciiOnShiftToggle=true");
+
+        for (UINT vk : {UINT('N'), UINT('G'), UINT('O')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult barToggle = s42->toggleAlphanumericModeWithToast(false);
+        Expect(barToggle.committedText == L"\u6211" && s42->isAlphanumericMode(),
+               "Section 42e: Floating Bar toggleAlphanumericModeWithToast(false) keeps Chinese residue 我");
+        s42->setAlphanumericMode(false);
+
+        for (UINT vk : {UINT('N'), UINT('G'), UINT('O')}) {
+            s42->handleVirtualKey(vk, 0, plain, false, false);
+        }
+        KeyKeyStepResult cycleRes = s42->cycleInputMethodWithToast();
+        Expect(cycleRes.committedText == L"\u6211",
+               "Section 42e: Ctrl+\\ cycleInputMethodWithToast keeps Chinese residue 我");
+
+        Expect(rt42.setPrimaryInputMethod("Generic-cj-cin"), "Section 42e: switch to Generic-cj-cin for CapsLock check");
+        s42->handleVirtualKey('G', 0, plain, false, false);
+        s42->handleVirtualKey('I', 0, plain, false, false);
+        writePlist42(true, true);
+        rt42.checkAndReloadConfigIfNeeded(true);
+        BYTE capsKs[256] = {};
+        capsKs[VK_CAPITAL] = 0x81;
+        KeyKeyStepResult capsRes = s42->handleVirtualKey(VK_CAPITAL, 0, capsKs, false, false);
+        Expect(capsRes.committedText.empty() && !s42->isComposing(),
+               "Section 42e: CapsLock mid-Generic still discards radicals cleanly (HNG-6)");
+
+        s42->clearComposition();
+        s42->deactivate();
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {
