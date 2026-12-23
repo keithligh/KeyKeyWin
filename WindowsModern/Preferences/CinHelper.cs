@@ -645,9 +645,9 @@ namespace KeyKeyPreferences
                 new CinTableInfo
                 {
                     ModuleId = "Generic-Relaxhk-cin",
-                    TCName = "鬆馳粵拼",
-                    SCName = "松驰粤拼",
-                    EName = "RelaxHK Cantonese (鬆馳粵拼)",
+                    TCName = "鬆馳耶魯",
+                    SCName = "松驰耶鲁",
+                    EName = "RelaxHK Cantonese (鬆馳耶魯)",
                     IsBuiltIn = true
                 },
                 new CinTableInfo

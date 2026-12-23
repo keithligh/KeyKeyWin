@@ -228,8 +228,8 @@ END OF TERMS AND CONDITIONS
 ### 8a. RelaxHK Cantonese Table (`DataTables/Relaxhk.cin`, `MIT`)
 
 - **Author:** Keith Li (`https://keithli.com`, `https://www.linkedin.com/in/keithlihk/`)
-- **File Bundled:** `DataTables/Relaxhk.cin` (SHA-256: `a71a0b5b20e058a3ac337848d49c834e3e6e821e653fb6638ea7aad926c03530`, 11,671 `%chardef` definitions)
-- **Origin & Description:** Keith Li's personal Cantonese `.cin` table (`鬆馳粵拼 / RelaxHK`), modified and maintained by him with relaxed spelling tolerance accepting common Cantonese lazy-sound (`懶音`) variants.
+- **File Bundled:** `DataTables/Relaxhk.cin` (SHA-256: `38fa2386252ac5c8f7501f6ac015c7fa41f93baff7d115ba54f2935025bfc17b`, 11,671 `%chardef` definitions)
+- **Origin & Description:** Keith Li's personal Yale-derived Cantonese `.cin` table (`鬆馳耶魯 / RelaxHK`), modified from Cantonese Yale and maintained by him with relaxed spelling tolerance accepting common Cantonese lazy-sound (`懶音`) variants.
 - **License:** MIT License (distributed under KeyKeyWin's `LICENSE.txt`).
 
 ### 8b. NewYale Multi-Habit Cantonese Table (`DataTables/NewYale.cin`, `MIT` Compilation / `CC-BY-4.0` Adapted Material)

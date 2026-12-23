@@ -3660,8 +3660,8 @@ namespace KeyKeyPreferences
             _lblPhraseScopeNote = new Label
             {
                 Text = T(
-                    "適用於「智慧粵語」及「好打注音」整句詞庫（單字碼表如新耶魯、鬆馳粵拼、倉頡、速成及五筆畫於開啟常用度排序時會自動記憶字序）。",
-                    "适用于“智慧粤语”及“好打注音”整句词库（单字码表如新耶鲁、松驰粤拼、仓颉、速成及五笔画于开启常用度排序时会自动记忆字序）。",
+                    "適用於「智慧粵語」及「好打注音」整句詞庫（單字碼表如新耶魯、鬆馳耶魯、倉頡、速成及五筆畫於開啟常用度排序時會自動記憶字序）。",
+                    "适用于“智慧粤语”及“好打注音”整句词库（单字码表如新耶鲁、松驰耶鲁、仓颉、速成及五笔画于开启常用度排序时会自动记忆字序）。",
                     "Applies to Smart Cantonese & Smart Phonetic phrase decoding (.cin tables such as NewYale, RelaxHK, Cangjie, Quick & 5-Stroke learn character order when dynamic frequency is enabled)."),
                 ForeColor = SystemColors.GrayText,
                 AutoSize = true,
@@ -4744,7 +4744,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.30",
+                Text = "KeyKey  1.0.31",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -4904,19 +4904,19 @@ namespace KeyKeyPreferences
             stack.Controls.Add(new Label
             {
                 Text = T(
-                    "內建智慧粵語（新耶魯預設、耶魯、劉錫祥、教院、粵拼）、鬆馳粵拼 (RelaxHK，Keith Li 個人修訂的粵拼 .cin，具備寬鬆廣東話懶音拼法容錯)、" +
+                    "內建智慧粵語（新耶魯預設、耶魯、劉錫祥、教院、粵拼）、鬆馳耶魯 (RelaxHK，Keith Li 基於耶魯個人修訂的 .cin，具備寬鬆廣東話懶音拼法容錯)、" +
                     "新耶魯 (NewYale，跨習慣單字香港粵語 .cin)、倉頡五代（香港）、速成五代（香港）、倉頡三代、速成三代、五筆畫與注音，並支援匯入自訂 .cin 表格、常用字置頂與繁簡轉換。\n\n" +
                     "開放原始碼詞庫致謝（MIT License，詳見 THIRD_PARTY_NOTICES.md）：\n" +
-                    "• RelaxHK 鬆馳粵拼 (Keith Li, MIT)  • NewYale 新耶魯 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
+                    "• RelaxHK 鬆馳耶魯 (Keith Li, MIT)  • NewYale 新耶魯 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
                     "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
                     "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
-                    "内置智慧粤语（新耶鲁默认、耶鲁、刘锡祥、教院、粤拼）、松驰粤拼 (RelaxHK，Keith Li 个人修订的粤拼 .cin，具备宽松广东话懒音拼法容错)、" +
+                    "内置智慧粤语（新耶鲁默认、耶鲁、刘锡祥、教院、粤拼）、松驰耶鲁 (RelaxHK，Keith Li 基于耶鲁个人修订的 .cin，具备宽松广东话懒音拼法容错)、" +
                     "新耶鲁 (NewYale，跨习惯单字香港粤语 .cin)、仓颉五代（香港）、速成五代（香港）、仓颉三代、速成三代、五笔画与注音，并支持导入自定义 .cin 码表、常用字置顶与繁简转换。\n\n" +
                     "开源词库致谢（MIT License，详见 THIRD_PARTY_NOTICES.md）：\n" +
-                    "• RelaxHK 松驰粤拼 (Keith Li, MIT)  • NewYale 新耶鲁 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
+                    "• RelaxHK 松驰耶鲁 (Keith Li, MIT)  • NewYale 新耶鲁 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
                     "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
                     "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
-                    "Includes Smart Cantonese (NewYale default, Yale, Sidney Lau, EduHK, Jyutping), RelaxHK Cantonese (Keith Li's personal Cantonese .cin " +
+                    "Includes Smart Cantonese (NewYale default, Yale, Sidney Lau, EduHK, Jyutping), RelaxHK Cantonese (Keith Li's personal Yale-derived Cantonese .cin " +
                     "with relaxed lazy-sound tolerance), NewYale Cantonese (multi-habit HK Cantonese .cin), Cangjie 5 (HK), Quick 5 (HK), Cangjie 3, Quick 3, 5-Stroke, and Phonetic.\n\n" +
                     "Open-Source Lexicon Attributions (MIT License, see THIRD_PARTY_NOTICES.md):\n" +
                     "• RelaxHK .cin (Keith Li, MIT)  • NewYale .cin (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
@@ -5602,7 +5602,7 @@ namespace KeyKeyPreferences
             };
 
             add("SmartCantonese", T("智慧粵語（新耶魯／耶魯）", "智慧粤语（新耶鲁／耶鲁）", "Smart Cantonese (NewYale / Yale)"));
-            add("Generic-Relaxhk-cin", T("鬆馳粵拼 (RelaxHK)", "松驰粤拼 (RelaxHK)", "RelaxHK Cantonese (鬆馳粵拼)"));
+            add("Generic-Relaxhk-cin", T("鬆馳耶魯 (RelaxHK)", "松驰耶鲁 (RelaxHK)", "RelaxHK Cantonese (鬆馳耶魯)"));
             add("Generic-NewYale-cin", T("新耶魯 (NewYale)", "新耶鲁 (NewYale)", "NewYale Cantonese (新耶魯)"));
             add("Generic-simplex-cin", T("速成三代", "速成三代", "Quick 3"));
             add("Generic-cj-cin", T("倉頡三代", "仓颉三代", "Cangjie 3"));
@@ -5730,7 +5730,7 @@ namespace KeyKeyPreferences
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Cantonese-Yale", T("反查粵語耶魯拼音 (Yale)", "反查粤语耶鲁拼音 (Yale)", "Reverse Lookup: Cantonese Yale")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Cantonese-SidneyLau", T("反查劉錫祥拼音 (Sidney Lau)", "反查刘锡祥拼音 (Sidney Lau)", "Reverse Lookup: Sidney Lau")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Cantonese-EduHK", T("反查教育學院拼音 (EduHK)", "反查教育学院拼音 (EduHK)", "Reverse Lookup: EduHK / ILE")));
-            _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-Relaxhk-cin", T("反查鬆馳粵拼 (RelaxHK)", "反查松驰粤拼 (RelaxHK)", "Reverse Lookup: RelaxHK Cantonese")));
+            _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-Relaxhk-cin", T("反查鬆馳耶魯 (RelaxHK)", "反查松驰耶鲁 (RelaxHK)", "Reverse Lookup: RelaxHK Cantonese")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-cj-cin", T("反查倉頡三代", "反查仓颉三代", "Reverse Lookup: Cangjie 3")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-cj5-hk-cin", T("反查倉頡五代（香港）", "反查仓颉五代（香港）", "Reverse Lookup: Cangjie 5 (HK)")));
             _cmbReverseLookup.Items.Add(new KeyValuePair<string, string>("ReverseLookup-Generic-stroke5-cin", T("反查五筆畫", "反查五笔画", "Reverse Lookup: 5-Stroke")));
@@ -5908,9 +5908,9 @@ namespace KeyKeyPreferences
                     if (string.Equals(selected.Id, "Generic-Relaxhk-cin", StringComparison.OrdinalIgnoreCase))
                     {
                         _lblGenericSubtitle.Text = T(
-                            "Keith Li 個人修訂粵拼 .cin 碼表，提供寬鬆拼法容錯，接受多種常見廣東話懶音變體。",
-                            "Keith Li 个人修订粤拼 .cin 码表，提供宽松拼法容错，接受多种常见广东话懒音变体。",
-                            "Keith Li's personal Cantonese .cin table with relaxed spelling tolerance accepting common lazy-sound (懶音) variants.");
+                            "Keith Li 基於耶魯個人修訂的 .cin 碼表，提供寬鬆拼法容錯，接受多種常見廣東話懶音變體。",
+                            "Keith Li 基于耶鲁个人修订的 .cin 码表，提供宽松拼法容错，接受多种常见广东话懒音变体。",
+                            "Keith Li's personal Yale-derived Cantonese .cin table with relaxed spelling tolerance accepting common lazy-sound (懶音) variants.");
                     }
                     else if (string.Equals(selected.Id, "Generic-NewYale-cin", StringComparison.OrdinalIgnoreCase))
                     {
@@ -7889,6 +7889,15 @@ namespace KeyKeyPreferences
             {
                 return false;
             }
+            string rhkModLabel = _chkModules.Items.Count > 1 && _chkModules.Items[1] != null ? _chkModules.Items[1].ToString() : string.Empty;
+            if ((rhkModLabel.IndexOf("鬆馳耶魯", StringComparison.Ordinal) < 0 &&
+                 rhkModLabel.IndexOf("松驰耶鲁", StringComparison.Ordinal) < 0 &&
+                 rhkModLabel.IndexOf("RelaxHK", StringComparison.Ordinal) < 0) ||
+                rhkModLabel.IndexOf("鬆馳粵拼", StringComparison.Ordinal) >= 0 ||
+                rhkModLabel.IndexOf("松驰粤拼", StringComparison.Ordinal) >= 0)
+            {
+                return false;
+            }
 
             // 3. Verify 1st-time safe global shortcut defaults (Shift toggle, Ctrl+Alt+S, Ctrl+Alt+G, OneKey all OFF)
             //    and Cantonese defaults (NewYale #1 default, Jyutping last #5, ReverseLookup Jyutping last built-in,
@@ -7916,6 +7925,12 @@ namespace KeyKeyPreferences
                 if (rkv.Key == "ReverseLookup-Cantonese-Jyutping") revJpIdx = ri;
                 if (rkv.Key == "ReverseLookup-Generic-cj-cin") revCj3Idx = ri;
                 if (rkv.Key == "ReverseLookup-Generic-cj5-hk-cin") revCj5Idx = ri;
+                if (rkv.Key == "ReverseLookup-Generic-Relaxhk-cin" &&
+                    (rkv.Value.IndexOf("鬆馳粵拼", StringComparison.Ordinal) >= 0 ||
+                     rkv.Value.IndexOf("松驰粤拼", StringComparison.Ordinal) >= 0))
+                {
+                    return false;
+                }
                 if (!rkv.Key.StartsWith("ReverseLookup-Generic-", StringComparison.Ordinal) ||
                     rkv.Key == "ReverseLookup-Generic-NewYale-cin" ||
                     rkv.Key == "ReverseLookup-Generic-Relaxhk-cin" ||
@@ -7933,6 +7948,11 @@ namespace KeyKeyPreferences
             if (!SelectGenericModuleForTest("Generic-Relaxhk-cin") ||
                 _lblGenericSubtitle == null ||
                 _lblGenericSubtitle.Text.IndexOf("Keith Li", StringComparison.Ordinal) < 0 ||
+                (_lblGenericSubtitle.Text.IndexOf("Yale", StringComparison.OrdinalIgnoreCase) < 0 &&
+                 _lblGenericSubtitle.Text.IndexOf("耶魯", StringComparison.Ordinal) < 0 &&
+                 _lblGenericSubtitle.Text.IndexOf("耶鲁", StringComparison.Ordinal) < 0) ||
+                _lblGenericSubtitle.Text.IndexOf("粵拼", StringComparison.Ordinal) >= 0 ||
+                _lblGenericSubtitle.Text.IndexOf("粤拼", StringComparison.Ordinal) >= 0 ||
                 !_chkGenAutoCompose.Checked ||
                 IsStroke5NumpadGroupVisibleForTest())
             {

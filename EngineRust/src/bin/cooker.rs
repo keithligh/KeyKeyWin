@@ -101,7 +101,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.30-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.31-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -1783,21 +1783,21 @@ fn parse_and_clean_quick3_cin(
     Ok(table)
 }
 
-/// Bundled Keith Li personal Cantonese Jyutping table (`鬆馳粵拼 / RelaxHK`, MIT License).
-/// Modified and maintained by Keith Li with relaxed spelling tolerance
+/// Bundled Keith Li personal Yale-derived Cantonese table (`鬆馳耶魯 / RelaxHK`, MIT License).
+/// Modified from Cantonese Yale and maintained by Keith Li with relaxed spelling tolerance
 /// accepting common Cantonese lazy-sound (`懶音`) variants. Preserves exact `%chardef` candidate order.
 const RELAXHK_CIN_RAW: &str = include_str!("../../../DataTables/Relaxhk.cin");
 
 fn build_relaxhk_cin() -> Result<CinTable, String> {
     let mut table = CinTable::parse_str("Generic-Relaxhk-cin", RELAXHK_CIN_RAW)?;
     table.ename = "RelaxHK".to_string();
-    table.cname = "鬆馳粵拼".to_string();
-    table.tcname = "鬆馳粵拼".to_string();
-    table.scname = "松驰粤拼".to_string();
+    table.cname = "鬆馳耶魯".to_string();
+    table.tcname = "鬆馳耶魯".to_string();
+    table.scname = "松驰耶鲁".to_string();
     rebuild_cin_reverse(&mut table);
     let pair_count: usize = table.entries.values().map(|v| v.len()).sum();
     println!(
-        "[KeyKeyDbCooker] Bundled Keith Li Generic-Relaxhk-cin (鬆馳粵拼): codes={}, pairs={}",
+        "[KeyKeyDbCooker] Bundled Keith Li Generic-Relaxhk-cin (鬆馳耶魯): codes={}, pairs={}",
         table.entries.len(),
         pair_count
     );

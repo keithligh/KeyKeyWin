@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.30.0")]
-[assembly: AssemblyFileVersion("1.0.30.0")]
-[assembly: AssemblyInformationalVersion("1.0.30-win11-2026")]
+[assembly: AssemblyVersion("1.0.31.0")]
+[assembly: AssemblyFileVersion("1.0.31.0")]
+[assembly: AssemblyInformationalVersion("1.0.31-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.30";
+        public const string ReleaseVersion = "1.0.31";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -3442,13 +3442,13 @@ namespace KeyKeyInstaller
                     "授權條款：MIT 開源軟件（輸入法引擎 100% 離線、零追蹤、無廣告）\r\n\r\n" +
                     "為香港及經典 KeyKey 愛好者精心打造：\r\n" +
                     "• 智慧粵語：預設採用跨習慣新耶魯 (NewYale)，並支援耶魯、劉錫祥、教院及香港粵拼 (Jyutping，排最後)，可自選空白鍵送出候選字或翻頁。\r\n" +
-                    "• 鬆馳粵拼 (RelaxHK)：內建 Keith Li 個人持續修訂的粵拼 .cin，具備寬鬆拼法容錯，接受多種常見廣東話懶音變體。\r\n" +
+                    "• 鬆馳耶魯 (RelaxHK)：內建 Keith Li 基於耶魯個人持續修訂的 .cin，具備寬鬆拼法容錯，接受多種常見廣東話懶音變體。\r\n" +
                     "• 新耶魯 (NewYale)：內建跨習慣單字香港粵語 .cin，融合耶魯、劉錫祥、傳統香港人名／地名、教院、廣東拼音（粵拼排最後）。\r\n" +
                     "• 香港速成五代、倉頡五代（香港字形）、經典 KeyKey 速成三代、倉頡三代與五筆畫。\r\n" +
                     "• 原汁原味 .cin 自訂碼表支援：於檔案總管雙擊任何有效的 .cin 檔案即可匯入。\r\n" +
                     "• 完整保留關聯詞、反查字根、符號表與好打注音。\r\n\r\n" +
                     "開源詞庫與資料來源（詳見 THIRD_PARTY_NOTICES.md）：\r\n" +
-                    "• RelaxHK 鬆馳粵拼個人碼表（Keith Li，MIT）及新耶魯 NewYale 跨習慣粵語碼表（Keith Li，MIT 編譯／CC-BY-4.0 衍生）\r\n" +
+                    "• RelaxHK 鬆馳耶魯個人碼表（Keith Li，MIT）及新耶魯 NewYale 跨習慣粵語碼表（Keith Li，MIT 編譯／CC-BY-4.0 衍生）\r\n" +
                     "• Rime Cantonese / CanCLID 粵語詞庫（CC-BY-4.0）\r\n" +
                     "• YuetYam 粵語頻率與五筆畫資料集（CC0-1.0）\r\n" +
                     "• Jackchows 香港倉頡五代碼表（MIT）及 OpenVanilla 倉頡／速成三代與注音碼表（MIT）\r\n" +
@@ -3459,13 +3459,13 @@ namespace KeyKeyInstaller
                     "许可协议：MIT 开源软件（输入法引擎 100% 离线、零追踪、无广告）\r\n\r\n" +
                     "为香港及经典 KeyKey 爱好者重新打造：\r\n" +
                     "• 智慧粤语：默认采用跨习惯新耶鲁 (NewYale)，并支持耶鲁、刘锡祥、教院及香港粤拼 (Jyutping，排最后)，可自选空格键送出候选字或翻页。\r\n" +
-                    "• 松驰粤拼 (RelaxHK)：内置 Keith Li 个人持续修订的粤拼 .cin，具备宽松拼法容错，接受多种常见广东话懒音变体。\r\n" +
+                    "• 松驰耶鲁 (RelaxHK)：内置 Keith Li 基于耶鲁个人持续修订的 .cin，具备宽松拼法容错，接受多种常见广东话懒音变体。\r\n" +
                     "• 新耶鲁 (NewYale)：内置跨习惯单字香港粤语 .cin，融合耶鲁、刘锡祥、传统香港人名／地名、教院、广东拼音（粤拼排最后）。\r\n" +
                     "• 香港速成五代、仓颉五代（香港字形）、经典 KeyKey 速成三代、仓颉三代与五笔画。\r\n" +
                     "• 原汁原味 .cin 自定义码表支持：在资源管理器双击任意有效的 .cin 文件即可导入。\r\n" +
                     "• 完整保留关联词、反查字根、符号表与好打注音。\r\n\r\n" +
                     "开源词库与数据来源（详见 THIRD_PARTY_NOTICES.md）：\r\n" +
-                    "• RelaxHK 松驰粤拼个人码表（Keith Li，MIT）及新耶鲁 NewYale 跨习惯粤语码表（Keith Li，MIT 编译／CC-BY-4.0 衍生）\r\n" +
+                    "• RelaxHK 松驰耶鲁个人码表（Keith Li，MIT）及新耶鲁 NewYale 跨习惯粤语码表（Keith Li，MIT 编译／CC-BY-4.0 衍生）\r\n" +
                     "• Rime Cantonese / CanCLID 粤语词库（CC-BY-4.0）\r\n" +
                     "• YuetYam 粤语频率与五笔画数据集（CC0-1.0）\r\n" +
                     "• Jackchows 香港仓颉五代码表（MIT）及 OpenVanilla 仓颉／速成三代与注音码表（MIT）\r\n" +
@@ -3476,7 +3476,7 @@ namespace KeyKeyInstaller
                     "License: MIT Open-Source Software (100% offline IME engine, zero telemetry)\r\n\r\n" +
                     "Crafted for Hong Kong typists and longtime KeyKey fans:\r\n" +
                     "• Smart Cantonese: NewYale multi-habit (default), Yale, Sidney Lau, EduHK, and LSHK Jyutping (last) with configurable Space key (send candidate or next page).\r\n" +
-                    "• RelaxHK Cantonese (鬆馳粵拼): Bundled Keith Li's personal Cantonese .cin with relaxed spelling tolerance accepting common lazy-sound (懶音) variants.\r\n" +
+                    "• RelaxHK Cantonese (鬆馳耶魯): Bundled Keith Li's personal Yale-derived Cantonese .cin with relaxed spelling tolerance accepting common lazy-sound (懶音) variants.\r\n" +
                     "• NewYale Cantonese (新耶魯): Bundled multi-habit Hong Kong Cantonese single-character .cin uniting Yale, Sidney Lau, traditional HK personal/place-name spellings, EduHK, Guangdong, and Jyutping (lowest priority).\r\n" +
                     "• Hong Kong Quick 5 & Cangjie 5, classic KeyKey Quick 3 & Cangjie 3, and 5-Stroke.\r\n" +
                     "• Authentic Generic .cin table support: double-click any valid .cin file in Explorer to import.\r\n" +
@@ -3490,7 +3490,7 @@ namespace KeyKeyInstaller
                 _rbNewYale.Text = T("智慧粵語：新耶魯（跨習慣，推薦）", "智慧粤语：新耶鲁（跨习惯，推荐）", "Smart Cantonese: NewYale (Recommended)");
                 _rbNewYaleCin.Text = T("新耶魯（單字 .cin 碼表）", "新耶鲁（单字 .cin 码表）", "NewYale (Single-char .cin)");
                 _rbYale.Text = T("智慧粵語：傳統耶魯 (Yale)", "智慧粤语：传统耶鲁 (Yale)", "Smart Cantonese: Classic Yale");
-                _rbRelaxHk.Text = T("鬆馳粵拼 (RelaxHK .cin)", "松驰粤拼 (RelaxHK .cin)", "RelaxHK Cantonese (.cin)");
+                _rbRelaxHk.Text = T("鬆馳耶魯 (RelaxHK .cin)", "松驰耶鲁 (RelaxHK .cin)", "RelaxHK Cantonese (.cin)");
                 _rbQuick3.Text = T("速成三代（經典 KeyKey）", "速成三代（经典 KeyKey）", "Quick 3 (Classic KeyKey)");
                 _rbCj3.Text = T("倉頡三代（經典 KeyKey）", "仓颉三代（经典 KeyKey）", "Cangjie 3 (Classic KeyKey)");
                 _rbQuick5.Text = T("速成五代（香港，預設常用字置頂）", "速成五代（香港，默认常用字置顶）", "Quick 5 (HK, MRU enabled)");

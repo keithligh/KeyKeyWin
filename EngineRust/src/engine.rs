@@ -272,7 +272,7 @@ impl GenericImConfig {
             String::new()
         };
         if lower == "generic-relaxhk-cin" {
-            // Keith Li's personal RelaxHK Cantonese (鬆馳粵拼): live auto-compose + dynamic usage-frequency.
+            // Keith Li's personal RelaxHK Cantonese (鬆馳耶魯): live auto-compose + dynamic usage-frequency.
             Self {
                 compose_while_typing: true,
                 clear_reading_on_error: false,
@@ -8338,7 +8338,7 @@ aA 大小混合
 
         let relaxhk_cin = CinTable::parse_str(
             "Generic-Relaxhk-cin",
-            "%gen_inp\n%ename RelaxHK\n%cname 鬆馳粵拼\n%tcname 鬆馳粵拼\n%scname 松驰粤拼\n%selkey 1234567890\n%endkey 123456\n%keyname begin\nn n\ng g\no o\n1 1\n2 2\n%keyname end\n%chardef begin\nngo 我\nngo 傲\n%chardef end\n",
+            "%gen_inp\n%ename RelaxHK\n%cname 鬆馳耶魯\n%tcname 鬆馳耶魯\n%scname 松驰耶鲁\n%selkey 1234567890\n%endkey 123456\n%keyname begin\nn n\ng g\no o\n1 1\n2 2\n%keyname end\n%chardef begin\nngo 我\nngo 傲\n%chardef end\n",
         )
         .unwrap();
         let cj5_cin = CinTable::parse_str(
@@ -8388,7 +8388,7 @@ aA 大小混合
             .expect("init zh_HK rt");
         assert_eq!(rt.available_input_methods().len(), 9);
         assert_eq!(rt.available_input_methods()[1].identifier, "Generic-Relaxhk-cin");
-        assert_eq!(rt.available_input_methods()[1].localized_name, "鬆馳粵拼");
+        assert_eq!(rt.available_input_methods()[1].localized_name, "鬆馳耶魯");
 
         // 1. SmartCantonese (default Yale): continuous sentence + low-h + default-OFF fuzzy/abbrev + opt-in + OneKey `y`
         assert!(rt.set_primary_input_method("SmartCantonese"));
@@ -10355,10 +10355,11 @@ go 哥
         const RELAXHK_RAW: &str = include_str!("../../DataTables/Relaxhk.cin");
         let mut relaxhk = CinTable::parse_str("Generic-Relaxhk-cin", RELAXHK_RAW)
             .expect("parse bundled Relaxhk.cin");
+        assert_eq!(relaxhk.cname, "鬆馳耶魯", "Bundled Relaxhk.cin %cname must be 鬆馳耶魯");
         relaxhk.ename = "RelaxHK".to_string();
-        relaxhk.cname = "鬆馳粵拼".to_string();
-        relaxhk.tcname = "鬆馳粵拼".to_string();
-        relaxhk.scname = "松驰粤拼".to_string();
+        relaxhk.cname = "鬆馳耶魯".to_string();
+        relaxhk.tcname = "鬆馳耶魯".to_string();
+        relaxhk.scname = "松驰耶鲁".to_string();
 
         let pair_count: usize = relaxhk.entries.values().map(|v| v.len()).sum();
         assert_eq!(pair_count, 11_671, "Bundled Relaxhk.cin must preserve all 11,671 %chardef pairs");
@@ -10401,7 +10402,7 @@ go 哥
         );
         let ims = rt.available_input_methods();
         assert_eq!(ims[1].identifier, "Generic-Relaxhk-cin");
-        assert_eq!(ims[1].localized_name, "鬆馳粵拼");
+        assert_eq!(ims[1].localized_name, "鬆馳耶魯");
         assert_eq!(rt.lexicon.decoded_system_cin_count(), 0);
 
         assert!(rt.set_primary_input_method("Generic-Relaxhk-cin"));

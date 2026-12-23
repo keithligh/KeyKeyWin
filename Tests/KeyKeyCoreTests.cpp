@@ -2501,7 +2501,7 @@ int main(int argc, char* argv[]) {
             cs->clearComposition();
         }
 
-        // 23c-relaxhk. Bundled Keith Li personal RelaxHK Cantonese (鬆馳粵拼, Generic-Relaxhk-cin):
+        // 23c-relaxhk. Bundled Keith Li personal RelaxHK Cantonese (鬆馳耶魯, Generic-Relaxhk-cin):
         //              trilingual localized names, idle digit 1..6 passthrough, exact candidate order,
         //              Space paging, MRU promotion, lazy-sound variants, and reverse lookup.
         {
@@ -2519,10 +2519,10 @@ int main(int argc, char* argv[]) {
                     if (m.identifier == "Generic-Relaxhk-cin") rhkEn = m.localizedName;
                 }
             }
-            Expect(rhkHk == L"\u9B06\u99B3\u7CB5\u62FC" &&
-                   rhkCn == L"\u677E\u9A70\u7CA4\u62FC" &&
+            Expect(rhkHk == L"\u9B06\u99B3\u8036\u9B6F" &&
+                   rhkCn == L"\u677E\u9A70\u8036\u9C81" &&
                    rhkEn == L"RelaxHK",
-                   "Section 23c-relaxhk: Localized names resolve cleanly (鬆馳粵拼 / 松驰粤拼 / RelaxHK)");
+                   "Section 23c-relaxhk: Localized names resolve cleanly (鬆馳耶魯 / 松驰耶鲁 / RelaxHK)");
 
             Expect(cRt.setReverseLookup("ReverseLookup-Generic-Relaxhk-cin"),
                    "Section 23c-relaxhk: Enable ReverseLookup-Generic-Relaxhk-cin");
