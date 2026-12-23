@@ -2722,6 +2722,7 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
             syncDynamicPreservedKeys();
         }
         KeyKeyStepResult res;
+        m_session->dismissAssociatedPhrasesIfAny(&res);
         res.handled = true;
         res.openPunctuationKeyboard = true;
         applyStepResult(effCtx, res);
@@ -2749,6 +2750,7 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
             syncDynamicPreservedKeys();
         }
         KeyKeyStepResult res;
+        m_session->dismissAssociatedPhrasesIfAny(&res);
         res.handled = true;
         res.openSymbolWindow = true;
         applyStepResult(effCtx, res);
@@ -4362,6 +4364,14 @@ void KeyKeyTextService::toggleSymbolWindow(const RECT* explicitAnchor, bool acti
         return;
     }
     dismissToolTipWindow();
+    if (m_session && m_session->dismissAssociatedPhrasesIfAny()) {
+        m_candidateWindow.hide();
+        if (m_remoteCandidateVisible) {
+            m_uiHostClient.sendHideCandidate();
+            m_remoteCandidateVisible = false;
+        }
+        endUIElementIfNeeded();
+    }
     if (m_runtime && !(m_session && (m_session->isComposing() || m_session->isCandidateVisible()))) {
         m_runtime->checkAndReloadConfigIfNeeded(false);
         syncDynamicPreservedKeys();
@@ -4432,6 +4442,14 @@ void KeyKeyTextService::togglePunctuationKeyboard(const RECT& caretRect) {
         return;
     }
     dismissToolTipWindow();
+    if (m_session && m_session->dismissAssociatedPhrasesIfAny()) {
+        m_candidateWindow.hide();
+        if (m_remoteCandidateVisible) {
+            m_uiHostClient.sendHideCandidate();
+            m_remoteCandidateVisible = false;
+        }
+        endUIElementIfNeeded();
+    }
     auto app = m_runtime->appearanceSettings();
     if (shouldDelegateToUiHost(m_punctuationKeyboardWindow.hwnd())) {
         m_punctuationKeyboardWindow.hide();

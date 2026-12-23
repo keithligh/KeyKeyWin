@@ -2359,7 +2359,9 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
             res.handled = true;
             return res;
         }
-        res = populateSnapshotLocked(true);
+        if (!dismissAssociatedPhrasesIfAny(&res)) {
+            res = populateSnapshotLocked(true);
+        }
         res.handled = true;
         res.openPunctuationKeyboard = true;
         return res;
@@ -2371,7 +2373,9 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
             res.handled = true;
             return res;
         }
-        res = populateSnapshotLocked(true);
+        if (!dismissAssociatedPhrasesIfAny(&res)) {
+            res = populateSnapshotLocked(true);
+        }
         res.handled = true;
         res.openSymbolWindow = true;
         return res;
@@ -2614,6 +2618,21 @@ KeyKeyStepResult KeyKeyEngineSession::snapshotState() const {
     if (!m_runtime || !m_rustSession || !m_runtime->m_rustRuntime) return {};
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     return populateSnapshotLocked(false);
+}
+
+bool KeyKeyEngineSession::dismissAssociatedPhrasesIfAny(KeyKeyStepResult* outStep) {
+    if (!m_runtime || !m_rustSession || !m_runtime->m_rustRuntime) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
+    KkBytes dismissed = kk_session_dismiss_associated_if_any(m_rustSession, m_runtime->m_rustRuntime);
+    if (dismissed.ptr != nullptr && dismissed.len > 0) {
+        KeyKeyStepResult step = DecodeStepSnapshot(dismissed);
+        if (outStep) {
+            *outStep = std::move(step);
+        }
+        return true;
+    }
+    kk_bytes_free(dismissed);
+    return false;
 }
 
 KeyKeyStepResult KeyKeyEngineSession::populateSnapshotLocked(bool handled) const {

@@ -288,6 +288,9 @@ public:
     // Refresh snapshot of current composition and candidate state.
     KeyKeyStepResult snapshotState() const;
 
+    // Dismiss transient AssociatedPhrase candidates (no-op for active compositions).
+    bool dismissAssociatedPhrasesIfAny(KeyKeyStepResult* outStep = nullptr);
+
     // Mode helpers that return toast info when notifications are enabled.
     KeyKeyStepResult toggleAlphanumericModeWithToast();
     KeyKeyStepResult toggleFullWidthModeWithToast();

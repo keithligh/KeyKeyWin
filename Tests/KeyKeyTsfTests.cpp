@@ -9507,6 +9507,182 @@ int main(int argc, char* argv[]) {
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }
 
+    // 27. v1.0.31: Issue #31 end-to-end TSF regression — committing a Chinese character with
+    //     AssociatedPhrase enabled and immediately opening Punctuation Keyboard (Ctrl+Alt+, via
+    //     OnPreservedKey, OnKeyDown, or Floating Bar), Symbol Table (Ctrl+Alt+.), or Shift+Space
+    //     must NEVER duplicate the committed character AND must dismiss transient AssociatedPhrase.
+    {
+        std::filesystem::path userDir27 = tempUser / L"Issue31NoDupCommitV1031";
+        std::filesystem::create_directories(userDir27, ec);
+        {
+            std::ofstream plist27(userDir27 / L"com.keykeywin.KeyKey.plist", std::ios::binary | std::ios::trunc);
+            plist27 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                       "<plist version=\"1.0\"><dict>\n"
+                       "<key>PrimaryInputMethod</key><string>Generic-simplex-cin</string>\n"
+                       "<key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n"
+                       "</dict></plist>\n";
+        }
+        BYTE savedKeys27[256] = {};
+        GetKeyboardState(savedKeys27);
+        BYTE plainKeys27[256] = {};
+        SetKeyboardState(plainKeys27);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", userDir27.c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        MockThreadMgr tm27;
+        MockEditableTfContext ctx27;
+        MockSingleContextDocMgr doc27(&ctx27);
+        tm27.focusedDocMgr = &doc27;
+        auto* svc27 = new KeyKeyTextService();
+        HRESULT hrAct27 = svc27->ActivateEx(&tm27, 2701, 0);
+        Expect(SUCCEEDED(hrAct27), "Section 27: ActivateEx succeeded for Issue #31 duplicate-commit regression suite");
+        svc27->OnSetFocus(&doc27, nullptr);
+
+        auto commitFirstQuickCharWithAssoc = [&](const char* label) -> std::wstring {
+            ctx27.backend.committedHistory.clear();
+            BYTE plain[256] = {};
+            SetKeyboardState(plain);
+            BOOL eaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, 'N', 0, &eaten);
+            svc27->OnKeyDown(&ctx27, 'N', 0, &eaten);
+            eaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, 'L', 0, &eaten);
+            svc27->OnKeyDown(&ctx27, 'L', 0, &eaten);
+            eaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, '1', 0, &eaten);
+            svc27->OnKeyDown(&ctx27, '1', 0, &eaten);
+            std::wstring joined;
+            for (const auto& s : ctx27.backend.committedHistory) joined += s;
+            Expect(!joined.empty() && ctx27.backend.committedHistory.size() == 1 &&
+                       svc27->engineSessionForTest() != nullptr &&
+                       !svc27->engineSessionForTest()->isComposing() &&
+                       svc27->engineSessionForTest()->isCandidateVisible(),
+                   std::string("Section 27 (") + label + "): Quick commit opens AssociatedPhrase with single committed char");
+            return joined;
+        };
+
+        // 27a. OnPreservedKey(GUID_KeyKeyPreservedKey_Symbol -> Ctrl+Alt+,) while AssociatedPhrase is open.
+        {
+            std::wstring first = commitFirstQuickCharWithAssoc("OnPreservedKey Ctrl+Alt+,");
+            BOOL eaten = FALSE;
+            svc27->OnPreservedKey(&ctx27, GUID_KeyKeyPreservedKey_Symbol, &eaten);
+            std::wstring joined;
+            for (const auto& s : ctx27.backend.committedHistory) joined += s;
+            Expect(eaten == TRUE && joined == first &&
+                       !svc27->engineSessionForTest()->isCandidateVisible() &&
+                       !svc27->candidateWindowForTest().isVisible() &&
+                       svc27->punctuationKeyboardWindowForTest().isVisible(),
+                   "Section 27a: OnPreservedKey Ctrl+Alt+, must not duplicate committed char and must dismiss AssociatedPhrase");
+            // Toggle punctuation keyboard closed.
+            eaten = FALSE;
+            svc27->OnPreservedKey(&ctx27, GUID_KeyKeyPreservedKey_Symbol, &eaten);
+        }
+
+        // 27b. OnKeyDown(Ctrl+Alt+,) while AssociatedPhrase is open.
+        {
+            std::wstring first = commitFirstQuickCharWithAssoc("OnKeyDown Ctrl+Alt+,");
+            BYTE caKeys[256] = {};
+            caKeys[VK_CONTROL] = 0x80;
+            caKeys[VK_MENU] = 0x80;
+            SetKeyboardState(caKeys);
+            BOOL eaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, VK_OEM_COMMA, 0, &eaten);
+            svc27->OnKeyDown(&ctx27, VK_OEM_COMMA, 0, &eaten);
+            std::wstring joined;
+            for (const auto& s : ctx27.backend.committedHistory) joined += s;
+            Expect(eaten == TRUE && joined == first &&
+                       !svc27->engineSessionForTest()->isCandidateVisible() &&
+                       !svc27->candidateWindowForTest().isVisible() &&
+                       svc27->punctuationKeyboardWindowForTest().isVisible(),
+                   "Section 27b: OnKeyDown Ctrl+Alt+, must not duplicate committed char and must dismiss AssociatedPhrase");
+            SetKeyboardState(plainKeys27);
+            BOOL escEaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, VK_ESCAPE, 0, &escEaten);
+            svc27->OnKeyDown(&ctx27, VK_ESCAPE, 0, &escEaten);
+        }
+
+        // 27c. OnPreservedKey(GUID_KeyKeyPreservedKey_SymbolTable -> Ctrl+Alt+.) while AssociatedPhrase is open.
+        {
+            std::wstring first = commitFirstQuickCharWithAssoc("OnPreservedKey Ctrl+Alt+.");
+            BOOL eaten = FALSE;
+            svc27->OnPreservedKey(&ctx27, GUID_KeyKeyPreservedKey_SymbolTable, &eaten);
+            std::wstring joined;
+            for (const auto& s : ctx27.backend.committedHistory) joined += s;
+            Expect(eaten == TRUE && joined == first &&
+                       !svc27->engineSessionForTest()->isCandidateVisible() &&
+                       !svc27->candidateWindowForTest().isVisible() &&
+                       svc27->symbolWindowForTest().isVisible(),
+                   "Section 27c: OnPreservedKey Ctrl+Alt+. must not duplicate committed char and must dismiss AssociatedPhrase");
+            eaten = FALSE;
+            svc27->OnPreservedKey(&ctx27, GUID_KeyKeyPreservedKey_SymbolTable, &eaten);
+        }
+
+        // 27d. Shift+Space both while AssociatedPhrase is open and after dismissing it (idle full-width toggle).
+        {
+            std::wstring first = commitFirstQuickCharWithAssoc("Shift+Space");
+            BYTE shKeys[256] = {};
+            shKeys[VK_SHIFT] = 0x80;
+            SetKeyboardState(shKeys);
+            BOOL eaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, VK_SPACE, 0, &eaten);
+            svc27->OnKeyDown(&ctx27, VK_SPACE, 0, &eaten);
+            std::wstring joined1;
+            for (const auto& s : ctx27.backend.committedHistory) joined1 += s;
+            Expect(eaten == TRUE && joined1 == first,
+                   "Section 27d-1: Shift+Space while AssociatedPhrase is visible must not duplicate committed char");
+
+            // Dismiss AssociatedPhrase via Esc, then toggle full-width via Shift+Space while idle.
+            SetKeyboardState(plainKeys27);
+            BOOL escEaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, VK_ESCAPE, 0, &escEaten);
+            svc27->OnKeyDown(&ctx27, VK_ESCAPE, 0, &escEaten);
+            SetKeyboardState(shKeys);
+            eaten = FALSE;
+            svc27->OnTestKeyDown(&ctx27, VK_SPACE, 0, &eaten);
+            svc27->OnKeyDown(&ctx27, VK_SPACE, 0, &eaten);
+            std::wstring joined2;
+            for (const auto& s : ctx27.backend.committedHistory) joined2 += s;
+            Expect(eaten == TRUE && joined2 == first && svc27->engineSessionForTest()->isFullWidthMode(),
+                   "Section 27d-2: Idle Shift+Space full-width toggle must not duplicate committed char");
+            // Restore half-width.
+            svc27->OnKeyDown(&ctx27, VK_SPACE, 0, &eaten);
+            SetKeyboardState(plainKeys27);
+        }
+
+        // 27e. Floating Bar / LangBar direct punctuation keyboard & symbol window open while AssociatedPhrase is open.
+        {
+            std::wstring first = commitFirstQuickCharWithAssoc("FloatingBar PunctKeyboard");
+            svc27->openPunctuationKeyboardFromLangBar();
+            std::wstring joined;
+            for (const auto& s : ctx27.backend.committedHistory) joined += s;
+            Expect(joined == first &&
+                       !svc27->engineSessionForTest()->isCandidateVisible() &&
+                       !svc27->candidateWindowForTest().isVisible() &&
+                       svc27->punctuationKeyboardWindowForTest().isVisible(),
+                   "Section 27e-1: openPunctuationKeyboardFromLangBar dismisses AssociatedPhrase without duplicating commit");
+            svc27->openPunctuationKeyboardFromLangBar();
+
+            std::wstring first2 = commitFirstQuickCharWithAssoc("FloatingBar SymbolWindow");
+            svc27->openSymbolPopupFromLangBar();
+            std::wstring joined2;
+            for (const auto& s : ctx27.backend.committedHistory) joined2 += s;
+            Expect(joined2 == first2 &&
+                       !svc27->engineSessionForTest()->isCandidateVisible() &&
+                       !svc27->candidateWindowForTest().isVisible() &&
+                       svc27->symbolWindowForTest().isVisible(),
+                   "Section 27e-2: openSymbolPopupFromLangBar dismisses AssociatedPhrase without duplicating commit");
+            svc27->openSymbolPopupFromLangBar();
+        }
+
+        svc27->OnSetFocus(nullptr, &doc27);
+        svc27->Deactivate();
+        svc27->Release();
+        SetKeyboardState(savedKeys27);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+    }
+
     KeyKeyEngineRuntime::EvictSharedInstance();
     EvictSharedDirect2DFactories();
 
