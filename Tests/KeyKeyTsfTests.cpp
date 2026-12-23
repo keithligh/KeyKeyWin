@@ -1669,6 +1669,15 @@ void DumpNativeTsfUiAuditPngs(const std::filesystem::path& auditDir,
         st.uiLanguage = "zh_HK";
         renderFloatingBar(st, 144, FloatingBarPart::Symbols, "floating_bar_150_classic_caps_symopen.png");
     }
+    {
+        FloatingBarState st;
+        st.imDisplayName = L"\u9B06\u99B3\u8036\u9B6F";
+        st.badgeGlyph = L"\u9B06";
+        st.punctKeyboardOpen = true;
+        st.themeMode = "Dark";
+        st.uiLanguage = "zh_HK";
+        renderFloatingBar(st, 144, FloatingBarPart::Symbols, "floating_bar_150_dark_kbdopen.png");
+    }
 
     // 6. CoreKeyKeyParityV210 PNGs: InputBufferWindow ([ go| ]), 10-key CandidateWindow ([1]..[0] + ▲/▼ + custom colors),
     //    and PunctuationKeyboardWindow (46-key QWERTY)
@@ -5136,8 +5145,8 @@ int main(int argc, char* argv[]) {
                                     FloatingBarPart::Width, FloatingBarPart::Settings}
                                 : std::vector<FloatingBarPart>{
                                     FloatingBarPart::Grip, FloatingBarPart::InputMethod, FloatingBarPart::ChiEng,
-                                    FloatingBarPart::TradSimp, FloatingBarPart::Width, FloatingBarPart::Symbols,
-                                    FloatingBarPart::Settings};
+                                    FloatingBarPart::Width, FloatingBarPart::TradSimp, FloatingBarPart::Symbols,
+                                    FloatingBarPart::PunctKeyboard, FloatingBarPart::Settings};
                             int prevRight = -1;
                             for (FloatingBarPart part : expectedParts) {
                                 RECT pr = fb.partRect(part);
@@ -5210,6 +5219,89 @@ int main(int argc, char* argv[]) {
             fbSvc->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::Symbols);
             Expect(!fbSvc->symbolWindowForTest().isVisible(),
                    "Section 15g: Second FloatingBar Symbols click toggles SymbolWindow closed");
+
+            // v1.0.33 KeyKeyMac parity: FloatingBar PunctKeyboard pill toggles PunctuationKeyboardWindow
+            // and live-syncs punctKeyboardOpen active highlight on open, second click, and close button.
+            fbSvc->floatingBarWindowMutableForTest().show(fbSvc->floatingBarWindowForTest().state(), -1, -1);
+            fbSvc->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::PunctKeyboard);
+            Expect(fbSvc->punctuationKeyboardWindowForTest().isVisible() &&
+                       fbSvc->floatingBarWindowForTest().state().punctKeyboardOpen,
+                   "Section 15g: FloatingBar PunctKeyboard click opens PunctuationKeyboardWindow and sets punctKeyboardOpen");
+            fbSvc->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::PunctKeyboard);
+            Expect(!fbSvc->punctuationKeyboardWindowForTest().isVisible() &&
+                       !fbSvc->floatingBarWindowForTest().state().punctKeyboardOpen,
+                   "Section 15g: Second FloatingBar PunctKeyboard click closes PunctuationKeyboardWindow and clears punctKeyboardOpen");
+            fbSvc->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::PunctKeyboard);
+            Expect(fbSvc->punctuationKeyboardWindowForTest().isVisible() &&
+                       fbSvc->floatingBarWindowForTest().state().punctKeyboardOpen,
+                   "Section 15g: Re-opened PunctuationKeyboardWindow before close-button highlight check");
+            {
+                const RECT closeRc = fbSvc->punctuationKeyboardWindowForTest().closeRect();
+                const int cx = (closeRc.left + closeRc.right) / 2;
+                const int cy = (closeRc.top + closeRc.bottom) / 2;
+                SendMessageW(fbSvc->punctuationKeyboardWindowForTest().hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(cx, cy));
+                SendMessageW(fbSvc->punctuationKeyboardWindowForTest().hwnd(), WM_LBUTTONUP, 0, MAKELPARAM(cx, cy));
+            }
+            Expect(!fbSvc->punctuationKeyboardWindowForTest().isVisible() &&
+                       !fbSvc->floatingBarWindowForTest().state().punctKeyboardOpen,
+                   "Section 15g: Closing PunctuationKeyboardWindow via X button clears FloatingBar punctKeyboardOpen highlight");
+
+            // UiHostProtocol ShowFloatingBar backward-compatible 2-byte punct tail round-trip & pre-reboot fallback
+            {
+                FloatingBarState txSt;
+                txSt.imDisplayName = L"\u667A\u6167\u7CB5\u8A9E";
+                txSt.badgeGlyph = L"\u7CB5";
+                txSt.punctKeyboardAvailable = true;
+                txSt.punctKeyboardOpen = true;
+                KeyKeyPopupMenuSnapshot txSnap;
+                txSnap.punctuationKeyboardAvailable = false;
+
+                UiHostWireWriter wNew(UiHostCommand::ShowFloatingBar);
+                wNew.writeFloatingBarState(txSt);
+                wNew.writeI32(100);
+                wNew.writeI32(200);
+                wNew.writeBool(false);
+                wNew.writeMenuSnapshot(txSnap);
+                wNew.writeBool(txSt.punctKeyboardAvailable);
+                wNew.writeBool(txSt.punctKeyboardOpen);
+
+                UiHostWireReader rNew(wNew.bytes().data(), wNew.bytes().size());
+                UiHostCommand cmdNew = UiHostCommand::HideAll;
+                FloatingBarState rxNew;
+                int32_t rxX = 0, rxY = 0;
+                bool rxUpd = true;
+                KeyKeyPopupMenuSnapshot rxSnapNew;
+                bool okNew = rNew.readHeader(cmdNew) &&
+                             cmdNew == UiHostCommand::ShowFloatingBar &&
+                             rNew.readFloatingBarState(rxNew) &&
+                             rNew.readI32(rxX) && rNew.readI32(rxY) &&
+                             rNew.readBool(rxUpd) &&
+                             rNew.readMenuSnapshot(rxSnapNew) &&
+                             rNew.readFloatingBarPunctTail(rxNew, false, false);
+                Expect(okNew && rxNew.punctKeyboardAvailable && rxNew.punctKeyboardOpen,
+                       "Section 15g: UiHostProtocol ShowFloatingBar round-trips punctKeyboardAvailable/Open tail");
+
+                UiHostWireWriter wLegacy(UiHostCommand::ShowFloatingBar);
+                wLegacy.writeFloatingBarState(txSt);
+                wLegacy.writeI32(100);
+                wLegacy.writeI32(200);
+                wLegacy.writeBool(false);
+                wLegacy.writeMenuSnapshot(txSnap);
+                UiHostWireReader rLegacy(wLegacy.bytes().data(), wLegacy.bytes().size());
+                UiHostCommand cmdLeg = UiHostCommand::HideAll;
+                FloatingBarState rxLeg;
+                KeyKeyPopupMenuSnapshot rxSnapLeg;
+                bool okLeg = rLegacy.readHeader(cmdLeg) &&
+                             cmdLeg == UiHostCommand::ShowFloatingBar &&
+                             rLegacy.readFloatingBarState(rxLeg) &&
+                             rLegacy.readI32(rxX) && rLegacy.readI32(rxY) &&
+                             rLegacy.readBool(rxUpd) &&
+                             rLegacy.readMenuSnapshot(rxSnapLeg) &&
+                             rLegacy.readFloatingBarPunctTail(rxLeg, rxSnapLeg.punctuationKeyboardAvailable, true);
+                Expect(okLeg && !rxLeg.punctKeyboardAvailable && rxLeg.punctKeyboardOpen,
+                       "Section 15g: UiHostProtocol pre-reboot ShowFloatingBar packet falls back cleanly without tail");
+            }
+
             fbSvc->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::Symbols);
             Expect(fbSvc->symbolWindowForTest().isVisible(),
                    "Section 15g: Third FloatingBar Symbols click re-opens SymbolWindow before focus loss");

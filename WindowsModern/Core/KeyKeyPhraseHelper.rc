@@ -2,8 +2,8 @@
 #pragma code_page(65001)
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,32,0
- PRODUCTVERSION 1,0,32,0
+ FILEVERSION 1,0,33,0
+ PRODUCTVERSION 1,0,33,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -16,11 +16,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "KeyKeyWin"
             VALUE "FileDescription", "KeyKey User Phrase Helper Library"
-            VALUE "FileVersion", "1.0.32.0"
+            VALUE "FileVersion", "1.0.33.0"
             VALUE "InternalName", "KeyKeyPhraseHelper"
             VALUE "LegalCopyright", "KeyKeyWin created by Keith Li. MIT License."
             VALUE "ProductName", "KeyKey for Windows 11"
-            VALUE "ProductVersion", "1.0.32-win11-2026"
+            VALUE "ProductVersion", "1.0.33-win11-2026"
         END
     END
     BLOCK "VarFileInfo"

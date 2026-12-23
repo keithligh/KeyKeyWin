@@ -27,6 +27,7 @@ enum class FloatingBarPart {
     Width,
     TradSimp,
     Symbols,
+    PunctKeyboard,
     Settings,
 };
 
@@ -38,6 +39,8 @@ struct FloatingBarState {
     bool isSimplified = false;
     bool symbolAvailable = true;
     bool symbolWindowOpen = false;
+    bool punctKeyboardAvailable = true;
+    bool punctKeyboardOpen = false;
     bool hideChiEngButton = false;
     bool transparentStatusBar = false;
     bool miniMode = false;
@@ -51,6 +54,7 @@ struct FloatingBarCallbacks {
     std::function<void()> onWidthClick;
     std::function<void()> onTradSimpClick;
     std::function<void(RECT barRect)> onSymbolsClick;
+    std::function<void()> onPunctKeyboardClick;
     std::function<void(POINT screenAnchor, bool openAbove)> onSettingsClick;
     std::function<void(POINT screenAnchor, bool openAbove)> onRightClick;
     std::function<void()> onToggleMiniMode;

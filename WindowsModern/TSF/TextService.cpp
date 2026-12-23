@@ -1750,6 +1750,9 @@ void KeyKeyTextService::handleUiHostCallback(UiHostCallbackType type, LPARAM lp)
         case UiHostCallbackType::FloatingBarSymbols:
             toggleSymbolWindow(nullptr, false);
             break;
+        case UiHostCallbackType::FloatingBarPunctKeyboard:
+            openPunctuationKeyboardFromLangBar();
+            break;
         case UiHostCallbackType::FloatingBarToggleMini:
             toggleFloatingBarMiniModeFromUi();
             break;
@@ -1766,6 +1769,7 @@ void KeyKeyTextService::handleUiHostCallback(UiHostCallbackType type, LPARAM lp)
         }
         case UiHostCallbackType::PunctSymbolSelected: {
             m_remotePunctKeyboardVisible = false;
+            syncFloatingBar(false, false);
             if (!m_session) return;
             wchar_t ch = static_cast<wchar_t>(static_cast<uint16_t>(lp));
             if (ch == 0) return;
@@ -1806,6 +1810,7 @@ void KeyKeyTextService::handleUiHostCallback(UiHostCallbackType type, LPARAM lp)
             break;
         case UiHostCallbackType::PunctClosed:
             m_remotePunctKeyboardVisible = false;
+            syncFloatingBar(false, false);
             break;
         case UiHostCallbackType::HostHidPopups:
             m_remoteCandidateVisible = false;
@@ -2524,6 +2529,7 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
                 m_uiHostClient.sendHidePunctKeyboard();
                 m_remotePunctKeyboardVisible = false;
             }
+            syncFloatingBar(false, false);
             *pfEaten = TRUE;
             return S_OK;
         }
@@ -2536,6 +2542,7 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
                 m_uiHostClient.sendHidePunctKeyboard();
                 m_remotePunctKeyboardVisible = false;
             }
+            syncFloatingBar(false, false);
             *pfEaten = TRUE;
             if (effCtx) {
                 KeyKeyStepResult symRes = m_session->commitDirectText(mapped);
@@ -2719,6 +2726,7 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
                 m_uiHostClient.sendHidePunctKeyboard();
                 m_remotePunctKeyboardVisible = false;
             }
+            syncFloatingBar(false, false);
             *pfEaten = TRUE;
             return S_OK;
         }
@@ -4078,12 +4086,16 @@ bool KeyKeyTextService::ensurePunctuationKeyboardWindow() {
         return true;
     }
     m_punctuationKeyboardWindow.setOnSymbolSelected([this](const std::wstring& sym) {
+        syncFloatingBar(false, false);
         if (!m_session) return;
         ITfContext* ctx = getFocusedContext();
         if (!ctx) return;
         KeyKeyStepResult res = m_session->commitDirectText(sym);
         applyStepResult(ctx, res, true);
         ctx->Release();
+    });
+    m_punctuationKeyboardWindow.setOnCloseRequested([this]() {
+        syncFloatingBar(false, false);
     });
     return true;
 }
@@ -4167,6 +4179,9 @@ bool KeyKeyTextService::ensureFloatingBarWindow() {
     };
     fbCallbacks.onSymbolsClick = [this](RECT barRect) {
         toggleSymbolWindow(&barRect, false);
+    };
+    fbCallbacks.onPunctKeyboardClick = [this]() {
+        openPunctuationKeyboardFromLangBar();
     };
     fbCallbacks.onSettingsClick = [this](POINT anchor, bool openAbove) {
         if (isSecureMode()) return;
@@ -4444,6 +4459,7 @@ void KeyKeyTextService::togglePunctuationKeyboard(const RECT& caretRect) {
             m_uiHostClient.sendHidePunctKeyboard();
             m_remotePunctKeyboardVisible = false;
         }
+        syncFloatingBar(false, false);
         return;
     }
     dismissToolTipWindow();
@@ -4460,6 +4476,7 @@ void KeyKeyTextService::togglePunctuationKeyboard(const RECT& caretRect) {
         m_punctuationKeyboardWindow.hide();
         m_remotePunctKeyboardVisible = m_uiHostClient.sendShowPunctKeyboard(
             caretRect, app.keyboardFollowCursor, app.themeMode, app.uiLanguage);
+        syncFloatingBar(false, false);
         return;
     }
     if (!ensurePunctuationKeyboardWindow()) {
@@ -4469,6 +4486,7 @@ void KeyKeyTextService::togglePunctuationKeyboard(const RECT& caretRect) {
         m_punctuationKeyboardWindow.hide();
         m_remotePunctKeyboardVisible = m_uiHostClient.sendShowPunctKeyboard(
             caretRect, app.keyboardFollowCursor, app.themeMode, app.uiLanguage);
+        syncFloatingBar(false, false);
         return;
     }
     m_punctuationKeyboardWindow.show(caretRect, app.keyboardFollowCursor, app.themeMode, app.uiLanguage);
@@ -4477,6 +4495,7 @@ void KeyKeyTextService::togglePunctuationKeyboard(const RECT& caretRect) {
         m_remotePunctKeyboardVisible = m_uiHostClient.sendShowPunctKeyboard(
             caretRect, app.keyboardFollowCursor, app.themeMode, app.uiLanguage);
     }
+    syncFloatingBar(false, false);
 }
 
 void KeyKeyTextService::endUIElementIfNeeded() {
@@ -4682,6 +4701,8 @@ FloatingBarState KeyKeyTextService::buildFloatingBarState() const {
     st.isSimplified = isSimplifiedChineseEnabled();
     st.symbolAvailable = isSymbolPickerAvailable();
     st.symbolWindowOpen = isSymbolWindowVisibleEffective();
+    st.punctKeyboardAvailable = isPunctuationKeyboardAvailable();
+    st.punctKeyboardOpen = isPunctuationKeyboardVisibleEffective();
     st.hideChiEngButton = isCapsLockAlphanumericMode();
     if (m_runtime) {
         auto app = m_runtime->appearanceSettings();

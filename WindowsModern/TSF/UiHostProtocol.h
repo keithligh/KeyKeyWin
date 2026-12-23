@@ -80,6 +80,7 @@ enum class UiHostCallbackType : uint32_t {
     SymbolClosed = 14,
     PunctClosed = 15,
     HostHidPopups = 16,
+    FloatingBarPunctKeyboard = 17,
 };
 
 class UiHostWireWriter {
@@ -383,6 +384,18 @@ public:
                readBool(out.miniMode) &&
                readString(out.themeMode) &&
                readString(out.uiLanguage);
+    }
+
+    // Optional trailing 2-byte ShowFloatingBar tail (after MenuSnapshot) preserving
+    // bi-directional wire compatibility with pre-reboot v2 TSF/UIHost peers.
+    bool readFloatingBarPunctTail(FloatingBarState& out, bool fallbackAvailable, bool fallbackOpen) {
+        if (remaining() >= 2) {
+            return readBool(out.punctKeyboardAvailable) &&
+                   readBool(out.punctKeyboardOpen);
+        }
+        out.punctKeyboardAvailable = fallbackAvailable;
+        out.punctKeyboardOpen = fallbackOpen;
+        return true;
     }
 
     bool readMenuSnapshot(KeyKeyPopupMenuSnapshot& out) {

@@ -306,6 +306,9 @@ private:
         cb.onSymbolsClick = [this](RECT /*barRect*/) {
             postCallback(UiHostCallbackType::FloatingBarSymbols);
         };
+        cb.onPunctKeyboardClick = [this]() {
+            postCallback(UiHostCallbackType::FloatingBarPunctKeyboard);
+        };
         cb.onSettingsClick = [this](POINT anchor, bool openAbove) {
             HMENU hMenu = BuildKeyKeyWin32PopupMenu(m_menuSnapshot, true, false);
             showMenuFromFloatingBar(hMenu, anchor, openAbove);
@@ -609,7 +612,9 @@ private:
                 bool updateOnly = false;
                 KeyKeyPopupMenuSnapshot menuSnap;
                 if (!r.readFloatingBarState(st) || !r.readI32(savedX) || !r.readI32(savedY) ||
-                    !r.readBool(updateOnly) || !r.readMenuSnapshot(menuSnap)) {
+                    !r.readBool(updateOnly) || !r.readMenuSnapshot(menuSnap) ||
+                    !r.readFloatingBarPunctTail(
+                        st, menuSnap.punctuationKeyboardAvailable, m_punctuationKeyboardWindow.isVisible())) {
                     return 0;
                 }
                 bindActiveClient(senderHwnd, senderPid);

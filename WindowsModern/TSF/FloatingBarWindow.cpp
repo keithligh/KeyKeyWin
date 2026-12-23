@@ -548,7 +548,14 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
                         !m_state.isAlphanumeric, false, false);
         }
 
-        // 4. Trad/Simp toggle (`繁` / `簡` / `简`, or `TC` / `SC` — placed before Half/Full to match classic KeyKey)
+        // 4. Half/Full width toggle (`半` / `全`, or `Half` / `Full` in English UI — placed before Trad/Simp to match KeyKeyMac & classic KeyKey)
+        std::wstring widthLabel = m_state.isFullWidth
+            ? (lang == BarLang::En ? L"Full" : L"\u5168")
+            : (lang == BarLang::En ? L"Half" : L"\u534A");
+        pushSegment(FloatingBarPart::Width, widthLabel, measureBtn(widthLabel, 28),
+                    m_state.isFullWidth, false, false);
+
+        // 5. Trad/Simp toggle (`繁` / `簡` / `简`, or `TC` / `SC`)
         std::wstring tsLabel;
         if (lang == BarLang::En) {
             tsLabel = m_state.isSimplified ? L"SC" : L"TC";
@@ -560,19 +567,15 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
         pushSegment(FloatingBarPart::TradSimp, tsLabel, measureBtn(tsLabel, 28),
                     m_state.isSimplified, false, false);
 
-        // 5. Half/Full width toggle (`半` / `全`, or `Half` / `Full` in English UI)
-        std::wstring widthLabel = m_state.isFullWidth
-            ? (lang == BarLang::En ? L"Full" : L"\u5168")
-            : (lang == BarLang::En ? L"Half" : L"\u534A");
-        pushSegment(FloatingBarPart::Width, widthLabel, measureBtn(widthLabel, 28),
-                    m_state.isFullWidth, false, false);
-
-        // 6. Symbols & Canned Messages (`符` or `Sym`, highlighted when SymbolWindow is open)
-        std::wstring symLabel = (lang == BarLang::En) ? L"Sym" : L"\u7B26";
-        pushSegment(FloatingBarPart::Symbols, symLabel, measureBtn(symLabel, 28),
+        // 6. Symbols & Canned Messages (`☺` Direct2D vector smiley, matching KeyKeyMac)
+        pushSegment(FloatingBarPart::Symbols, L"\u263A", ScaleByDpi(28, m_layoutDpi),
                     m_state.symbolWindowOpen, !m_state.symbolAvailable, false);
 
-        // 7. Settings / Preferences menu (`⚙`)
+        // 7. On-Screen Punctuation Keyboard (`⌨` Direct2D vector keyboard icon, matching KeyKeyMac)
+        pushSegment(FloatingBarPart::PunctKeyboard, L"\u2328", ScaleByDpi(28, m_layoutDpi),
+                    m_state.punctKeyboardOpen, !m_state.punctKeyboardAvailable, false);
+
+        // 8. Settings / Preferences menu (`⚙`)
         pushSegment(FloatingBarPart::Settings, L"\u2699", ScaleByDpi(28, m_layoutDpi),
                     false, false, false);
     }
@@ -731,6 +734,15 @@ void FloatingBarWindow::updateState(const FloatingBarState& state, int savedPosX
         m_hasNativeDwmBorder = ApplyWin11WindowChrome(m_hwnd, pal.isDark, &pal.border);
         SetWindowPos(m_hwnd, HWND_TOPMOST, pos.x, pos.y, widthPx, heightPx, SWP_NOACTIVATE);
     } else {
+        for (auto& seg : m_segments) {
+            if (seg.part == FloatingBarPart::Symbols) {
+                seg.activeHighlight = m_state.symbolWindowOpen;
+                seg.disabled = !m_state.symbolAvailable;
+            } else if (seg.part == FloatingBarPart::PunctKeyboard) {
+                seg.activeHighlight = m_state.punctKeyboardOpen;
+                seg.disabled = !m_state.punctKeyboardAvailable;
+            }
+        }
         UiPalette pal = ResolveUiPalette(m_state.themeMode);
         m_hasNativeDwmBorder = ApplyWin11WindowChrome(m_hwnd, pal.isDark, &pal.border);
     }
@@ -826,6 +838,11 @@ void FloatingBarWindow::activatePart(FloatingBarPart part) {
                     GetWindowRect(m_hwnd, &barRect);
                 }
                 m_callbacks.onSymbolsClick(barRect);
+            }
+            break;
+        case FloatingBarPart::PunctKeyboard:
+            if (m_state.punctKeyboardAvailable && m_callbacks.onPunctKeyboardClick) {
+                m_callbacks.onPunctKeyboardClick();
             }
             break;
         case FloatingBarPart::Settings:
@@ -990,6 +1007,77 @@ void FloatingBarWindow::renderToTarget(ID2D1RenderTarget* rt,
                 D2D1_RECT_F chevRc = D2D1::RectF(r.right - chevronW - 2.0f * scale, r.top, r.right - 2.0f * scale, r.bottom);
                 rt->DrawTextW(L"\u25BE", 1, chevronFmt, chevRc, textSecondaryBrush);
             }
+        } else if (seg.part == FloatingBarPart::Symbols && fg) {
+            // Crisp Direct2D vector smiley (`☺`) centered inside the pill (matches KeyKeyMac across all DPIs/themes)
+            const float cx = (r.left + r.right) * 0.5f;
+            const float cy = (r.top + r.bottom) * 0.5f;
+            const float rad = 6.8f * scale;
+            const float sw = (std::max)(1.15f, 1.35f * scale);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), fg, sw);
+            const float eyeR = (std::max)(0.9f, 1.05f * scale);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 2.3f * scale, cy - 1.6f * scale), eyeR, eyeR), fg);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 2.3f * scale, cy - 1.6f * scale), eyeR, eyeR), fg);
+            ID2D1Factory* rtFactory = nullptr;
+            rt->GetFactory(&rtFactory);
+            if (rtFactory) {
+                ID2D1PathGeometry* smileGeo = nullptr;
+                if (SUCCEEDED(rtFactory->CreatePathGeometry(&smileGeo)) && smileGeo) {
+                    ID2D1GeometrySink* sink = nullptr;
+                    if (SUCCEEDED(smileGeo->Open(&sink)) && sink) {
+                        sink->BeginFigure(D2D1::Point2F(cx - 2.9f * scale, cy + 1.25f * scale), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+                            D2D1::Point2F(cx, cy + 4.1f * scale),
+                            D2D1::Point2F(cx + 2.9f * scale, cy + 1.25f * scale)));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        sink->Release();
+
+                        ID2D1StrokeStyle* roundCapStyle = nullptr;
+                        D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+                            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
+                        rtFactory->CreateStrokeStyle(props, nullptr, 0, &roundCapStyle);
+                        rt->DrawGeometry(smileGeo, fg, sw, roundCapStyle);
+                        if (roundCapStyle) {
+                            roundCapStyle->Release();
+                        }
+                    }
+                    smileGeo->Release();
+                }
+                rtFactory->Release();
+            }
+        } else if (seg.part == FloatingBarPart::PunctKeyboard && fg) {
+            // Crisp Direct2D vector mini-keyboard (`⌨`) centered inside the pill
+            const float cx = (r.left + r.right) * 0.5f;
+            const float cy = (r.top + r.bottom) * 0.5f;
+            const float kw = 15.2f * scale;
+            const float kh = 10.6f * scale;
+            const float kLeft = cx - kw * 0.5f;
+            const float kTop = cy - kh * 0.5f;
+            const float sw = (std::max)(1.15f, 1.3f * scale);
+            rt->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(kLeft, kTop, kLeft + kw, kTop + kh), 2.0f * scale, 2.0f * scale),
+                fg,
+                sw);
+            const float keyW = 1.55f * scale;
+            const float keyH = 1.35f * scale;
+            const float rowY[2] = {kTop + 3.0f * scale, kTop + 5.35f * scale};
+            const float colX[4] = {
+                cx - 4.5f * scale,
+                cx - 1.5f * scale,
+                cx + 1.5f * scale,
+                cx + 4.5f * scale
+            };
+            for (float ky : rowY) {
+                for (float kx : colX) {
+                    rt->FillRectangle(
+                        D2D1::RectF(kx - keyW * 0.5f, ky - keyH * 0.5f, kx + keyW * 0.5f, ky + keyH * 0.5f),
+                        fg);
+                }
+            }
+            const float sbY = kTop + 7.85f * scale;
+            rt->FillRectangle(
+                D2D1::RectF(cx - 3.6f * scale, sbY - keyH * 0.5f, cx + 3.6f * scale, sbY + keyH * 0.5f),
+                fg);
         } else if (seg.part == FloatingBarPart::Settings && gearFmt && textPrimaryBrush) {
             rt->DrawTextW(
                 seg.label.c_str(), static_cast<UINT32>(seg.label.size()),

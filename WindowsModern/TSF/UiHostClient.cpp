@@ -281,6 +281,8 @@ bool UiHostClient::sendShowFloatingBar(const FloatingBarState& state,
     w.writeI32(static_cast<int32_t>(savedPosY));
     w.writeBool(updateOnly);
     w.writeMenuSnapshot(menuSnapshot);
+    w.writeBool(state.punctKeyboardAvailable);
+    w.writeBool(state.punctKeyboardOpen);
     return sendPacket(w);
 }
 
