@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.33.0")]
-[assembly: AssemblyFileVersion("1.0.33.0")]
-[assembly: AssemblyInformationalVersion("1.0.33-win11-2026")]
+[assembly: AssemblyVersion("1.0.34.0")]
+[assembly: AssemblyFileVersion("1.0.34.0")]
+[assembly: AssemblyInformationalVersion("1.0.34-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -918,6 +918,7 @@ namespace KeyKeyPreferences
                         !customForm.SetModuleEnabledForTest("Generic-cj-cin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-simplex-cin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-stroke5-cin", false) ||
+                        !customForm.SetModuleEnabledForTest("HanyuPinyin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-legacy_big5-cin", false))
                     {
                         throw new Exception("Failed to uncheck built-in/other modules in Module Management.");
@@ -950,6 +951,7 @@ namespace KeyKeyPreferences
                         customForm.IsModuleEnabledForTest("Generic-cj-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-simplex-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-stroke5-cin") ||
+                        customForm.IsModuleEnabledForTest("HanyuPinyin") ||
                         customForm.IsModuleEnabledForTest("Generic-legacy_big5-cin") ||
                         !customForm.IsModuleEnabledForTest("Generic-HK-cin") ||
                         !customForm.IsModuleEnabledForTest("Generic-ExtraTmp-cin"))
@@ -973,6 +975,7 @@ namespace KeyKeyPreferences
                     customForm.SetCantoneseOptionsForTest("Yale", true, true, true);
                     customForm.SetCantoneseAdvancedForTest(true, true);
                     customForm.SetCantoneseSpaceModeForTest(false);
+                    customForm.SetHanyuPinyinOptionsForTest("234567890", "Punctuations-cj-halfwidth-cin", true, false, false, false);
                     customForm.SetReverseLookupForTest("ReverseLookup-Cantonese-Yale");
                     customForm.AddUserCannedSnippetForTest("\u81EA\u8A02\u7F50\u982D", false, "user@example.com");
 
@@ -1027,6 +1030,14 @@ namespace KeyKeyPreferences
                     !cantoDocCheck.GetBool("AllowNumericToneInput", false) ||
                     cantoDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
                     throw new Exception("SmartCantonese plist did not round-trip Yale/fuzzy/phonological-abbrev/mixed-abbrev/frequency/numeric-tone/space-mode settings cleanly.");
+                var pinyinDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "HanyuPinyin"));
+                if (pinyinDocCheck.GetString("CandidateSelectionKeys", "") != "234567890" ||
+                    pinyinDocCheck.GetString("UseOverrideTable", "") != "Punctuations-cj-halfwidth-cin" ||
+                    !pinyinDocCheck.GetBool("AllowNumericToneInput", false) ||
+                    pinyinDocCheck.GetBool("UseDynamicFrequency", true) ||
+                    pinyinDocCheck.GetBool("ClearComposingTextWithEsc", true) ||
+                    pinyinDocCheck.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", true))
+                    throw new Exception("HanyuPinyin plist did not round-trip selection/punctuation/tone/frequency/esc/shift settings cleanly.");
                 if (!afterCustomSave.GetArray("ActivatedAroundFilters").Contains("ReverseLookup-Cantonese-Yale"))
                     throw new Exception("ReverseLookup-Cantonese-Yale did not persist in ActivatedAroundFilters.");
                 var cannedCats = PlistStore.LoadUserCannedCategories(isolatedDir);
@@ -1039,6 +1050,7 @@ namespace KeyKeyPreferences
                     !supArr.Contains("TraditionalMandarin") || !supArr.Contains("Generic-cj5-hk-cin") ||
                     !supArr.Contains("Generic-simplex5-hk-cin") || !supArr.Contains("Generic-cj-cin") ||
                     !supArr.Contains("Generic-simplex-cin") || !supArr.Contains("Generic-stroke5-cin") ||
+                    !supArr.Contains("HanyuPinyin") ||
                     supArr.Contains("Generic-HK-cin"))
                 {
                     throw new Exception("ModulesSuppressedFromUI did not match Screenshot 1 state.");

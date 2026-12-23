@@ -24,6 +24,10 @@ use keykey_engine::mandarin::{
     is_single_syllable_key, is_special_lexicon_key, parse_validated_reading_qstring,
     BopomofoSyllable, KeyboardLayout,
 };
+use keykey_engine::pinyin::{
+    bopomofo_syllable_to_canonical_pinyin, format_pinyin_diacritic, parse_pinyin_syllable_diacritic,
+    split_pinyin_syllable_ascii, PINYIN_KEY_PREFIX, PINYIN_REV_PREFIX, PINYIN_TONED_PREFIX,
+};
 use keykey_engine::tc2sc;
 use keykey_engine::win_ffi::{normalize_nfc, SqliteDb, StepResult};
 
@@ -36,6 +40,7 @@ struct CookerArgs {
     openformosa_bigrams: Option<PathBuf>,
     opencc_dir: Option<PathBuf>,
     cantonese_dir: Option<PathBuf>,
+    unihan_dir: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<CookerArgs, String> {
@@ -47,6 +52,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let mut openformosa_bigrams: Option<PathBuf> = None;
     let mut opencc_dir: Option<PathBuf> = None;
     let mut cantonese_dir: Option<PathBuf> = None;
+    let mut unihan_dir: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -85,6 +91,12 @@ fn parse_args() -> Result<CookerArgs, String> {
                     args.get(i).ok_or("missing --cantonese-dir value")?,
                 ));
             }
+            "--unihan-dir" => {
+                i += 1;
+                unihan_dir = Some(PathBuf::from(
+                    args.get(i).ok_or("missing --unihan-dir value")?,
+                ));
+            }
             other => positional.push(other.to_string()),
         }
         i += 1;
@@ -92,7 +104,7 @@ fn parse_args() -> Result<CookerArgs, String> {
 
     if positional.is_empty() {
         return Err(
-            "Usage: KeyKeyDbCooker <output_db> [version] [--klm-out <klm>] [--openvanilla-dir <dir>] [--mcbopomofo-dir <dir>] [--openformosa-bigrams <tsv>] [--opencc-dir <dir>] [--cantonese-dir <dir>]"
+            "Usage: KeyKeyDbCooker <output_db> [version] [--klm-out <klm>] [--openvanilla-dir <dir>] [--mcbopomofo-dir <dir>] [--openformosa-bigrams <tsv>] [--opencc-dir <dir>] [--cantonese-dir <dir>] [--unihan-dir <dir>]"
                 .to_string(),
         );
     }
@@ -101,7 +113,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.33-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.34-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -118,6 +130,7 @@ fn parse_args() -> Result<CookerArgs, String> {
         openformosa_bigrams,
         opencc_dir,
         cantonese_dir,
+        unihan_dir,
     })
 }
 
@@ -3815,6 +3828,914 @@ fn build_cantonese_anchor_index(
     );
 }
 
+fn parse_unihan_codepoint(tok: &str) -> Option<char> {
+    let hex = tok.strip_prefix("U+")?;
+    let val = u32::from_str_radix(hex, 16).ok()?;
+    char::from_u32(val)
+}
+
+fn build_edb_hanyu_pinyin_corpus(
+    unihan_dir: Option<&Path>,
+    mcbopomofo_dir: Option<&Path>,
+    opencc_dir: Option<&Path>,
+    cantonese_dir: Option<&Path>,
+    unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
+) -> Result<(), String> {
+    // Collect existing Traditional Mandarin single-char scores (`phrase.occ`-calibrated) from
+    // non-`@` unigrams so single-char ranking inherits real Traditional Chinese corpus frequency.
+    let mut mand_char_score: HashMap<char, f32> = HashMap::new();
+    for (q, vals) in unigrams.iter() {
+        if is_special_lexicon_key(q) || !is_single_syllable_key(q) {
+            continue;
+        }
+        for (w, &(prob, _)) in vals {
+            let mut it = w.chars();
+            if let (Some(ch), None) = (it.next(), it.next()) {
+                if is_cjk_char(ch) {
+                    mand_char_score
+                        .entry(ch)
+                        .and_modify(|s| {
+                            if prob > *s {
+                                *s = prob;
+                            }
+                        })
+                        .or_insert(prob);
+                }
+            }
+        }
+    }
+
+    // 1. Parse OpenCC TSCharacters.txt (S->T mapping + strict Simplified-only detection)
+    //    and HKVariants.txt / HKVariantsPhrases.txt (HK EDB glyph normalization).
+    let mut trad_keys: HashSet<char> = HashSet::new();
+    let mut simp_to_trad: HashMap<char, Vec<char>> = HashMap::new();
+    let mut simp_targets_ne: HashSet<char> = HashSet::new();
+    let mut hk_char_map: HashMap<char, char> = HashMap::new();
+    let mut hk_phrase_map: HashMap<String, String> = HashMap::new();
+
+    if let Some(dir) = opencc_dir {
+        if let Ok(ts_text) = fs::read_to_string(dir.join("TSCharacters.txt")) {
+            for raw in ts_text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let mut lit = lhs.trim().chars();
+                let (Some(tc), None) = (lit.next(), lit.next()) else {
+                    continue;
+                };
+                trad_keys.insert(tc);
+                for tok in rhs.split_whitespace() {
+                    let mut rit = tok.chars();
+                    if let (Some(sc), None) = (rit.next(), rit.next()) {
+                        let list = simp_to_trad.entry(sc).or_default();
+                        if !list.contains(&tc) {
+                            list.push(tc);
+                        }
+                        if sc != tc {
+                            simp_targets_ne.insert(sc);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(hkv_text) = fs::read_to_string(dir.join("HKVariants.txt")) {
+            for raw in hkv_text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let mut lit = lhs.trim().chars();
+                let (Some(src), None) = (lit.next(), lit.next()) else {
+                    continue;
+                };
+                // Explicitly preserve EDB 《常用字字形表》 distinctions:
+                // keep 線 (never 綫), keep 說/為/偽/眾, and split 著/着 strictly by reading.
+                if matches!(src, '線' | '說' | '為' | '偽' | '眾' | '著' | '着') {
+                    continue;
+                }
+                if let Some(first_tok) = rhs.split_whitespace().next() {
+                    let mut rit = first_tok.chars();
+                    if let (Some(dst), None) = (rit.next(), rit.next()) {
+                        if !matches!(dst, '綫' | '爲' | '僞' | '衆') {
+                            hk_char_map.insert(src, dst);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(hkp_text) = fs::read_to_string(dir.join("HKVariantsPhrases.txt")) {
+            for raw in hkp_text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let src = lhs.trim();
+                let Some(dst) = rhs.split_whitespace().next() else {
+                    continue;
+                };
+                if src.chars().count() == dst.chars().count()
+                    && !dst.contains('綫')
+                    && !dst.contains('爲')
+                    && !dst.contains('僞')
+                    && !dst.contains('衆')
+                    && !dst.contains("着名")
+                    && !dst.contains("着作")
+                {
+                    hk_phrase_map.insert(src.to_string(), dst.to_string());
+                }
+            }
+        }
+    }
+    // Enforce core HK EDB 《常用字字形表》 normalizations unconditionally (even offline).
+    for (src, dst) in [
+        ('衛', '衞'),
+        ('麵', '麪'),
+        ('裡', '裏'),
+        ('溫', '温'),
+        ('群', '羣'),
+        ('峰', '峯'),
+        ('床', '牀'),
+        ('綫', '線'),
+    ] {
+        hk_char_map.insert(src, dst);
+    }
+
+    let normalize_edb_word = |word: &str, syls: &[(&str, u8)]| -> String {
+        let base_word = hk_phrase_map.get(word).map(|s| s.as_str()).unwrap_or(word);
+        let mut out = String::with_capacity(base_word.len());
+        for (i, ch) in base_word.chars().enumerate() {
+            if ch == '著' || ch == '着' {
+                if let Some(&(base, _)) = syls.get(i) {
+                    if base == "zhu" {
+                        out.push('著');
+                        continue;
+                    } else if matches!(base, "zhe" | "zhao" | "zhuo") {
+                        out.push('着');
+                        continue;
+                    }
+                }
+            }
+            if let Some(&mapped) = hk_char_map.get(&ch) {
+                out.push(mapped);
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    };
+
+    // 2. Parse Unicode 16.0.0 Unihan (`kHKGlyph`, `kTGHZ2013`, `kMandarin`, `kHanyuPinlu`, `kXHC1983`, `kHanyuPinyin`)
+    let mut hk_glyphs: HashSet<char> = HashSet::new();
+    let mut tghz_raw: HashMap<char, Vec<(&'static str, u8)>> = HashMap::new();
+    let mut mandarin_cn: HashMap<char, (&'static str, u8)> = HashMap::new();
+    let mut cn_ne_tw: HashMap<char, ((&'static str, u8), (&'static str, u8))> = HashMap::new();
+    let mut pinlu_raw: HashMap<char, Vec<(&'static str, u8, u64)>> = HashMap::new();
+    let mut xhc_raw: HashMap<char, Vec<(&'static str, u8)>> = HashMap::new();
+    let mut hypy_raw: HashMap<char, Vec<(&'static str, u8)>> = HashMap::new();
+
+    let mut unihan_loaded = false;
+    if let Some(dir) = unihan_dir {
+        let dict_path = dir.join("Unihan_DictionaryLikeData.txt");
+        if dict_path.is_file() {
+            let text = fs::read_to_string(&dict_path)
+                .map_err(|e| format!("read Unihan_DictionaryLikeData.txt: {e}"))?;
+            for line in text.lines() {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let mut cols = line.split('\t');
+                let (Some(cp_s), Some(field)) = (cols.next(), cols.next()) else {
+                    continue;
+                };
+                if field == "kHKGlyph" {
+                    if let Some(ch) = parse_unihan_codepoint(cp_s) {
+                        hk_glyphs.insert(ch);
+                    }
+                }
+            }
+        }
+        let readings_path = dir.join("Unihan_Readings.txt");
+        if readings_path.is_file() {
+            let text = fs::read_to_string(&readings_path)
+                .map_err(|e| format!("read Unihan_Readings.txt: {e}"))?;
+            for line in text.lines() {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let mut cols = line.split('\t');
+                let (Some(cp_s), Some(field), Some(val)) = (cols.next(), cols.next(), cols.next())
+                else {
+                    continue;
+                };
+                let Some(ch) = parse_unihan_codepoint(cp_s) else {
+                    continue;
+                };
+                if !is_cjk_char(ch) {
+                    continue;
+                }
+                match field {
+                    "kTGHZ2013" => {
+                        let list = tghz_raw.entry(ch).or_default();
+                        for tok in val.split_whitespace() {
+                            if let Some((_, py)) = tok.split_once(':') {
+                                if let Some((b, Some(t))) = parse_pinyin_syllable_diacritic(py, true) {
+                                    if !list.contains(&(b, t)) {
+                                        list.push((b, t));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "kMandarin" => {
+                        let toks: Vec<&str> = val.split_whitespace().collect();
+                        if let Some(&first) = toks.first() {
+                            if let Some((b_cn, Some(t_cn))) =
+                                parse_pinyin_syllable_diacritic(first, true)
+                            {
+                                mandarin_cn.insert(ch, (b_cn, t_cn));
+                                if let Some(&second) = toks.get(1) {
+                                    if let Some((b_tw, Some(t_tw))) =
+                                        parse_pinyin_syllable_diacritic(second, true)
+                                    {
+                                        if (b_cn, t_cn) != (b_tw, t_tw) {
+                                            cn_ne_tw.insert(ch, ((b_cn, t_cn), (b_tw, t_tw)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "kHanyuPinlu" => {
+                        let list = pinlu_raw.entry(ch).or_default();
+                        for tok in val.split_whitespace() {
+                            if let Some((py, rest)) = tok.split_once('(') {
+                                let cnt = rest
+                                    .trim_end_matches(')')
+                                    .parse::<u64>()
+                                    .unwrap_or(1)
+                                    .max(1);
+                                if let Some((b, Some(t))) = parse_pinyin_syllable_diacritic(py, true) {
+                                    list.push((b, t, cnt));
+                                }
+                            }
+                        }
+                    }
+                    "kXHC1983" => {
+                        let list = xhc_raw.entry(ch).or_default();
+                        for tok in val.split_whitespace() {
+                            if let Some((_, py)) = tok.split_once(':') {
+                                if let Some((b, Some(t))) = parse_pinyin_syllable_diacritic(py, true) {
+                                    if !list.contains(&(b, t)) {
+                                        list.push((b, t));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "kHanyuPinyin" => {
+                        let list = hypy_raw.entry(ch).or_default();
+                        for tok in val.split_whitespace() {
+                            if let Some((_, pys)) = tok.split_once(':') {
+                                for py in pys.split(',') {
+                                    if let Some((b, Some(t))) =
+                                        parse_pinyin_syllable_diacritic(py, true)
+                                    {
+                                        if !list.contains(&(b, t)) {
+                                            list.push((b, t));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            unihan_loaded = !mandarin_cn.is_empty() || !tghz_raw.is_empty();
+        }
+    }
+
+    // Strict Simplified-only character filter: excludes PRC Simplified-only glyphs (`卫`, `国`, `汉`)
+    // from default Traditional output while keeping every HK/Traditional char (`面`, `邨`, `衞`, `麪`, etc.).
+    let strict_simp_only: HashSet<char> = simp_targets_ne
+        .into_iter()
+        .filter(|ch| {
+            !trad_keys.contains(ch)
+                && !hk_glyphs.contains(ch)
+                && !mand_char_score.contains_key(ch)
+        })
+        .collect();
+
+    // Propagate Simplified `kTGHZ2013` and `kHanyuPinlu` frequencies onto their Traditional counterparts.
+    let mut tghz_trad: HashMap<char, Vec<(&'static str, u8)>> = HashMap::new();
+    for (&ch, list) in &tghz_raw {
+        if !strict_simp_only.contains(&ch) {
+            let dst = tghz_trad.entry(ch).or_default();
+            for &r in list {
+                if !dst.contains(&r) {
+                    dst.push(r);
+                }
+            }
+        }
+        if let Some(trads) = simp_to_trad.get(&ch) {
+            for &tc in trads {
+                if strict_simp_only.contains(&tc) {
+                    continue;
+                }
+                let dst = tghz_trad.entry(tc).or_default();
+                for &r in list {
+                    if !dst.contains(&r) {
+                        dst.push(r);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pinlu_trad: HashMap<char, HashMap<(&'static str, u8), u64>> = HashMap::new();
+    for (&ch, list) in &pinlu_raw {
+        let mut add_to = |target: char| {
+            if strict_simp_only.contains(&target) {
+                return;
+            }
+            let m = pinlu_trad.entry(target).or_default();
+            for &(b, t, cnt) in list {
+                let e = m.entry((b, t)).or_insert(0);
+                if cnt > *e {
+                    *e = cnt;
+                }
+            }
+        };
+        add_to(ch);
+        if let Some(trads) = simp_to_trad.get(&ch) {
+            for &tc in trads {
+                add_to(tc);
+            }
+        }
+    }
+
+    // 3. Emit single-character `@P:`, `@PT:`, `@PR:` entries (with HK EDB priority & guards)
+    let mut all_trad_chars: BTreeSet<char> = BTreeSet::new();
+    for &c in tghz_trad
+        .keys()
+        .chain(mandarin_cn.keys())
+        .chain(xhc_raw.keys())
+        .chain(hypy_raw.keys())
+    {
+        if is_cjk_char(c) && !strict_simp_only.contains(&c) {
+            all_trad_chars.insert(c);
+        }
+    }
+
+    let mut primary_reading_for_char: HashMap<char, (&'static str, u8)> = HashMap::new();
+    let mut py_char_count = 0usize;
+    let mut py_rev_count = 0usize;
+
+    let push_py_reading =
+        |readings: &mut Vec<(&'static str, u8, f32)>, b: &'static str, t: u8, bonus: f32| {
+            if let Some(existing) = readings.iter_mut().find(|x| x.0 == b && x.1 == t) {
+                if bonus > existing.2 {
+                    existing.2 = bonus;
+                }
+            } else {
+                readings.push((b, t, bonus));
+            }
+        };
+
+    for ch in all_trad_chars {
+        let mut readings: Vec<(&'static str, u8, f32)> = Vec::new();
+
+        if let Some(cn_r) = mandarin_cn.get(&ch) {
+            push_py_reading(&mut readings, cn_r.0, cn_r.1, 0.35);
+        }
+        if let Some(list) = tghz_trad.get(&ch) {
+            for (idx, &(b, t)) in list.iter().enumerate() {
+                push_py_reading(&mut readings, b, t, if idx == 0 { 0.30 } else { 0.05 });
+            }
+        }
+        if let Some(pmap) = pinlu_trad.get(&ch) {
+            for (&(b, t), &cnt) in pmap {
+                let b_log = ((cnt as f64).log10() as f32 * 0.15).clamp(0.0, 0.70);
+                push_py_reading(&mut readings, b, t, b_log);
+            }
+        }
+        if let Some(list) = xhc_raw.get(&ch) {
+            for (idx, &(b, t)) in list.iter().enumerate() {
+                push_py_reading(&mut readings, b, t, if idx == 0 { 0.10 } else { -0.15 });
+            }
+        }
+        if readings.is_empty() {
+            if let Some(list) = hypy_raw.get(&ch) {
+                for (idx, &(b, t)) in list.iter().enumerate() {
+                    push_py_reading(&mut readings, b, t, if idx == 0 { -0.20 } else { -0.50 });
+                }
+            }
+        }
+
+        // Explicit EDB Putonghua reading guards:
+        match ch {
+            '着' => {
+                readings.retain(|r| r.0 != "zhu");
+                push_py_reading(&mut readings, "zhe", 5, 0.85);
+                push_py_reading(&mut readings, "zhao", 2, 0.75);
+                push_py_reading(&mut readings, "zhuo", 2, 0.65);
+                push_py_reading(&mut readings, "zhao", 1, 0.45);
+            }
+            '著' => {
+                readings.retain(|r| r.0 == "zhu");
+                push_py_reading(&mut readings, "zhu", 4, 0.85);
+            }
+            '綠' => {
+                // Strict ü=v rule: keep 綠 on `lv4` (never `lu`) for orthodox EDB spelling.
+                readings.retain(|r| r.0 == "lv");
+                push_py_reading(&mut readings, "lv", 4, 0.80);
+            }
+            '一' => {
+                push_py_reading(&mut readings, "yi", 1, 0.90);
+                push_py_reading(&mut readings, "yi", 2, 0.70);
+                push_py_reading(&mut readings, "yi", 4, 0.70);
+            }
+            '不' => {
+                push_py_reading(&mut readings, "bu", 4, 0.90);
+                push_py_reading(&mut readings, "bu", 2, 0.70);
+            }
+            '邨' => push_py_reading(&mut readings, "cun", 1, 0.95),
+            '埗' => push_py_reading(&mut readings, "bu", 4, 0.95),
+            '鰂' => push_py_reading(&mut readings, "zei", 2, 0.95),
+            _ => {}
+        }
+
+        if readings.is_empty() {
+            continue;
+        }
+
+        // Base character frequency from Pinlu (Putonghua corpus) + McBopomofo Traditional corpus
+        let max_pinlu = pinlu_trad
+            .get(&ch)
+            .and_then(|m| m.values().copied().max())
+            .unwrap_or(0);
+        let pinlu_score = if max_pinlu > 0 {
+            (((max_pinlu as f64) / 2_500_000.0).log10() as f32).clamp(-7.50, -1.20)
+        } else {
+            -8.20
+        };
+        let mand_score = mand_char_score.get(&ch).copied().unwrap_or(-8.50);
+        let mut base_score = pinlu_score.max(mand_score);
+
+        // HK EDB 《常用字字形表》 (kHKGlyph) priority (+0.45) & rare Ext-A/Plane-2+ floor (-9.20)
+        let is_hk = hk_glyphs.contains(&ch);
+        let cp = ch as u32;
+        if is_hk {
+            base_score += 0.45;
+        } else if !(0x4E00..=0x9FFF).contains(&cp) {
+            base_score = base_score.min(-9.20);
+        }
+
+        // HK EDB variant priority: prefer HK standard forms (`衞`/`麪`/`裏`/`温`/`羣`/`峯`/`牀`/`線`)
+        // ahead of Taiwan/archaic forms (`衛`/`麵`/`裡`/`溫`/`群`/`峰`/`床`/`綫`/`爲`/`僞`/`衆`).
+        match ch {
+            '衞' | '麪' | '裏' | '温' | '羣' | '峯' | '牀' | '線' => base_score += 0.55,
+            '衛' | '麵' | '裡' | '溫' | '群' | '峰' | '床' | '綫' => base_score -= 0.45,
+            '爲' | '僞' | '衆' | '喫' | '个' => base_score -= 2.50,
+            '邨' | '埗' | '鰂' => base_score = base_score.max(-2.20),
+            '綠' => base_score = base_score.max(-2.60),
+            _ => {}
+        }
+
+        readings.sort_by(|a, b| {
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| (a.0, a.1).cmp(&(b.0, b.1)))
+        });
+        primary_reading_for_char.insert(ch, (readings[0].0, readings[0].1));
+
+        let ch_str = ch.to_string();
+        let mut rev_diacritics: Vec<String> = Vec::new();
+        for (idx, &(base, tone, r_bonus)) in readings.iter().enumerate() {
+            let sc = (base_score + r_bonus - (idx as f32) * 0.15).clamp(-9.60, -0.10);
+            let p_key = format!("{PINYIN_KEY_PREFIX}{base}");
+            let pt_key = format!("{PINYIN_TONED_PREFIX}{base}{tone}");
+            insert_unigram_max(unigrams, &p_key, &ch_str, sc, 0.0);
+            insert_unigram_max(unigrams, &pt_key, &ch_str, sc, 0.0);
+            if rev_diacritics.len() < 4 {
+                let d = format_pinyin_diacritic(base, tone);
+                if !rev_diacritics.contains(&d) {
+                    rev_diacritics.push(d);
+                }
+            }
+        }
+        if !rev_diacritics.is_empty() {
+            let pr_key = format!("{PINYIN_REV_PREFIX}{ch_str}");
+            insert_unigram_max(unigrams, &pr_key, &rev_diacritics.join(" "), 0.0, 0.0);
+            py_rev_count += 1;
+        }
+        py_char_count += 1;
+    }
+
+    // 4. Multi-character Putonghua + HK written vocabulary (`2..=4` chars)
+    //    Exclude Taiwan-only Guoyu readings for explicit 《普通話異讀詞審音表》 divergences.
+    let tw_only_excluded: HashSet<(&str, &str)> = [
+        ("le-se", "垃圾"),
+        ("gua-niu", "蝸牛"),
+        ("bao-gua", "包括"),
+        ("yi-ti", "液體"),
+        ("jiao-se", "角色"),
+        ("shui-fu", "說服"),
+        ("qi-e", "企鵝"),
+    ]
+    .into_iter()
+    .collect();
+    let tw_only_toned_excluded: HashSet<(&str, &str)> = [
+        ("xing1-qi2", "星期"),
+        ("wei2-feng1", "微風"),
+        ("wei2-xian3", "危險"),
+        ("yan2-jiu4", "研究"),
+        ("fa4-guo2", "法國"),
+        ("ya3-zhou1", "亞洲"),
+        ("you3-yi2", "友誼"),
+        ("tu2-ran2", "突然"),
+        ("fu4-za4", "複雜"),
+    ]
+    .into_iter()
+    .collect();
+
+    let mut py_word_count = 0usize;
+    let mut py_toned_word_count = 0usize;
+    if let Some(mc_dir) = mcbopomofo_dir {
+        let map_path = mc_dir.join("BPMFMappings.txt");
+        let occ_path = mc_dir.join("phrase.occ");
+        if map_path.is_file() && occ_path.is_file() {
+            let occ_text = fs::read_to_string(&occ_path)
+                .map_err(|e| format!("read phrase.occ for pinyin: {e}"))?;
+            let mut occ_map: HashMap<String, i64> = HashMap::with_capacity(200_000);
+            let mut norm: f64 = 0.0;
+            for line in occ_text.lines() {
+                let trimmed = line.trim_start_matches('\u{FEFF}').trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let mut parts = trimmed.split_whitespace();
+                let (Some(phrase), Some(cnt_s)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                if let Ok(cnt) = cnt_s.parse::<i64>() {
+                    if cnt > 0 {
+                        *occ_map.entry(phrase.to_string()).or_insert(0) += cnt;
+                        let clen = phrase.chars().count().clamp(1, 8) as i32;
+                        norm += 2.7f64.powi(clen - 1) * (cnt as f64);
+                    }
+                }
+            }
+            if norm < 1.0 {
+                norm = 1.0;
+            }
+
+            let map_text = fs::read_to_string(&map_path)
+                .map_err(|e| format!("read BPMFMappings.txt for pinyin: {e}"))?;
+            for line in map_text.lines() {
+                let trimmed = line.trim_start_matches('\u{FEFF}').trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                if parts.len() < 3 {
+                    continue;
+                }
+                let raw_word = parts[0];
+                if contains_legacy_brand(raw_word)
+                    || contains_unsolicited_assoc_profanity(raw_word)
+                    || is_colloquial_excluded_from_written(raw_word)
+                {
+                    continue;
+                }
+                let chars: Vec<char> = raw_word.chars().collect();
+                let syl_tokens = &parts[1..];
+                if !(2..=4).contains(&chars.len())
+                    || syl_tokens.len() != chars.len()
+                    || !chars.iter().all(|&c| is_cjk_char(c))
+                {
+                    continue;
+                }
+                let occ = occ_map.get(raw_word).copied().unwrap_or(0);
+                let min_occ = if chars.len() == 2 { 2 } else { 5 };
+                if occ < min_occ {
+                    continue;
+                }
+
+                let mut syls: Vec<(&'static str, u8)> = Vec::with_capacity(chars.len());
+                let mut ok = true;
+                for (&ch, &tok) in chars.iter().zip(syl_tokens.iter()) {
+                    let syl = BopomofoSyllable::from_composed_string(tok);
+                    let Some((mut b, mut t)) = bopomofo_syllable_to_canonical_pinyin(syl) else {
+                        ok = false;
+                        break;
+                    };
+                    // Heteronym-safe Taiwan -> Putonghua remapping:
+                    // only remap when Unihan kMandarin marks CN != TW AND kTGHZ2013 excludes TW.
+                    if let Some(&(cn_r, tw_r)) = cn_ne_tw.get(&ch) {
+                        if (b, t) == tw_r {
+                            let tw_allowed_in_cn = tghz_trad
+                                .get(&ch)
+                                .map(|list| list.contains(&tw_r))
+                                .unwrap_or(false);
+                            if !tw_allowed_in_cn {
+                                b = cn_r.0;
+                                t = cn_r.1;
+                            }
+                        }
+                    }
+                    syls.push((b, t));
+                }
+                if !ok {
+                    continue;
+                }
+
+                let word = normalize_edb_word(raw_word, &syls);
+                let base_key: String = syls.iter().map(|s| s.0).collect::<Vec<_>>().join("-");
+                let toned_key: String = syls
+                    .iter()
+                    .map(|s| format!("{}{}", s.0, s.1))
+                    .collect::<Vec<_>>()
+                    .join("-");
+
+                if (tw_only_excluded.contains(&(base_key.as_str(), word.as_str()))
+                    && word != "企鵝")
+                    || tw_only_toned_excluded.contains(&(toned_key.as_str(), word.as_str()))
+                {
+                    continue;
+                }
+                // Guard `企鵝` (TW `qi4-e2` vs Putonghua `qi3-e2`): skip `qi4-e2` toned key.
+                if word == "企鵝" && toned_key == "qi4-e2" {
+                    continue;
+                }
+
+                let scaled = 2.7f64.powi((chars.len() as i32) - 1) * (occ as f64);
+                let sc = (scaled / norm).log10().clamp(-8.50, -0.20) as f32;
+                let p_key = format!("{PINYIN_KEY_PREFIX}{base_key}");
+                insert_unigram_max(unigrams, &p_key, &word, sc, 0.0);
+                py_word_count += 1;
+
+                if occ >= 150 {
+                    let pt_key = format!("{PINYIN_TONED_PREFIX}{toned_key}");
+                    insert_unigram_max(unigrams, &pt_key, &word, sc, 0.0);
+                    py_toned_word_count += 1;
+                }
+            }
+        }
+    }
+
+    // 5. Harvest written Hong Kong community vocabulary from rime-cantonese (excluding spoken slang)
+    if let Some(c_dir) = cantonese_dir {
+        let words_yaml = c_dir.join("jyut6ping3.words.dict.yaml");
+        if words_yaml.is_file() && !primary_reading_for_char.is_empty() {
+            if let Ok(text) = fs::read_to_string(&words_yaml) {
+                let mut in_body = false;
+                for raw in text.lines() {
+                    let line = raw.trim_start_matches('\u{FEFF}').trim();
+                    if !in_body {
+                        if line == "..." {
+                            in_body = true;
+                        }
+                        continue;
+                    }
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let cols: Vec<&str> = line.split('\t').collect();
+                    let raw_word = cols[0].trim();
+                    let chars: Vec<char> = raw_word.chars().collect();
+                    if !(2..=4).contains(&chars.len())
+                        || !chars.iter().all(|&c| is_cjk_char(c))
+                        || contains_legacy_brand(raw_word)
+                        || contains_unsolicited_assoc_profanity(raw_word)
+                        || is_colloquial_excluded_from_written(raw_word)
+                    {
+                        continue;
+                    }
+                    let weight: f64 = cols
+                        .get(2)
+                        .and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    if weight < 3.0 {
+                        continue;
+                    }
+                    let mut syls: Vec<(&'static str, u8)> = Vec::with_capacity(chars.len());
+                    let mut ok = true;
+                    for &ch in &chars {
+                        if let Some(&r) = primary_reading_for_char.get(&ch) {
+                            syls.push(r);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    let word = normalize_edb_word(raw_word, &syls);
+                    let base_key: String = syls.iter().map(|s| s.0).collect::<Vec<_>>().join("-");
+                    if tw_only_excluded.contains(&(base_key.as_str(), word.as_str())) {
+                        continue;
+                    }
+                    let p_key = format!("{PINYIN_KEY_PREFIX}{base_key}");
+                    // Only seed written HK words gently so established Putonghua words keep precedence.
+                    if !unigrams.get(&p_key).map_or(false, |m| m.contains_key(&word)) {
+                        let sc = (-5.80 + (weight.log10() as f32 * 0.25)).clamp(-6.20, -4.50);
+                        insert_unigram_max(unigrams, &p_key, &word, sc, 0.0);
+                        py_word_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Curated audited 《普通話異讀詞審音表》 + HK EDB primary curriculum & community words
+    //    (Also serves as the deterministic offline `--from-source-only` fallback.)
+    const CURATED_EDB_CHARS: &[(&str, &str, u8, f32)] = &[
+        ("女", "nv", 3, -1.80),
+        ("綠", "lv", 4, -2.10),
+        ("旅", "lv", 3, -2.20),
+        ("略", "lve", 4, -2.40),
+        ("虐", "nve", 4, -2.80),
+        ("邨", "cun", 1, -2.20),
+        ("埗", "bu", 4, -2.20),
+        ("鰂", "zei", 2, -2.20),
+        ("衞", "wei", 4, -2.00),
+        ("麪", "mian", 4, -2.10),
+        ("裏", "li", 3, -1.80),
+        ("温", "wen", 1, -2.10),
+        ("羣", "qun", 2, -2.20),
+        ("峯", "feng", 1, -2.30),
+        ("牀", "chuang", 2, -2.30),
+        ("線", "xian", 4, -1.90),
+        ("着", "zhe", 5, -1.70),
+        ("着", "zhao", 2, -1.90),
+        ("着", "zhuo", 2, -2.10),
+        ("著", "zhu", 4, -1.90),
+        ("一", "yi", 1, -1.20),
+        ("一", "yi", 2, -1.40),
+        ("一", "yi", 4, -1.40),
+        ("不", "bu", 4, -1.20),
+        ("不", "bu", 2, -1.40),
+        ("你", "ni", 3, -1.30),
+        ("好", "hao", 3, -1.30),
+        ("我", "wo", 3, -1.20),
+        ("們", "men", 5, -1.40),
+        ("道", "dao", 4, -1.60),
+        ("到", "dao", 4, -1.50),
+        ("倒", "dao", 3, -1.90),
+        ("刀", "dao", 1, -2.00),
+        ("西", "xi", 1, -1.70),
+        ("安", "an", 1, -1.70),
+        ("先", "xian", 1, -1.70),
+        ("去", "qu", 4, -1.50),
+        ("魚", "yu", 2, -1.90),
+        ("居", "ju", 1, -1.90),
+        ("需", "xu", 1, -1.80),
+    ];
+    let mut curated_rev_by_char: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for &(ch, base, tone, sc) in CURATED_EDB_CHARS {
+        let p_key = format!("{PINYIN_KEY_PREFIX}{base}");
+        let pt_key = format!("{PINYIN_TONED_PREFIX}{base}{tone}");
+        insert_unigram_max(unigrams, &p_key, ch, sc, 0.0);
+        insert_unigram_max(unigrams, &pt_key, ch, sc, 0.0);
+        let d = format_pinyin_diacritic(base, tone);
+        let list = curated_rev_by_char.entry(ch).or_default();
+        if list.len() < 4 && !list.contains(&d) {
+            list.push(d);
+        }
+    }
+    for (ch, readings) in curated_rev_by_char {
+        let pr_key = format!("{PINYIN_REV_PREFIX}{ch}");
+        if !unigrams.contains_key(&pr_key) && !readings.is_empty() {
+            insert_unigram_max(unigrams, &pr_key, &readings.join(" "), 0.0, 0.0);
+            py_rev_count += 1;
+        }
+    }
+
+    const CURATED_EDB_WORDS: &[(&str, &str, f32)] = &[
+        // 《普通話異讀詞審音表》 CN Putonghua vs TW Guoyu divergences
+        ("垃圾", "la1-ji1", -1.40),
+        ("星期", "xing1-qi1", -1.30),
+        ("企鵝", "qi3-e2", -1.60),
+        ("微風", "wei1-feng1", -1.60),
+        ("危險", "wei1-xian3", -1.50),
+        ("研究", "yan2-jiu1", -1.40),
+        ("法國", "fa3-guo2", -1.40),
+        ("蝸牛", "wo1-niu2", -1.70),
+        ("包括", "bao1-kuo4", -1.30),
+        ("液體", "ye4-ti3", -1.60),
+        ("亞洲", "ya4-zhou1", -1.50),
+        ("友誼", "you3-yi4", -1.50),
+        ("突然", "tu1-ran2", -1.40),
+        ("角色", "jue2-se4", -1.50),
+        ("說服", "shuo1-fu2", -1.60),
+        ("休息", "xiu1-xi5", -1.40),
+        ("複雜", "fu4-za2", -1.50),
+        ("知識", "zhi1-shi5", -1.40),
+        ("認識", "ren4-shi5", -1.40),
+        ("阿姨", "a1-yi2", -1.60),
+        ("便宜", "pian2-yi5", -1.50),
+        // Textbook tone sandhi (一 / 不)
+        ("一個", "yi2-ge4", -1.10),
+        ("一個", "yi1-ge4", -1.20),
+        ("一起", "yi4-qi3", -1.20),
+        ("一起", "yi1-qi3", -1.30),
+        ("不是", "bu2-shi4", -1.10),
+        ("不是", "bu4-shi4", -1.20),
+        ("不要", "bu2-yao4", -1.15),
+        ("不要", "bu4-yao4", -1.25),
+        // HK EDB 《常用字字形表》 + reading-split 着 vs 著
+        ("衞生", "wei4-sheng1", -1.35),
+        ("麪包", "mian4-bao1", -1.35),
+        ("麪條", "mian4-tiao2", -1.50),
+        ("麪粉", "mian4-fen3", -1.55),
+        ("裏面", "li3-mian4", -1.30),
+        ("温暖", "wen1-nuan3", -1.45),
+        ("温度", "wen1-du4", -1.45),
+        ("温習", "wen1-xi2", -1.45),
+        ("人羣", "ren2-qun2", -1.55),
+        ("山峯", "shan1-feng1", -1.60),
+        ("起牀", "qi3-chuang2", -1.50),
+        ("着火", "zhao2-huo3", -1.50),
+        ("着急", "zhao2-ji2", -1.40),
+        ("着手", "zhuo2-shou3", -1.50),
+        ("着陸", "zhuo2-lu4", -1.55),
+        ("穿着", "chuan1-zhuo2", -1.50),
+        ("接着", "jie1-zhe5", -1.40),
+        ("跟着", "gen1-zhe5", -1.40),
+        ("著名", "zhu4-ming2", -1.35),
+        ("著作", "zhu4-zuo4", -1.45),
+        // HK community & primary school terms
+        ("八達通", "ba1-da2-tong1", -1.60),
+        ("飲茶", "yin3-cha2", -1.65),
+        ("酒樓", "jiu3-lou2", -1.60),
+        ("的士", "di1-shi4", -1.65),
+        ("洗手間", "xi3-shou3-jian1", -1.55),
+        ("蛋撻", "dan4-ta4", -1.70),
+        ("菠蘿包", "bo1-luo2-bao1", -1.70),
+        ("課室", "ke4-shi4", -1.55),
+        ("屋邨", "wu1-cun1", -1.65),
+        ("深水埗", "shen1-shui3-bu4", -1.60),
+        ("鰂魚涌", "zei2-yu2-chong1", -1.70),
+        ("香港", "xiang1-gang3", -1.15),
+        ("普通話", "pu3-tong1-hua4", -1.30),
+        ("漢語拼音", "han4-yu3-pin1-yin1", -1.30),
+        ("你好", "ni3-hao3", -1.10),
+        ("電腦", "dian4-nao3", -1.30),
+        ("學校", "xue2-xiao4", -1.25),
+        ("老師", "lao3-shi1", -1.25),
+        ("同學", "tong2-xue2", -1.25),
+        ("中文", "zhong1-wen2", -1.25),
+        ("西安", "xi1-an1", -1.50),
+        ("方案", "fang1-an4", -1.40),
+        ("反感", "fan3-gan3", -1.60),
+        ("皮襖", "pi2-ao3", -1.80),
+        ("旅遊", "lv3-you2", -1.40),
+        ("綠色", "lv4-se4", -1.45),
+        ("女兒", "nv3-er2", -1.45),
+        ("略微", "lve4-wei1", -1.65),
+    ];
+
+    for &(word, toned_str, sc) in CURATED_EDB_WORDS {
+        let mut bases = Vec::new();
+        let mut ok = true;
+        for part in toned_str.split('-') {
+            if let Some((b, Some(_))) = split_pinyin_syllable_ascii(part) {
+                bases.push(b);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let p_key = format!("{PINYIN_KEY_PREFIX}{}", bases.join("-"));
+        let pt_key = format!("{PINYIN_TONED_PREFIX}{toned_str}");
+        insert_unigram_max(unigrams, &p_key, word, sc, 0.0);
+        insert_unigram_max(unigrams, &pt_key, word, sc, 0.0);
+        py_word_count += 1;
+        py_toned_word_count += 1;
+    }
+
+    println!(
+        "[KeyKeyDbCooker] EDB HanyuPinyin cooked (unihan={unihan_loaded}): hk_glyphs={}, chars={py_char_count}, rev={py_rev_count}, words={py_word_count}, toned_words={py_toned_word_count}",
+        hk_glyphs.len()
+    );
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     if let Some(parent) = args.output_db.parent() {
@@ -3903,6 +4824,17 @@ fn run() -> Result<(), String> {
     // it inherits modern HK character forms without affecting `associated_phrases` or Mandarin.
     build_cantonese_anchor_index(&mut unigrams, &spoken_word_hits);
 
+    // Standalone HK EDB-compliant orthodox Hanyu Pinyin corpus (`@P:`, `@PT:`, `@PR:`).
+    // Built strictly AFTER Mandarin, Cantonese, Associated Phrases, and `@CI:` passes so
+    // all existing input methods remain 100% invariant.
+    build_edb_hanyu_pinyin_corpus(
+        args.unihan_dir.as_deref(),
+        args.mcbopomofo_dir.as_deref(),
+        args.opencc_dir.as_deref(),
+        args.cantonese_dir.as_deref(),
+        &mut unigrams,
+    )?;
+
     // Synthesize pure-MIT trilingual Unicode Symbol Picker categories (17 built-in + User Defined = 18)
     let canned_messages_xml = build_mit_canned_messages_xml();
 
@@ -3930,7 +4862,6 @@ fn run() -> Result<(), String> {
     }
     db.execute("COMMIT")?;
     db.execute("CREATE INDEX unigrams_index ON unigrams (qstring)")?;
-    db.execute("CREATE INDEX unigrams_current_index ON unigrams (current)")?;
 
     db.execute("DROP TABLE IF EXISTS bigrams")?;
     db.execute("CREATE TABLE bigrams (qstring TEXT, previous TEXT, current TEXT, probability REAL)")?;

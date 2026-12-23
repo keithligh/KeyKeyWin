@@ -14,6 +14,7 @@ use crate::cantonese::{
 use crate::cin::{CinTable, UiLocale};
 use crate::klm::LexiconStore;
 use crate::mandarin::{BopomofoReadingBuffer, BopomofoSyllable, KeyboardLayout};
+use crate::pinyin::{self, HanyuPinyinComposer, PinyinCandidate};
 use crate::plist::{parse_plist_str, PlistFile, PlistValue};
 use crate::user_db::{self, UserLearningCache};
 use crate::viterbi::{CandidateChoice, SmartMandarinComposer};
@@ -236,6 +237,31 @@ impl Default for TraditionalMandarinConfig {
             layout: KeyboardLayout::Standard,
             selection_keys: "123456789".chars().collect(),
             use_encoding: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HanyuPinyinConfig {
+    selection_keys: Vec<char>,
+    allow_numeric_tone_input: bool,
+    use_dynamic_frequency: bool,
+    use_override_table: String,
+    use_encoding: String,
+    clear_composing_text_with_esc: bool,
+    shift_key_always_commit_uppercase: bool,
+}
+
+impl Default for HanyuPinyinConfig {
+    fn default() -> Self {
+        Self {
+            selection_keys: "123456789".chars().collect(),
+            allow_numeric_tone_input: false,
+            use_dynamic_frequency: true,
+            use_override_table: String::new(),
+            use_encoding: String::new(),
+            clear_composing_text_with_esc: true,
+            shift_key_always_commit_uppercase: true,
         }
     }
 }
@@ -765,6 +791,11 @@ impl EngineRuntime {
             push_im(&mut list, "Generic-stroke5-cin", st5_name);
         }
 
+        let pinyin_name = ui_loc
+            .pick("漢語拼音", "汉语拼音", "Hanyu Pinyin")
+            .to_string();
+        push_im(&mut list, "HanyuPinyin", pinyin_name);
+
         let smart_name = ui_loc
             .pick("好打注音", "好打注音", "Smart Phonetic")
             .to_string();
@@ -1246,6 +1277,31 @@ impl EngineRuntime {
             if let Some(enc) = root.get_str("UseCharactersSupportedByEncoding") {
                 cfg.use_encoding = enc.trim().to_string();
             }
+        }
+        cfg
+    }
+
+    fn hanyu_pinyin_config(&self) -> HanyuPinyinConfig {
+        let mut cfg = HanyuPinyinConfig::default();
+        if let Some(root) = self.module_plist_root("HanyuPinyin") {
+            if let Some(sk) = root.get_str("CandidateSelectionKeys") {
+                let chars: Vec<char> = sk.chars().collect();
+                if chars.len() >= 4 {
+                    cfg.selection_keys = chars;
+                }
+            }
+            cfg.allow_numeric_tone_input = root.get_bool("AllowNumericToneInput", false);
+            cfg.use_dynamic_frequency = root.get_bool("UseDynamicFrequency", true);
+            if let Some(ov) = root.get_str("UseOverrideTable") {
+                cfg.use_override_table = ov.trim().to_string();
+            }
+            if let Some(enc) = root.get_str("UseCharactersSupportedByEncoding") {
+                cfg.use_encoding = enc.trim().to_string();
+            }
+            cfg.clear_composing_text_with_esc =
+                root.get_bool("ClearComposingTextWithEsc", true);
+            cfg.shift_key_always_commit_uppercase =
+                root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
         }
         cfg
     }
@@ -2048,27 +2104,38 @@ impl EngineRuntime {
             return format!("{label}{rev_word} {label_target}: {}", per_char.join(" · "));
         }
         if target == "Mandarin-bpmf-cin-HanyuPinyin" {
-            let active_is_pinyin = (active_im == "SmartMandarin"
-                && self.smart_mandarin_config().layout == KeyboardLayout::HanyuPinyin)
+            let active_is_pinyin = active_im == "HanyuPinyin"
+                || (active_im == "SmartMandarin"
+                    && self.smart_mandarin_config().layout == KeyboardLayout::HanyuPinyin)
                 || (active_im == "TraditionalMandarin"
                     && self.traditional_mandarin_config().layout == KeyboardLayout::HanyuPinyin);
             if active_is_pinyin {
                 return String::new();
             }
             let label = ui_loc.pick("漢語拼音", "汉语拼音", "Pinyin");
-            if targets.len() == 1 {
-                let keys = self.lexicon.find_bpmf_keys_for_char(&targets[0]);
-                if keys.is_empty() {
-                    return String::new();
-                }
+            let format_char_pinyins = |ch: &str| -> Vec<String> {
                 let mut pinyins = Vec::new();
-                for k in keys {
-                    let py = BopomofoSyllable::from_absolute_order_string(&k)
-                        .hanyu_pinyin_string(true, false);
+                for tok in pinyin::lookup_pinyin_readings(&self.lexicon, ch) {
+                    let py = pinyin::format_toned_token_diacritic(tok);
                     if !py.is_empty() && !pinyins.contains(&py) {
                         pinyins.push(py);
                     }
                 }
+                if pinyins.is_empty() {
+                    for k in self.lexicon.find_bpmf_keys_for_char(ch) {
+                        let syl = BopomofoSyllable::from_absolute_order_string(&k);
+                        if let Some((base, tone)) = pinyin::bopomofo_syllable_to_canonical_pinyin(syl) {
+                            let py = pinyin::format_pinyin_diacritic(base, tone);
+                            if !py.is_empty() && !pinyins.contains(&py) {
+                                pinyins.push(py);
+                            }
+                        }
+                    }
+                }
+                pinyins
+            };
+            if targets.len() == 1 {
+                let pinyins = format_char_pinyins(&targets[0]);
                 if pinyins.is_empty() {
                     return String::new();
                 }
@@ -2076,15 +2143,7 @@ impl EngineRuntime {
             }
             let mut per_char = Vec::new();
             for ch in targets {
-                let first = self
-                    .lexicon
-                    .find_bpmf_keys_for_char(ch)
-                    .into_iter()
-                    .map(|k| {
-                        BopomofoSyllable::from_absolute_order_string(&k)
-                            .hanyu_pinyin_string(true, false)
-                    })
-                    .find(|s| !s.is_empty());
+                let first = format_char_pinyins(ch).into_iter().next();
                 per_char.push(first.unwrap_or_else(|| "?".to_string()));
             }
             if per_char.iter().all(|s| s == "?") {
@@ -2258,6 +2317,10 @@ enum CandidateState {
         choices: Vec<CantoneseCandidateChoice>,
         focused: bool,
     },
+    Pinyin {
+        choices: Vec<PinyinCandidate>,
+        focused: bool,
+    },
     Traditional(Vec<String>),
     Generic {
         items: Vec<String>,
@@ -2280,6 +2343,7 @@ impl CandidateState {
             Self::None => 0,
             Self::Smart(v) => v.len(),
             Self::Cantonese { choices, .. } => choices.len(),
+            Self::Pinyin { choices, .. } => choices.len(),
             Self::Traditional(v) => v.len(),
             Self::Generic { items, .. } => items.len(),
             Self::Associated(v) => v.len(),
@@ -2292,6 +2356,7 @@ impl CandidateState {
             Self::None => Vec::new(),
             Self::Smart(v) => v.iter().map(|c| c.text.clone()).collect(),
             Self::Cantonese { choices, .. } => choices.iter().map(|c| c.text.clone()).collect(),
+            Self::Pinyin { choices, .. } => choices.iter().map(|c| c.text.clone()).collect(),
             Self::Traditional(v) => v.clone(),
             Self::Generic { items, .. } => items.clone(),
             Self::Associated(v) => v.clone(),
@@ -2304,6 +2369,7 @@ pub struct EngineSession {
     active_im: String,
     smart: SmartMandarinComposer,
     cantonese: SmartCantoneseComposer,
+    pinyin: HanyuPinyinComposer,
     bpmf: BopomofoReadingBuffer,
     generic_keys: Vec<char>,
     generic_raw_keys: Vec<char>,
@@ -2336,6 +2402,7 @@ impl EngineSession {
             active_im: String::new(),
             smart: SmartMandarinComposer::default(),
             cantonese: SmartCantoneseComposer::default(),
+            pinyin: HanyuPinyinComposer::default(),
             bpmf: BopomofoReadingBuffer::new(KeyboardLayout::Standard),
             generic_keys: Vec::new(),
             generic_raw_keys: Vec::new(),
@@ -2387,6 +2454,7 @@ impl EngineSession {
     pub fn clear(&mut self) {
         self.smart.clear();
         self.cantonese.clear();
+        self.pinyin.clear();
         self.bpmf.clear();
         self.clear_generic_keys();
         self.eval_mode = false;
@@ -2412,6 +2480,15 @@ impl EngineSession {
             self.smart.full_text()
         } else if !self.cantonese.is_empty() {
             self.cantonese.full_text()
+        } else if !self.pinyin.is_empty() {
+            let cfg = rt.hanyu_pinyin_config();
+            self.pinyin.resolve_full_buffer(
+                &rt.lexicon,
+                &rt.user_cache,
+                cfg.use_dynamic_frequency,
+                &cfg.use_encoding,
+                EngineRuntime::matches_encoding_filter,
+            )
         } else {
             String::new()
         };
@@ -2436,6 +2513,9 @@ impl EngineSession {
             return self
                 .cantonese
                 .shift_toggle_raw_text(|s| rt.convert_output_filters(s));
+        }
+        if !self.pinyin.is_empty() {
+            return self.pinyin.raw_ascii_text();
         }
         if !self.smart.is_empty() {
             return self
@@ -2469,6 +2549,7 @@ impl EngineSession {
     pub fn is_composing(&self) -> bool {
         !self.smart.is_empty()
             || !self.cantonese.is_empty()
+            || !self.pinyin.is_empty()
             || !self.bpmf.is_empty()
             || !self.generic_keys.is_empty()
             || self.eval_mode
@@ -2691,6 +2772,9 @@ impl EngineSession {
         if let CandidateState::Cantonese { focused: f, .. } = &mut self.candidates {
             *f = true;
         }
+        if let CandidateState::Pinyin { focused: f, .. } = &mut self.candidates {
+            *f = true;
+        }
         let pp = self.per_page();
         self.cand_page = global_idx / pp;
         self.cand_highlight = global_idx % pp;
@@ -2771,6 +2855,30 @@ impl EngineSession {
                     }
                     if !self.cantonese.is_empty() {
                         self.refresh_cantonese_live_candidates(rt, false);
+                    }
+                    self.state_changed = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            CandidateState::Pinyin { choices, .. } => {
+                if let Some(choice) = choices.get(global_idx) {
+                    let cfg = rt.hanyu_pinyin_config();
+                    if cfg.use_dynamic_frequency && !choice.qstring.is_empty() {
+                        let db_path = rt.user_phrase_db_path();
+                        user_db::record_cantonese_candidate_choice(
+                            &db_path,
+                            &choice.qstring,
+                            &choice.text,
+                            &mut rt.user_cache,
+                        );
+                    }
+                    self.pinyin.consume_prefix_bytes(choice.consume_raw_bytes);
+                    self.finalize_commit(rt, &choice.text);
+                    if !self.pinyin.is_empty() {
+                        // Progressive prefix commit: keep remaining Pinyin syllables active.
+                        self.refresh_pinyin_live_candidates(rt, false);
                     }
                     self.state_changed = true;
                     true
@@ -2993,6 +3101,39 @@ impl EngineSession {
                         }
                     }
                 }
+                CandidateState::Pinyin { focused, .. } => {
+                    let is_focused = *focused;
+                    if ctrl || alt {
+                        if ctrl && !alt && key_code == KEY_BACKSPACE {
+                            return true;
+                        }
+                    } else if numlock && (33..=126).contains(&key_code) {
+                        let raw_ch = key_code as u8 as char;
+                        let ch = raw_ch.to_ascii_lowercase();
+                        if !shift
+                            && (matches!(raw_ch, '-' | '+')
+                                || self
+                                    .cand_sel_keys
+                                    .iter()
+                                    .any(|k| *k != ' ' && k.to_ascii_lowercase() == ch))
+                        {
+                            return true;
+                        }
+                        if is_focused {
+                            return true;
+                        }
+                    } else {
+                        match key_code {
+                            KEY_SPACE | KEY_PAGE_DOWN | KEY_PAGE_UP | KEY_DOWN | KEY_UP
+                            | KEY_TAB | KEY_RETURN | KEY_ESC => return true,
+                            KEY_RIGHT | KEY_LEFT | KEY_DELETE if is_focused => return true,
+                            KEY_BACKSPACE => {}
+                            c if (33..=126).contains(&c) => return true,
+                            _ if is_focused => return true,
+                            _ => {}
+                        }
+                    }
+                }
                 CandidateState::Smart(_)
                 | CandidateState::Traditional(_)
                 | CandidateState::Generic { .. }
@@ -3004,6 +3145,7 @@ impl EngineSession {
         let active = self.active_im.clone();
         match active.as_str() {
             "SmartCantonese" => self.test_smart_cantonese_key(rt, key_code, ov_modifiers),
+            "HanyuPinyin" => self.test_hanyu_pinyin_key(rt, key_code, ov_modifiers),
             "SmartMandarin" => self.test_smart_mandarin_key(rt, key_code, ov_modifiers),
             "TraditionalMandarin" => self.test_traditional_mandarin_key(rt, key_code, ov_modifiers),
             _ => self.test_generic_cin_key(rt, &active, key_code, ov_modifiers),
@@ -3131,6 +3273,67 @@ impl EngineSession {
             return !self.cantonese.is_empty();
         }
         self.is_composing()
+    }
+
+    fn test_hanyu_pinyin_key(
+        &self,
+        rt: &EngineRuntime,
+        key_code: u32,
+        ov_modifiers: u32,
+    ) -> bool {
+        let ctrl = (ov_modifiers & MOD_CTRL) != 0;
+        let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
+        let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
+        let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
+
+        if ctrl && !alt && matches!(key_code, 48 | 49) {
+            return rt.lexicon.has_unigrams("_punctuation_list")
+                && !rt.lexicon.find_unigrams("_punctuation_list").is_empty();
+        }
+        match key_code {
+            KEY_BACKSPACE | KEY_ESC | KEY_RETURN | KEY_SPACE | KEY_TAB | KEY_DOWN | KEY_UP
+            | KEY_PAGE_DOWN | KEY_PAGE_UP => {
+                return !self.pinyin.is_empty();
+            }
+            KEY_LEFT | KEY_RIGHT | KEY_HOME | KEY_END | KEY_DELETE => {
+                return !self.pinyin.is_empty();
+            }
+            _ => {}
+        }
+        if !(33..=126).contains(&key_code) {
+            return !self.pinyin.is_empty();
+        }
+        let ch = key_code as u8 as char;
+        if numlock && !ctrl && !alt {
+            return !self.pinyin.is_empty();
+        }
+        if (shift || caps_lock) && !ctrl && !alt && ch.is_ascii_alphabetic() {
+            return true;
+        }
+        if !ctrl && !alt && !shift && !caps_lock && ch.is_ascii_lowercase() {
+            return true;
+        }
+        if !ctrl && !alt && !shift && ch == '\'' && !self.pinyin.is_empty() {
+            return true;
+        }
+        if !ctrl && !alt && !shift && ch.is_ascii_digit() {
+            return !self.pinyin.is_empty();
+        }
+        if ctrl {
+            return self
+                .resolve_smart_punctuation_key(rt, KeyboardLayout::Standard, ch, true, alt)
+                .is_some()
+                || !self.pinyin.is_empty();
+        }
+        if !alt {
+            let cfg = rt.hanyu_pinyin_config();
+            if Self::pinyin_punctuation_for_key(rt, &cfg, ch).is_some() {
+                return true;
+            }
+            return !self.pinyin.is_empty();
+        }
+        !self.pinyin.is_empty()
     }
 
     fn test_smart_mandarin_key(
@@ -3438,6 +3641,7 @@ impl EngineSession {
         let active = self.active_im.clone();
         let handled = match active.as_str() {
             "SmartCantonese" => self.handle_smart_cantonese_key(rt, key_code, ov_modifiers),
+            "HanyuPinyin" => self.handle_hanyu_pinyin_key(rt, key_code, ov_modifiers),
             "SmartMandarin" => self.handle_smart_mandarin_key(rt, key_code, ov_modifiers),
             "TraditionalMandarin" => {
                 self.handle_traditional_mandarin_key(rt, key_code, ov_modifiers)
@@ -3879,6 +4083,86 @@ impl EngineSession {
                 };
                 items.push((label, cand_text));
             }
+        } else if (q.starts_with('p') || q.starts_with('P')) && q.len() >= 2 {
+            let raw_py = q[1..].to_ascii_lowercase();
+            let mut probe = HanyuPinyinComposer::new();
+            let mut ok = true;
+            for ch in raw_py.chars() {
+                if ch.is_ascii_lowercase() {
+                    if !probe.push_letter(ch) {
+                        ok = false;
+                        break;
+                    }
+                } else if ch == '\'' {
+                    if !probe.push_apostrophe() {
+                        ok = false;
+                        break;
+                    }
+                } else if ('1'..='5').contains(&ch) {
+                    if !probe.push_tone_digit(ch) {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !probe.is_empty() {
+                let cands = probe.collect_candidates(
+                    &rt.lexicon,
+                    &rt.user_cache,
+                    false,
+                    "",
+                    EngineRuntime::matches_encoding_filter,
+                );
+                let cj3 = rt.lookup_cin_table("Generic-cj-cin");
+                let cj5 = rt.lookup_cin_table("Generic-cj5-hk-cin");
+                let lbl_py = ui_loc.pick("拼音", "拼音", "Pinyin");
+                let lbl_cj = ui_loc.pick("倉頡", "仓颉", "Cangjie");
+                let lbl_yale = ui_loc.pick("耶魯", "耶鲁", "Yale");
+                for cand in cands.into_iter().take(18) {
+                    let mut meta = Vec::new();
+                    let mut py_parts = Vec::new();
+                    for ch in cand.text.chars() {
+                        let cs = ch.to_string();
+                        let rds = pinyin::lookup_pinyin_readings(&rt.lexicon, &cs);
+                        if let Some(&first) = rds.first() {
+                            py_parts.push(pinyin::format_toned_token_diacritic(first));
+                        }
+                    }
+                    if !py_parts.is_empty() {
+                        meta.push(format!("{lbl_py}:{}", py_parts.join(" ")));
+                    }
+                    if cand.text.chars().count() == 1 {
+                        let mut cj_rads = cj3
+                            .as_ref()
+                            .map(|t| t.reverse_lookup_radicals(&cand.text))
+                            .unwrap_or_default();
+                        if cj_rads.is_empty() {
+                            if let Some(ref tbl) = cj5 {
+                                cj_rads = tbl.reverse_lookup_radicals(&cand.text);
+                            }
+                        }
+                        if !cj_rads.is_empty() {
+                            meta.push(format!("{lbl_cj}:{}", cj_rads[0]));
+                        }
+                        let canto_rds = cantonese::lookup_cantonese_readings(&rt.lexicon, &cand.text);
+                        if !canto_rds.is_empty() {
+                            meta.push(format!(
+                                "{lbl_yale}:{}",
+                                cantonese::format_reverse_lookup_yale(&canto_rds[..canto_rds.len().min(2)])
+                            ));
+                        }
+                    }
+                    let label = if meta.is_empty() {
+                        format!("{}  [{lbl_py}:{raw_py}]", cand.text)
+                    } else {
+                        format!("{}  [{}]", cand.text, meta.join(" · "))
+                    };
+                    items.push((label, cand.text));
+                }
+            }
         } else if (q.starts_with('b') || q.starts_with('B')) && q.len() >= 2 {
             let keys = &q[1..];
             let layout = rt.smart_mandarin_config().layout;
@@ -4266,6 +4550,16 @@ impl EngineSession {
             );
         }
 
+        if let CandidateState::Pinyin { focused, .. } = &self.candidates {
+            let is_focused = *focused;
+            return self.handle_pinyin_candidate_panel_key(
+                rt,
+                key_code,
+                ov_modifiers,
+                is_focused,
+            );
+        }
+
         // In Generic .cin candidate panels, plain Backspace edits the reading buffer directly
         // and re-composes when ComposeWhileTyping is enabled (matching OVIMGeneric.cpp:564-568).
         if matches!(self.candidates, CandidateState::Generic { .. })
@@ -4321,6 +4615,10 @@ impl EngineSession {
                         self.state_changed = true;
                         Some(true)
                     }
+                }
+                CandidateState::Pinyin { .. } => {
+                    let global = self.cand_page * self.per_page() + self.cand_highlight;
+                    Some(self.apply_candidate_index(rt, global))
                 }
                 CandidateState::Generic {
                     items,
@@ -5163,6 +5461,286 @@ impl EngineSession {
         }
     }
 
+    fn refresh_pinyin_live_candidates(&mut self, rt: &EngineRuntime, focused: bool) {
+        if self.pinyin.is_empty() {
+            self.close_candidates();
+            return;
+        }
+        let cfg = rt.hanyu_pinyin_config();
+        let choices = self.pinyin.collect_candidates(
+            &rt.lexicon,
+            &rt.user_cache,
+            cfg.use_dynamic_frequency,
+            &cfg.use_encoding,
+            EngineRuntime::matches_encoding_filter,
+        );
+        if choices.is_empty() {
+            self.close_candidates();
+            return;
+        }
+        self.candidates = CandidateState::Pinyin { choices, focused };
+        self.cand_sel_keys = cfg.selection_keys;
+        self.cand_page = 0;
+        self.cand_highlight = 0;
+    }
+
+    fn handle_pinyin_candidate_panel_key(
+        &mut self,
+        rt: &mut EngineRuntime,
+        key_code: u32,
+        ov_modifiers: u32,
+        focused: bool,
+    ) -> Option<bool> {
+        let ctrl = (ov_modifiers & MOD_CTRL) != 0;
+        let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
+        let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
+        let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
+        let horizontal = rt.appearance.horizontal_candidate_panel;
+        let pc = self.page_count().max(1);
+        let cur_len = self.current_page_len().max(1);
+
+        if ctrl || alt {
+            if ctrl && !alt && key_code == KEY_BACKSPACE {
+                return Some(self.handle_candidate_delete_or_exclude(rt));
+            }
+            return None;
+        }
+        if numlock && (33..=126).contains(&key_code) {
+            let raw_ch = key_code as u8 as char;
+            let ch = raw_ch.to_ascii_lowercase();
+            if !shift && raw_ch == '-' {
+                self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                self.cand_highlight = 0;
+                self.state_changed = true;
+                return Some(true);
+            }
+            if !shift && raw_ch == '+' {
+                self.cand_page = (self.cand_page + 1) % pc;
+                self.cand_highlight = 0;
+                self.state_changed = true;
+                return Some(true);
+            }
+            if !shift {
+                if let Some(pos) = self
+                    .cand_sel_keys
+                    .iter()
+                    .position(|k| *k != ' ' && k.to_ascii_lowercase() == ch)
+                {
+                    if pos < self.current_page_len() {
+                        let global = self.cand_page * self.per_page() + pos;
+                        return Some(self.apply_candidate_index(rt, global));
+                    }
+                    self.beep = true;
+                    return Some(true);
+                }
+            }
+            if focused {
+                self.beep = true;
+                return Some(true);
+            }
+            return None;
+        }
+
+        match key_code {
+            KEY_ESC => {
+                if focused {
+                    self.close_candidates();
+                    if rt.hanyu_pinyin_config().clear_composing_text_with_esc {
+                        self.pinyin.clear();
+                    } else if !self.pinyin.is_empty() {
+                        self.refresh_pinyin_live_candidates(rt, false);
+                    }
+                    self.state_changed = true;
+                    Some(true)
+                } else {
+                    self.close_candidates();
+                    None
+                }
+            }
+            KEY_RETURN => {
+                if focused && !shift {
+                    let global = self.cand_page * self.per_page() + self.cand_highlight;
+                    Some(self.apply_candidate_index(rt, global))
+                } else {
+                    let raw = self.pinyin.raw_ascii_text();
+                    self.close_candidates();
+                    self.pinyin.clear();
+                    if !raw.is_empty() {
+                        self.finalize_commit(rt, &raw);
+                    } else {
+                        self.state_changed = true;
+                    }
+                    Some(true)
+                }
+            }
+            KEY_SPACE => {
+                let global = self.cand_page * self.per_page() + self.cand_highlight;
+                Some(self.apply_candidate_index(rt, global))
+            }
+            KEY_TAB => {
+                if self.pinyin.cycle_tab_tone() {
+                    self.refresh_pinyin_live_candidates(rt, false);
+                    self.state_changed = true;
+                } else {
+                    self.beep = true;
+                    self.state_changed = true;
+                }
+                Some(true)
+            }
+            KEY_PAGE_DOWN => {
+                self.cand_page = (self.cand_page + 1) % pc;
+                self.cand_highlight = 0;
+                self.state_changed = true;
+                Some(true)
+            }
+            KEY_PAGE_UP => {
+                self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                self.cand_highlight = 0;
+                self.state_changed = true;
+                Some(true)
+            }
+            KEY_DOWN => {
+                if let CandidateState::Pinyin { focused: f, .. } = &mut self.candidates {
+                    *f = true;
+                }
+                if horizontal {
+                    self.cand_page = (self.cand_page + 1) % pc;
+                    self.cand_highlight = 0;
+                } else if self.cand_highlight + 1 < cur_len {
+                    self.cand_highlight += 1;
+                } else {
+                    self.cand_page = (self.cand_page + 1) % pc;
+                    self.cand_highlight = 0;
+                }
+                self.state_changed = true;
+                Some(true)
+            }
+            KEY_UP => {
+                if let CandidateState::Pinyin { focused: f, .. } = &mut self.candidates {
+                    *f = true;
+                }
+                if horizontal {
+                    self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                    self.cand_highlight = 0;
+                } else if self.cand_highlight > 0 {
+                    self.cand_highlight -= 1;
+                } else {
+                    self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                    self.cand_highlight = self.current_page_len().saturating_sub(1);
+                }
+                self.state_changed = true;
+                Some(true)
+            }
+            KEY_RIGHT if focused && !shift => {
+                if horizontal {
+                    if self.cand_highlight + 1 < cur_len {
+                        self.cand_highlight += 1;
+                    } else {
+                        self.cand_page = (self.cand_page + 1) % pc;
+                        self.cand_highlight = 0;
+                    }
+                } else {
+                    self.cand_page = (self.cand_page + 1) % pc;
+                    self.cand_highlight = 0;
+                }
+                self.state_changed = true;
+                Some(true)
+            }
+            KEY_LEFT if focused && !shift => {
+                if horizontal {
+                    if self.cand_highlight > 0 {
+                        self.cand_highlight -= 1;
+                    } else {
+                        self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                        self.cand_highlight = self.current_page_len().saturating_sub(1);
+                    }
+                } else {
+                    self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                    self.cand_highlight = 0;
+                }
+                self.state_changed = true;
+                Some(true)
+            }
+            KEY_DELETE => {
+                if focused {
+                    Some(self.handle_candidate_delete_or_exclude(rt))
+                } else {
+                    None
+                }
+            }
+            KEY_BACKSPACE => None,
+            c if (33..=126).contains(&c) => {
+                let raw_ch = c as u8 as char;
+                let ch = raw_ch.to_ascii_lowercase();
+                if !shift && raw_ch == '-' {
+                    self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                    self.cand_highlight = 0;
+                    self.state_changed = true;
+                    return Some(true);
+                }
+                if !shift && raw_ch == '=' {
+                    self.cand_page = (self.cand_page + 1) % pc;
+                    self.cand_highlight = 0;
+                    self.state_changed = true;
+                    return Some(true);
+                }
+                if !shift {
+                    if ('1'..='5').contains(&raw_ch)
+                        && !focused
+                        && rt.hanyu_pinyin_config().allow_numeric_tone_input
+                        && self.pinyin.can_accept_tone_digit()
+                    {
+                        return None;
+                    }
+                    let allow_sel = (focused || !raw_ch.is_ascii_alphabetic())
+                        && !(caps_lock && raw_ch.is_ascii_alphabetic());
+                    if allow_sel {
+                        if let Some(pos) = self
+                            .cand_sel_keys
+                            .iter()
+                            .position(|k| *k != ' ' && k.to_ascii_lowercase() == ch)
+                        {
+                            if pos < self.current_page_len() {
+                                let global = self.cand_page * self.per_page() + pos;
+                                return Some(self.apply_candidate_index(rt, global));
+                            }
+                            self.beep = true;
+                            return Some(true);
+                        }
+                    }
+                }
+                if focused {
+                    if !shift && !caps_lock && raw_ch.is_ascii_lowercase() {
+                        return None;
+                    }
+                    if raw_ch == '<' || raw_ch == ',' {
+                        self.cand_page = if self.cand_page == 0 { pc - 1 } else { self.cand_page - 1 };
+                        self.cand_highlight = 0;
+                        self.state_changed = true;
+                        return Some(true);
+                    }
+                    if raw_ch == '>' || raw_ch == '.' {
+                        self.cand_page = (self.cand_page + 1) % pc;
+                        self.cand_highlight = 0;
+                        self.state_changed = true;
+                        return Some(true);
+                    }
+                    self.beep = true;
+                    return Some(true);
+                }
+                None
+            }
+            _ => {
+                if focused {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     fn format_phrase_save_tooltip(
         locale: &str,
         result: user_db::InlinePhraseSaveResult,
@@ -5344,6 +5922,97 @@ impl EngineSession {
                     self.close_candidates();
                 } else {
                     self.candidates = CandidateState::Cantonese {
+                        choices: new_choices,
+                        focused: was_focused,
+                    };
+                    let pc = self.page_count().max(1);
+                    if self.cand_page >= pc {
+                        self.cand_page = pc - 1;
+                    }
+                    let cur_len = self.current_page_len().max(1);
+                    if self.cand_highlight >= cur_len {
+                        self.cand_highlight = cur_len - 1;
+                    }
+                }
+                if persisted {
+                    self.tooltip = format!(
+                        "{}{}",
+                        ui_loc.pick(
+                            "已移除／排斥候選詞：",
+                            "已移除／排斥候选词：",
+                            "Removed/excluded candidate: ",
+                        ),
+                        choice.text
+                    );
+                } else {
+                    self.beep = true;
+                    self.tooltip = format!(
+                        "{}{}",
+                        ui_loc.pick(
+                            "已暫時移除候選詞（資料庫寫入失敗）：",
+                            "已暂时移除候选词（数据库写入失败）：",
+                            "Temporarily removed candidate (database write error): ",
+                        ),
+                        choice.text
+                    );
+                }
+                self.state_changed = true;
+                true
+            }
+            CandidateState::Pinyin { choices, focused } => {
+                let was_focused = *focused;
+                let Some(choice) = choices.get(global_idx).cloned() else {
+                    self.beep = true;
+                    return true;
+                };
+                if choice.qstring.is_empty() {
+                    self.beep = true;
+                    self.state_changed = true;
+                    return true;
+                }
+                if choice.span_syllables == 1 {
+                    let same_q_count = choices
+                        .iter()
+                        .filter(|c| c.span_syllables == 1 && c.qstring == choice.qstring)
+                        .count();
+                    if same_q_count <= 1 {
+                        self.beep = true;
+                        self.tooltip = ui_loc
+                            .pick(
+                                "無法排斥該讀音唯一的候選字",
+                                "无法排斥该读音唯一的候选字",
+                                "Cannot exclude the only candidate for this reading",
+                            )
+                            .to_string();
+                        self.state_changed = true;
+                        return true;
+                    }
+                }
+                let in_sys = rt
+                    .lexicon
+                    .find_unigrams(&choice.qstring)
+                    .iter()
+                    .any(|h| h.value == choice.text);
+                let db_path = rt.user_phrase_db_path();
+                let persisted = user_db::forget_or_exclude_smart_candidate(
+                    &db_path,
+                    &choice.qstring,
+                    &choice.text,
+                    in_sys,
+                    &mut rt.user_cache,
+                );
+                let cfg = rt.hanyu_pinyin_config();
+                let new_choices = self.pinyin.collect_candidates(
+                    &rt.lexicon,
+                    &rt.user_cache,
+                    cfg.use_dynamic_frequency,
+                    &cfg.use_encoding,
+                    EngineRuntime::matches_encoding_filter,
+                );
+                if new_choices.is_empty() {
+                    self.close_candidates();
+                } else {
+                    self.candidates = CandidateState::Pinyin {
                         choices: new_choices,
                         focused: was_focused,
                     };
@@ -5964,6 +6633,318 @@ impl EngineSession {
             self.refresh_cantonese_live_candidates(rt, false);
             self.state_changed = true;
         }
+    }
+
+    fn pinyin_punctuation_for_key(
+        rt: &EngineRuntime,
+        cfg: &HanyuPinyinConfig,
+        ch: char,
+    ) -> Option<String> {
+        if !cfg.use_override_table.is_empty() {
+            if let Some(ov) = rt.lookup_cin_table(&cfg.use_override_table) {
+                if let Some(first) = ov.lookup_exact(&ch.to_string()).first() {
+                    return Some(first.clone());
+                }
+            }
+        }
+        Self::generic_chinese_punctuation(ch)
+    }
+
+    fn handle_hanyu_pinyin_key(
+        &mut self,
+        rt: &mut EngineRuntime,
+        key_code: u32,
+        ov_modifiers: u32,
+    ) -> bool {
+        let cfg = rt.hanyu_pinyin_config();
+        let ctrl = (ov_modifiers & MOD_CTRL) != 0;
+        let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
+        let shift = (ov_modifiers & MOD_SHIFT) != 0;
+        let caps_lock = (ov_modifiers & MOD_CAPSLOCK) != 0;
+        let numlock = (ov_modifiers & MOD_NUMLOCK) != 0;
+
+        // 1. Ctrl+0 / Ctrl+1: full punctuation list popup
+        if ctrl && !alt && matches!(key_code, 48 | 49) {
+            if rt.lexicon.has_unigrams("_punctuation_list") {
+                let items: Vec<String> = rt
+                    .lexicon
+                    .find_unigrams("_punctuation_list")
+                    .into_iter()
+                    .map(|h| h.value.to_string())
+                    .collect();
+                if !items.is_empty() {
+                    if !self.pinyin.is_empty() {
+                        let full = self.pinyin.resolve_full_buffer(
+                            &rt.lexicon,
+                            &rt.user_cache,
+                            cfg.use_dynamic_frequency,
+                            &cfg.use_encoding,
+                            EngineRuntime::matches_encoding_filter,
+                        );
+                        self.pinyin.clear();
+                        self.finalize_commit(rt, &full);
+                    }
+                    self.candidates = CandidateState::Traditional(items);
+                    self.cand_sel_keys = cfg.selection_keys.clone();
+                    self.cand_page = 0;
+                    self.cand_highlight = 0;
+                    self.state_changed = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 2. Navigation / editing keys
+        match key_code {
+            KEY_BACKSPACE => {
+                if !self.pinyin.is_empty() {
+                    self.pinyin.backspace();
+                    self.refresh_pinyin_live_candidates(rt, false);
+                    self.state_changed = true;
+                    return true;
+                }
+                return false;
+            }
+            KEY_ESC => {
+                if !self.pinyin.is_empty() {
+                    if cfg.clear_composing_text_with_esc {
+                        self.pinyin.clear();
+                    }
+                    self.close_candidates();
+                    self.state_changed = true;
+                    return true;
+                }
+                return false;
+            }
+            KEY_RETURN => {
+                if !self.pinyin.is_empty() {
+                    let raw = self.pinyin.raw_ascii_text();
+                    self.pinyin.clear();
+                    self.close_candidates();
+                    self.finalize_commit(rt, &raw);
+                    return true;
+                }
+                return false;
+            }
+            KEY_SPACE => {
+                if !self.pinyin.is_empty() {
+                    let cands = self.pinyin.collect_candidates(
+                        &rt.lexicon,
+                        &rt.user_cache,
+                        cfg.use_dynamic_frequency,
+                        &cfg.use_encoding,
+                        EngineRuntime::matches_encoding_filter,
+                    );
+                    if let Some(first) = cands.first() {
+                        if cfg.use_dynamic_frequency && !first.qstring.is_empty() {
+                            let db_path = rt.user_phrase_db_path();
+                            user_db::record_cantonese_candidate_choice(
+                                &db_path,
+                                &first.qstring,
+                                &first.text,
+                                &mut rt.user_cache,
+                            );
+                        }
+                        self.pinyin.consume_prefix_bytes(first.consume_raw_bytes);
+                        self.close_candidates();
+                        self.finalize_commit(rt, &first.text);
+                        if !self.pinyin.is_empty() {
+                            self.refresh_pinyin_live_candidates(rt, false);
+                        }
+                    } else {
+                        self.beep = true;
+                    }
+                    self.state_changed = true;
+                    return true;
+                }
+                return false;
+            }
+            KEY_TAB => {
+                if !self.pinyin.is_empty() {
+                    if self.pinyin.cycle_tab_tone() {
+                        self.refresh_pinyin_live_candidates(rt, false);
+                    } else {
+                        self.beep = true;
+                    }
+                    self.state_changed = true;
+                    return true;
+                }
+                return false;
+            }
+            KEY_DOWN => {
+                if !self.pinyin.is_empty() {
+                    self.refresh_pinyin_live_candidates(rt, true);
+                    if !self.candidates.is_visible() {
+                        self.beep = true;
+                    }
+                    self.state_changed = true;
+                    return true;
+                }
+                return false;
+            }
+            KEY_UP | KEY_PAGE_DOWN | KEY_PAGE_UP | KEY_LEFT | KEY_RIGHT | KEY_HOME
+            | KEY_END | KEY_DELETE => {
+                if !self.pinyin.is_empty() {
+                    self.beep = true;
+                    self.state_changed = true;
+                    return true;
+                }
+                return false;
+            }
+            _ => {}
+        }
+
+        if !(33..=126).contains(&key_code) {
+            return !self.pinyin.is_empty();
+        }
+        let ch = key_code as u8 as char;
+
+        // Numpad keys pass through when idle; when composing without panel, discard/commit raw char.
+        if numlock && !ctrl && !alt {
+            if self.pinyin.is_empty() {
+                return false;
+            }
+            self.beep = true;
+            self.state_changed = true;
+            return true;
+        }
+
+        // Shift+Letter or CapsLock+Letter commits English directly.
+        if (shift || caps_lock) && !ctrl && !alt && ch.is_ascii_alphabetic() {
+            if !self.pinyin.is_empty() {
+                let full = self.pinyin.resolve_full_buffer(
+                    &rt.lexicon,
+                    &rt.user_cache,
+                    cfg.use_dynamic_frequency,
+                    &cfg.use_encoding,
+                    EngineRuntime::matches_encoding_filter,
+                );
+                self.pinyin.clear();
+                self.close_candidates();
+                self.finalize_commit(rt, &full);
+                self.close_candidates();
+            }
+            let out_ch = Self::resolve_direct_alpha_case(
+                ch,
+                shift,
+                caps_lock,
+                cfg.shift_key_always_commit_uppercase,
+            );
+            self.finalize_commit(rt, &out_ch.to_string());
+            return true;
+        }
+
+        // Lowercase Hanyu Pinyin letters (strict 《漢語拼音方案》 validation — rejects jv/qv/xv/nh/xg/bare i,u,v).
+        if !ctrl && !alt && !shift && !caps_lock && ch.is_ascii_lowercase() {
+            if self.pinyin.push_letter(ch) {
+                self.refresh_pinyin_live_candidates(rt, false);
+            } else {
+                self.beep = true;
+            }
+            self.state_changed = true;
+            return true;
+        }
+
+        // Syllable separator `'` (`隔音符號`, e.g. `xi'an`, `qi'e`, `pi'ao`) while composing.
+        if !ctrl && !alt && !shift && ch == '\'' && !self.pinyin.is_empty() {
+            if self.pinyin.push_apostrophe() {
+                self.refresh_pinyin_live_candidates(rt, false);
+            } else {
+                self.beep = true;
+            }
+            self.state_changed = true;
+            return true;
+        }
+
+        // Numeric tone digit `1..5` when opt-in `AllowNumericToneInput` is active.
+        if !ctrl && !alt && !shift && ch.is_ascii_digit() {
+            if self.pinyin.is_empty() {
+                return false;
+            }
+            if cfg.allow_numeric_tone_input
+                && ('1'..='5').contains(&ch)
+                && self.pinyin.push_tone_digit(ch)
+            {
+                self.refresh_pinyin_live_candidates(rt, false);
+            } else {
+                self.beep = true;
+            }
+            self.state_changed = true;
+            return true;
+        }
+
+        if ctrl {
+            if let Some(punct_q) =
+                self.resolve_smart_punctuation_key(rt, KeyboardLayout::Standard, ch, true, alt)
+            {
+                let fb = rt
+                    .lexicon
+                    .find_unigrams(&punct_q)
+                    .first()
+                    .map(|h| h.value.to_string())
+                    .unwrap_or_else(|| ch.to_string());
+                if !self.pinyin.is_empty() {
+                    self.pinyin.clear();
+                    self.close_candidates();
+                }
+                self.finalize_commit(rt, &fb);
+                return true;
+            }
+            if !self.pinyin.is_empty() {
+                self.beep = true;
+                self.state_changed = true;
+                return true;
+            }
+            return false;
+        }
+
+        // HK Traditional Chinese punctuation (`[`/`]` -> `「`/`」`, `{`/`}` -> `『`/`』`, `,` -> `，`, `.` -> `。`).
+        if !alt {
+            if let Some(punct) = Self::pinyin_punctuation_for_key(rt, &cfg, ch) {
+                if self.pinyin.is_empty() {
+                    self.finalize_commit(rt, &punct);
+                    return true;
+                }
+                let cands = self.pinyin.collect_candidates(
+                    &rt.lexicon,
+                    &rt.user_cache,
+                    cfg.use_dynamic_frequency,
+                    &cfg.use_encoding,
+                    EngineRuntime::matches_encoding_filter,
+                );
+                if !cands.is_empty() {
+                    let full = self.pinyin.resolve_full_buffer(
+                        &rt.lexicon,
+                        &rt.user_cache,
+                        cfg.use_dynamic_frequency,
+                        &cfg.use_encoding,
+                        EngineRuntime::matches_encoding_filter,
+                    );
+                    let start_len = self.committed.len();
+                    self.pinyin.clear();
+                    self.close_candidates();
+                    self.finalize_commit(rt, &full);
+                    self.close_candidates();
+                    self.finalize_commit(rt, &punct);
+                    if self.committed.len() > start_len {
+                        self.last_committed = self.committed[start_len..].to_string();
+                    }
+                    return true;
+                }
+                self.beep = true;
+                self.state_changed = true;
+                return true;
+            }
+            if !self.pinyin.is_empty() {
+                self.beep = true;
+                self.state_changed = true;
+                return true;
+            }
+            return false;
+        }
+
+        !self.pinyin.is_empty()
     }
 
     fn handle_smart_mandarin_key(
@@ -7299,6 +8280,16 @@ impl EngineSession {
             if !self.cantonese.is_empty() && !self.cantonese.is_marking() {
                 snap.candidate_header = self.cantonese.formatted_preedit();
             }
+        } else if self.active_im == "HanyuPinyin" {
+            let preedit = self.pinyin.formatted_preedit();
+            let u16_len = preedit.encode_utf16().count();
+            snap.composing_text = preedit;
+            snap.cursor_index_utf16 = u16_len;
+            snap.reading_range_utf16 = (0, u16_len);
+            if u16_len > 0 {
+                snap.solid_highlight_ranges.push((0, u16_len));
+                snap.candidate_header = snap.composing_text.clone();
+            }
         } else if self.active_im == "SmartMandarin" {
             let active_reading = self.bpmf.composed_string();
             let reading_u16 = active_reading.encode_utf16().count();
@@ -7356,13 +8347,19 @@ impl EngineSession {
             snap.highlighted_candidate_index = self.cand_highlight.min(end.saturating_sub(start).saturating_sub(1));
             let live_cantonese_unfocused =
                 matches!(self.candidates, CandidateState::Cantonese { focused: false, .. });
+            let live_pinyin_unfocused =
+                matches!(self.candidates, CandidateState::Pinyin { focused: false, .. });
             let live_generic_unfocused =
                 matches!(self.candidates, CandidateState::Generic { live_compose: true, .. });
             snap.candidate_in_control = !live_cantonese_unfocused
+                && !live_pinyin_unfocused
                 && !live_generic_unfocused
                 && !matches!(self.candidates, CandidateState::Associated(_));
             let mask_numeric_tones =
                 live_cantonese_unfocused && rt.smart_cantonese_config().allow_numeric_tone_input;
+            let mask_pinyin_tones = live_pinyin_unfocused
+                && rt.hanyu_pinyin_config().allow_numeric_tone_input
+                && self.pinyin.can_accept_tone_digit();
             snap.candidates = all[start..end].to_vec();
             snap.selection_keys = (0..snap.candidates.len())
                 .map(|i| {
@@ -7376,6 +8373,11 @@ impl EngineSession {
                             || (mask_numeric_tones
                                 && k.is_ascii_digit()
                                 && self.cantonese.can_accept_tone_digit(k)))
+                    {
+                        '\u{00B7}'
+                    } else if live_pinyin_unfocused
+                        && (k.is_ascii_alphabetic()
+                            || (mask_pinyin_tones && ('1'..='5').contains(&k)))
                     {
                         '\u{00B7}'
                     } else {
@@ -7708,6 +8710,7 @@ mod tests {
     <string>Generic-cj-cin</string>
     <string>Generic-simplex-cin</string>
     <string>Generic-stroke5-cin</string>
+    <string>HanyuPinyin</string>
   </array>
 </dict>
 </plist>
@@ -8550,9 +9553,10 @@ aA 大小混合
         fs::create_dir_all(&user_dir).unwrap();
         let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string())
             .expect("init zh_HK rt");
-        assert_eq!(rt.available_input_methods().len(), 9);
+        assert_eq!(rt.available_input_methods().len(), 10);
         assert_eq!(rt.available_input_methods()[1].identifier, "Generic-Relaxhk-cin");
         assert_eq!(rt.available_input_methods()[1].localized_name, "鬆馳耶魯");
+        assert_eq!(rt.available_input_methods()[7].identifier, "HanyuPinyin");
 
         // 1. SmartCantonese (default Yale): continuous sentence + low-h + default-OFF fuzzy/abbrev + opt-in + OneKey `y`
         assert!(rt.set_primary_input_method("SmartCantonese"));
@@ -10916,6 +11920,11 @@ go 哥
         unigrams.insert("_punctuation_<".to_string(), vec![("，".to_string(), -1.0, 0.0)]);
         unigrams.insert("@C:ngo".to_string(), vec![("我".to_string(), -1.0, 0.0), ("傲".to_string(), -1.5, 0.0)]);
         unigrams.insert("@C:hai".to_string(), vec![("係".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@P:ni".to_string(), vec![("你".to_string(), -1.0, 0.0), ("擬".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@P:hao".to_string(), vec![("好".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@P:ni-hao".to_string(), vec![("你好".to_string(), -0.8, 0.0)]);
+        unigrams.insert("@PT:ni3".to_string(), vec![("你".to_string(), -1.0, 0.0), ("擬".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@PT:hao3".to_string(), vec![("好".to_string(), -1.0, 0.0)]);
         let mut bpmf_buf = BopomofoReadingBuffer::new(KeyboardLayout::Standard);
         bpmf_buf.combine_key('1');
         bpmf_buf.combine_key('8');
@@ -11049,6 +12058,7 @@ go 哥
             "Generic-case-cin",
             "Generic-livemax-cin",
             "SmartCantonese",
+            "HanyuPinyin",
             "SmartMandarin",
             "TraditionalMandarin",
         ];
@@ -11062,6 +12072,12 @@ go 哥
                     ("live_home", vec![(b'n' as u32, 0), (b'g' as u32, 0), (b'o' as u32, 0), (KEY_HOME, 0)]),
                     ("focused", vec![(b'n' as u32, 0), (b'g' as u32, 0), (b'o' as u32, 0), (KEY_DOWN, 0)]),
                     ("associated", vec![(b'n' as u32, 0), (b'g' as u32, 0), (b'o' as u32, 0), (KEY_RETURN, 0)]),
+                ],
+                "HanyuPinyin" => vec![
+                    ("idle", vec![]),
+                    ("live", vec![(b'n' as u32, 0), (b'i' as u32, 0)]),
+                    ("focused", vec![(b'n' as u32, 0), (b'i' as u32, 0), (KEY_DOWN, 0)]),
+                    ("associated", vec![(b'n' as u32, 0), (b'i' as u32, 0), (KEY_SPACE, 0)]),
                 ],
                 "SmartMandarin" => vec![
                     ("idle", vec![]),
@@ -14786,6 +15802,302 @@ abc 乙
         }
         assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "1+2");
         assert_eq!(sess.residue_composing_text(&rt), "1+2");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1034_hanyu_pinyin_edb_orthodox_workflow() {
+        let root = std::env::temp_dir().join(format!("kk_v1034_pinyin_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert(
+            "_punctuation_list".to_string(),
+            vec![("，".to_string(), -1.0, 0.0), ("。".to_string(), -1.1, 0.0)],
+        );
+        // Built-in EDB orthodox Pinyin fixtures
+        for (k, items) in [
+            ("@P:ni", vec![("你", -1.0), ("擬", -2.5)]),
+            ("@PT:ni3", vec![("你", -1.0), ("擬", -2.5)]),
+            ("@P:hao", vec![("好", -1.0), ("號", -2.0)]),
+            ("@PT:hao3", vec![("好", -1.0)]),
+            ("@PT:hao4", vec![("號", -2.0)]),
+            ("@P:ni-hao", vec![("你好", -0.8)]),
+            ("@P:nv", vec![("女", -1.0)]),
+            ("@PT:nv3", vec![("女", -1.0)]),
+            ("@P:lv", vec![("綠", -1.0), ("旅", -1.3)]),
+            ("@PT:lv4", vec![("綠", -1.0)]),
+            ("@PT:lv3", vec![("旅", -1.3)]),
+            ("@P:nve", vec![("虐", -1.2)]),
+            ("@P:lve", vec![("略", -1.1)]),
+            ("@P:ju", vec![("居", -1.2), ("舉", -1.4)]),
+            ("@P:qu", vec![("去", -1.0), ("區", -1.3)]),
+            ("@P:xu", vec![("需", -1.2)]),
+            ("@P:yu", vec![("魚", -1.2), ("雨", -1.3)]),
+            ("@P:xi", vec![("西", -1.2), ("習", -1.3)]),
+            ("@P:an", vec![("安", -1.1)]),
+            ("@P:xi-an", vec![("西安", -0.9)]),
+            ("@P:xian", vec![("先", -1.0), ("線", -1.1)]),
+            ("@P:dao", vec![("道", -1.2), ("到", -1.0), ("倒", -1.5), ("刀", -1.6)]),
+            ("@PT:dao1", vec![("刀", -1.6)]),
+            ("@PT:dao3", vec![("倒", -1.5)]),
+            ("@PT:dao4", vec![("到", -1.0), ("道", -1.2)]),
+            ("@P:yi", vec![("一", -0.9), ("以", -1.1)]),
+            ("@PT:yi1", vec![("一", -0.9)]),
+            ("@PT:yi2", vec![("一", -1.0), ("移", -1.4)]),
+            ("@PT:yi4", vec![("一", -1.0), ("意", -1.2)]),
+            ("@P:bu", vec![("不", -0.9), ("步", -1.5)]),
+            ("@PT:bu2", vec![("不", -1.0)]),
+            ("@PT:bu4", vec![("不", -0.9), ("步", -1.5)]),
+            ("@P:wei-sheng", vec![("衞生", -0.9)]),
+            ("@P:mian-bao", vec![("麪包", -0.9)]),
+            ("@P:la-ji", vec![("垃圾", -0.9)]),
+            ("@P:zhi", vec![("知", -1.0), ("之", -1.1)]),
+            ("@P:zi", vec![("字", -1.0)]),
+            ("@PR:女", vec![("nǚ", 0.0)]),
+            ("@PR:衞", vec![("wèi", 0.0)]),
+            ("@PR:西", vec![("xī", 0.0)]),
+            ("@C:ngo", vec![("我", -1.0)]),
+        ] {
+            unigrams.insert(
+                k.to_string(),
+                items
+                    .into_iter()
+                    .map(|(w, s)| (w.to_string(), s, 0.0))
+                    .collect(),
+            );
+        }
+
+        let system_cins = vec![
+            CinTable::parse_str("Generic-Relaxhk-cin", "%gen_inp\n%ename RelaxHK\n%selkey 123456789\n%keyname begin\na a\n%keyname end\n%chardef begin\na 啊\n%chardef end\n").unwrap(),
+            CinTable::parse_str("Generic-NewYale-cin", "%gen_inp\n%ename NewYale\n%selkey 123456789\n%keyname begin\na a\n%keyname end\n%chardef begin\na 啊\n%chardef end\n").unwrap(),
+            CinTable::parse_str("Generic-simplex-cin", "%gen_inp\n%ename Quick3\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\n%chardef end\n").unwrap(),
+            CinTable::parse_str("Generic-cj-cin", "%gen_inp\n%ename CJ3\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\n%chardef end\n").unwrap(),
+            CinTable::parse_str("Generic-simplex5-hk-cin", "%gen_inp\n%ename Quick5\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\n%chardef end\n").unwrap(),
+            CinTable::parse_str("Generic-cj5-hk-cin", "%gen_inp\n%ename CJ5\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\n%chardef end\n").unwrap(),
+            CinTable::parse_str("Generic-stroke5-cin", "%gen_inp\n%ename Stroke5\n%selkey 123456789\n%keyname begin\nh 一\n%keyname end\n%chardef begin\nh 一\n%chardef end\n").unwrap(),
+        ];
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.34-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins,
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        // 1. Default PrimaryInputMethod remains untouched SmartCantonese (NewYale),
+        //    and HanyuPinyin sits right after Generic-stroke5-cin in available_input_methods.
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string())
+            .expect("init rt");
+        assert_eq!(rt.primary_input_method(), "SmartCantonese");
+        let ims = rt.available_input_methods();
+        assert_eq!(ims.len(), 11);
+        assert_eq!(ims[0].identifier, "SmartCantonese");
+        assert_eq!(ims[7].identifier, "Generic-stroke5-cin");
+        assert_eq!(ims[8].identifier, "HanyuPinyin");
+        assert_eq!(ims[8].localized_name, "漢語拼音");
+
+        assert!(rt.set_primary_input_method("HanyuPinyin"));
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 2. Strict 《漢語拼音方案》 orthography: nv/lv/nve/lve valid; jv/qv/xv/yv and nh (簡拼) rejected!
+        for b in b"nv" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let nv_snap = sess.snapshot(&rt, false);
+        assert_eq!(nv_snap.candidates.first().map(|s| s.as_str()), Some("女"));
+        assert!(nv_snap.composing_text.contains('ü'));
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        for bad in ["jv", "qv", "xv", "yv", "nh"] {
+            sess.clear();
+            let mut rejected = false;
+            for b in bad.bytes() {
+                let s = sess.handle_ov_key(&mut rt, b as u32, 0, "");
+                if s.beep {
+                    rejected = true;
+                }
+            }
+            assert!(rejected, "non-orthodox spelling `{bad}` must be rejected with beep");
+        }
+        sess.clear();
+
+        // Zero Cantonese-accent fuzzy merger: `zi` must NOT surface `知` (`zhi`).
+        for b in b"zi" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let zi_snap = sess.snapshot(&rt, false);
+        assert!(zi_snap.candidates.contains(&"字".to_string()));
+        assert!(!zi_snap.candidates.contains(&"知".to_string()));
+        sess.clear();
+
+        // 3. `'` 隔音符號: `xi'an` -> `西安` vs `xian` -> `先`
+        for b in b"xi'an" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let xian_sep = sess.snapshot(&rt, false);
+        assert_eq!(xian_sep.candidates.first().map(|s| s.as_str()), Some("西安"));
+        let xian_commit = sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        assert_eq!(xian_commit.committed_text, "西安");
+
+        for b in b"xian" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let xian_single = sess.snapshot(&rt, false);
+        assert_eq!(xian_single.candidates.first().map(|s| s.as_str()), Some("先"));
+        sess.clear();
+
+        // 4. Progressive prefix commit: `nihaoweisheng` -> select `你好` (prefix 2 syls) -> `weisheng` stays live!
+        for b in b"nihaoweisheng" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let pref_commit = sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        assert_eq!(pref_commit.committed_text, "你好");
+        assert!(sess.is_composing());
+        let rem_snap = sess.snapshot(&rt, false);
+        assert_eq!(rem_snap.candidates.first().map(|s| s.as_str()), Some("衞生"));
+        let rem_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(rem_commit.committed_text, "衞生");
+        assert!(!sess.is_composing());
+
+        // 4b. Punctuation auto-commit resolves FULL buffer without discarding unconsumed suffix (`nihaoweisheng` + `,` -> `你好衞生，`)
+        for b in b"nihaoweisheng" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let punct_full = sess.handle_ov_key(&mut rt, b',' as u32, 0, "");
+        assert_eq!(punct_full.committed_text, "你好衞生，");
+        assert!(!sess.is_composing());
+
+        // 4c. `hng` incremental typing & `ế`/`ề` diacritic roundtrip
+        let mut hng_c = HanyuPinyinComposer::new();
+        assert!(hng_c.push_letter('h') && hng_c.push_letter('n') && hng_c.push_letter('g'));
+        assert_eq!(pinyin::parse_pinyin_syllable_diacritic("ế", false), Some(("eh", Some(2))));
+        assert_eq!(pinyin::parse_pinyin_syllable_diacritic("ề", false), Some(("eh", Some(4))));
+
+        // 5. Tab tone cycling on `dao`: cycles tone 1 (`刀`) -> 2 -> 3 (`倒`) -> 4 (`到`/`道`) -> 5 -> all
+        for b in b"dao" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let t1 = sess.handle_ov_key(&mut rt, KEY_TAB, 0, "");
+        assert_eq!(t1.candidates, vec!["刀"]);
+        sess.handle_ov_key(&mut rt, KEY_TAB, 0, ""); // tone 2
+        let t3 = sess.handle_ov_key(&mut rt, KEY_TAB, 0, ""); // tone 3
+        assert_eq!(t3.candidates, vec!["倒"]);
+        let t4 = sess.handle_ov_key(&mut rt, KEY_TAB, 0, ""); // tone 4
+        assert_eq!(t4.candidates.first().map(|s| s.as_str()), Some("到"));
+        sess.clear();
+
+        // 6. HK corner quotes `[` / `]` -> `「` / `」`, `{` / `}` -> `『` / `』`
+        assert_eq!(sess.handle_ov_key(&mut rt, b'[' as u32, 0, "").committed_text, "「");
+        assert_eq!(sess.handle_ov_key(&mut rt, b']' as u32, 0, "").committed_text, "」");
+        assert_eq!(sess.handle_ov_key(&mut rt, b'{' as u32, MOD_SHIFT, "").committed_text, "『");
+        assert_eq!(sess.handle_ov_key(&mut rt, b'}' as u32, MOD_SHIFT, "").committed_text, "』");
+
+        // 7. Shift raw-ASCII rescue while composing
+        for b in b"mianbao" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.shift_toggle_raw_ascii_text(&rt), "mianbao");
+        sess.clear();
+
+        // 8. Opt-in AllowNumericToneInput: `dao4`, `yi2`, `bu2`, `·` masking, Numpad `1` selection
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.HanyuPinyin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>AllowNumericToneInput</key><string>true</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"dao" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        // While AllowNumericToneInput is ON and trailing syllable is untoned, `1..5` are masked as `·`
+        let masked = sess.snapshot(&rt, false);
+        let masked_sel: String = masked.selection_keys.iter().collect();
+        assert_eq!(masked_sel, "····", "got sel={masked_sel:?}");
+        let dao4 = sess.handle_ov_key(&mut rt, b'4' as u32, 0, "");
+        assert_eq!(dao4.candidates.first().map(|s| s.as_str()), Some("到"));
+        let dao4_sel: String = dao4.selection_keys.iter().collect();
+        assert_eq!(dao4_sel, "12");
+        // Numpad `1` selects even while tones are active!
+        let np1 = sess.handle_ov_key(&mut rt, b'1' as u32, MOD_NUMLOCK, "");
+        assert_eq!(np1.committed_text, "到");
+
+        // Textbook tone sandhi `yi2` -> `一`, `bu2` -> `不`
+        for (seq, expected) in [("yi2", "一"), ("bu2", "不")] {
+            for b in seq.bytes() {
+                sess.handle_ov_key(&mut rt, b as u32, 0, "");
+            }
+            let c = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+            assert_eq!(c.committed_text, expected);
+        }
+
+        // 9. ReverseLookup (`@PR:` -> `ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin`) & OneKey `` `p ``
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>PrimaryInputMethod</key><string>SmartCantonese</string>\
+             <key>OneKeyTriggerKey</key><string>`</string>\
+             <key>ActivatedAroundFilters</key><array><string>ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin</string></array>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        sess.activate(&mut rt);
+        // OneKey `` `p `` looks up Hanyu Pinyin inline from SmartCantonese and triggers ReverseLookup!
+        sess.handle_ov_key(&mut rt, b'`' as u32, 0, "");
+        for b in b"pnv" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.one_key_mode);
+        let ok_commit = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
+        assert_eq!(ok_commit.committed_text, "女");
+        assert!(
+            ok_commit.tool_tip_text.contains("nǚ"),
+            "ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin must display diacritic pinyin, got: {:?}",
+            ok_commit.tool_tip_text
+        );
+        assert!(!sess.one_key_mode);
+
+        // 10. Phrase Editor `pinyin:` custom phrase `@P:` + `@PT:` + `@PINYIN:<char>` lookup
+        let db_path = rt.user_phrase_db_path();
+        let readings = user_db::phrase_get_readings_for_char(&db_dir.join("KeyKey.db"), "@PINYIN:衞");
+        assert!(readings.iter().any(|r| r == "wèi"), "got readings={readings:?}");
+        assert!(user_db::phrase_add_or_update(
+            &db_path,
+            "香江",
+            "pinyin:xiang1 jiang1"
+        ));
+        rt.check_and_reload_config_if_needed(true, true);
+        assert!(rt.set_primary_input_method("HanyuPinyin"));
+        sess.activate(&mut rt);
+        for b in b"xiangjiang" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let user_cand = sess.snapshot(&rt, false);
+        assert!(
+            user_cand.candidates.contains(&"香江".to_string()),
+            "custom pinyin phrase must appear in untoned lookup: {:?}",
+            user_cand.candidates
+        );
 
         sess.deactivate(&mut rt);
         drop(rt);

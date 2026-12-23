@@ -4600,6 +4600,9 @@ std::wstring KeyKeyTextService::currentModeBadgeGlyph() const {
     if (im.find("stroke5") != std::string::npos) {
         return L"\u7B46";
     }
+    if (im == "HanyuPinyin") {
+        return L"\u62FC";
+    }
     if (im.find("cj") != std::string::npos) {
         return L"\u5009";
     }

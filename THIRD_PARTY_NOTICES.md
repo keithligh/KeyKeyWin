@@ -2,7 +2,7 @@
 
 KeyKeyWin is distributed under the **MIT License** (see `LICENSE.txt`).
 
-KeyKeyWin enforces a strict permissive-only license firewall for all source code, bundled `.cin` tables, and cooked linguistic lexicons (`KeyKey.db` and `KeyKeyLexicon.klm`). Every upstream corpus artifact is a plain-text or archive dataset pinned by exact Git commit SHA and verified by SHA-256 digest in `Tools/BuildDatabase.py` (24 pinned upstream artifacts across 10 permissive upstream sources, plus the inline WHATWG HKSCS-2016 `CC0-1.0` table and Keith Li's bundled `DataTables/Relaxhk.cin` under MIT and `DataTables/NewYale.cin` under MIT compilation / CC-BY-4.0 Adapted Material; zero `BSD-3-Clause` code or binary blobs).
+KeyKeyWin enforces a strict permissive-only license firewall for all source code, bundled `.cin` tables, and cooked linguistic lexicons (`KeyKey.db` and `KeyKeyLexicon.klm`). Every upstream corpus artifact is a plain-text or archive dataset pinned by exact Git commit SHA and verified by SHA-256 digest in `Tools/BuildDatabase.py` (27 pinned upstream artifacts across 11 permissive upstream sources, plus the inline WHATWG HKSCS-2016 `CC0-1.0` table and Keith Li's bundled `DataTables/Relaxhk.cin` under MIT and `DataTables/NewYale.cin` under MIT compilation / CC-BY-4.0 Adapted Material; zero `BSD-3-Clause` code or binary blobs).
 
 ---
 
@@ -159,6 +159,8 @@ SOFTWARE.
   - `data/dictionary/TSCharacters.txt` (SHA-256: `9ff46a7d30e5765375eb13d33f2b03a34d298913caf2b120380679f33ae1642d`)
   - `data/dictionary/TSPhrases.txt` (SHA-256: `1b1e60a3d50492bc088bcd4372152570b5f0ccbe2ded0b66c90b6b8eeb5f849f`)
   - `data/dictionary/TWVariantsRevPhrases.txt` (SHA-256: `222cb0ad3088bedf95ebafb7e21ac15a8290c0b591731d654499a2db7308e536`)
+  - `data/dictionary/HKVariants.txt` (SHA-256: `e5cd4345303224587102f2c9e4d2b67d2b7e349c6ce9152e4a118f4656cf7302`)
+  - `data/dictionary/HKVariantsPhrases.txt` (SHA-256: `d2ff94b01932473237415a3c12d2736968abd36079bad01393371168df8a2306`)
 - **Copyright:** Carbo Kuo (BYVoid) and OpenCC contributors
 - **License:** Apache License, Version 2.0
   - License text: https://www.apache.org/licenses/LICENSE-2.0
@@ -284,11 +286,62 @@ END OF TERMS AND CONDITIONS
 
 ---
 
-## 11. Explicitly Excluded Non-Permissive / Legacy Sources
+## 11. Unicode Character Database — Unihan 16.0.0 (`Unicode-3.0`)
+
+- **Upstream:** Unicode Consortium (`https://www.unicode.org/Public/16.0.0/ucd/Unihan.zip`)
+- **Archive Used:** `Unihan.zip` (SHA-256: `b8f000df69de7828d21326a2ffea462b04bc7560022989f7cc704f10521ef3e0`) — members `Unihan_Readings.txt` (`kTGHZ2013`, `kMandarin`, `kHanyuPinlu`, `kXHC1983`, `kHanyuPinyin`) and `Unihan_DictionaryLikeData.txt` (`kHKGlyph` Hong Kong Education Bureau `《常用字字形表》` index).
+- **Usage:** Powers KeyKeyWin's standalone orthodox Hanyu Pinyin (`漢語拼音` / `HanyuPinyin`) Putonghua readings, HK EDB standard glyph priority (`kHKGlyph`), and `@PR:` reverse lookup tables inside `KeyKey.db` and `KeyKeyLexicon.klm`.
+- **License:** Unicode License v3 (`Unicode-3.0`, https://www.unicode.org/license.txt)
+
+```text
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+```
+
+---
+
+## 12. Explicitly Excluded Non-Permissive / Legacy Sources
 
 The following upstream datasets and repositories are **strictly excluded** from KeyKeyWin to maintain clean **MIT** redistribution compatibility:
 - Legacy `BSD-3-Clause` upstream archives and binary seed blobs (no legacy source trees or `KeyKeySource.db` files are included).
-- `LGPL-3.0` / `LGPL-2.1+` / `GPL-3.0`: `CanCLID/rime-cantonese-schemes`, `rime/rime-stroke`, `rime/rime-cangjie`, `rime/rime-essay`, `rime/rime-cantonese` `essay-cantonese.txt`, `TypeDuck-HK/schema` `essay.txt`, `gwinterstein/Cifu`, `chewing/libchewing-data`.
+- `LGPL-3.0` / `LGPL-2.1+` / `GPL-3.0`: `iDvel/rime-ice`, `CanCLID/rime-cantonese-schemes`, `rime/rime-stroke`, `rime/rime-cangjie`, `rime/rime-essay`, `rime/rime-cantonese` `essay-cantonese.txt`, `TypeDuck-HK/schema` `essay.txt`, `gwinterstein/Cifu`, `chewing/libchewing-data`.
 - `MPL-2.0`: `jacksonllee/pycantonese` `src/pycantonese/data/common_voice`.
 - `ODbL-1.0`: `rime/rime-cantonese` `jyut6ping3.maps.dict.yaml`, `chiakich/ChiaKey-Lexicon` `chiaki-tw-homophone-bigram-clean` sibling folder.
-- Non-Commercial / Share-Alike: `words.hk` (`wordshk.txt`), `chiakich/ChiaKey-Lexicon` `chiaki-tw-homophone-bigram` and `chiaki-tw-pmi-bigram` sibling folders, `CC BY-NC`, `CC BY-SA`.
+- Non-Commercial / Share-Alike / Proprietary Web Tables: `words.hk` (`wordshk.txt`), `CC-CEDICT`, `mozillazg/phrase-pinyin-data`, `chiakich/ChiaKey-Lexicon` `chiaki-tw-homophone-bigram` and `chiaki-tw-pmi-bigram` sibling folders, `CC BY-NC`, `CC BY-SA`, and proprietary government-copyrighted web exports.

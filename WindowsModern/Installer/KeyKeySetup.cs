@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.33.0")]
-[assembly: AssemblyFileVersion("1.0.33.0")]
-[assembly: AssemblyInformationalVersion("1.0.33-win11-2026")]
+[assembly: AssemblyVersion("1.0.34.0")]
+[assembly: AssemblyFileVersion("1.0.34.0")]
+[assembly: AssemblyInformationalVersion("1.0.34-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.33";
+        public const string ReleaseVersion = "1.0.34";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -1879,7 +1879,8 @@ namespace KeyKeyInstaller
                         throw new Exception("Upgrade SetupWizardForm clobbered EduHK when PrimaryInputMethod was absent: im=" + selIm + ", scheme=" + selScheme);
                 }
 
-                // Verify fresh SetupWizardForm defaults to SmartCantonese + NewYale and orders Gen 3 ahead of Gen 5
+                // Verify fresh SetupWizardForm defaults to SmartCantonese + NewYale, orders Gen 3 ahead of Gen 5,
+                // and keeps HanyuPinyin ahead of Jyutping (with Jyutping last).
                 using (var freshWiz = new SetupWizardForm(isolatedDir, "S-1-5-21-0", Path.Combine(isolatedDir, "fresh_wizard_appdata"), "zh-HK", 1.0f))
                 {
                     string fIm, fScheme, fTheme;
@@ -1888,6 +1889,23 @@ namespace KeyKeyInstaller
                         throw new Exception("Fresh SetupWizardForm did not default to SmartCantonese/NewYale/Auto: im=" + fIm + ", scheme=" + fScheme + ", theme=" + fTheme);
                     if (!freshWiz.AreGen3RadiosAheadOfGen5ForTest())
                         throw new Exception("SetupWizardForm must order Quick 3 / Cangjie 3 ahead of Quick 5 / Cangjie 5.");
+                    if (!freshWiz.IsHanyuPinyinAheadOfJyutpingForTest())
+                        throw new Exception("SetupWizardForm must keep HanyuPinyin ahead of Jyutping (Jyutping last).");
+                }
+
+                // Verify upgrade preserves existing HanyuPinyin selection cleanly
+                string upgPyAppData = Path.Combine(isolatedDir, "upgrade_pinyin_appdata");
+                string upgPyKeyKey = Path.Combine(upgPyAppData, "KeyKey");
+                Directory.CreateDirectory(upgPyKeyKey);
+                var upgPyGen = new PlistDocument();
+                upgPyGen.SetString("PrimaryInputMethod", "HanyuPinyin");
+                PlistStore.SaveAtomic(PlistStore.PathForModule(upgPyKeyKey), upgPyGen);
+                using (var upgPyWiz = new SetupWizardForm(isolatedDir, "S-1-5-21-0", upgPyAppData, "zh-HK", 1.0f))
+                {
+                    string pIm, pScheme, pTheme;
+                    upgPyWiz.GetResolvedPersonalizationForTest(out pIm, out pScheme, out pTheme);
+                    if (pIm != "HanyuPinyin")
+                        throw new Exception("Upgrade SetupWizardForm did not preserve HanyuPinyin PrimaryInputMethod: im=" + pIm);
                 }
 
                 // 7. Verify SanitizeInstalledVersion and upgrade-mode 1-click Step 0 state
@@ -2669,6 +2687,7 @@ namespace KeyKeyInstaller
             private RadioButton _rbCj3;
             private RadioButton _rbStroke5;
             private RadioButton _rbBpmf;
+            private RadioButton _rbHanyuPinyin;
             private RadioButton _rbJyutping;
             private GroupBox _grpTheme;
             private RadioButton _rbThemeAuto;
@@ -2830,6 +2849,7 @@ namespace KeyKeyInstaller
                         _rbCj5.Checked = false;
                         _rbStroke5.Checked = false;
                         _rbBpmf.Checked = false;
+                        _rbHanyuPinyin.Checked = false;
                         _rbJyutping.Checked = false;
 
                         if (string.Equals(existingIm, "SmartCantonese", StringComparison.Ordinal))
@@ -2867,6 +2887,8 @@ namespace KeyKeyInstaller
                             _rbCj5.Checked = true;
                         else if (string.Equals(existingIm, "Generic-stroke5-cin", StringComparison.Ordinal))
                             _rbStroke5.Checked = true;
+                        else if (string.Equals(existingIm, "HanyuPinyin", StringComparison.Ordinal))
+                            _rbHanyuPinyin.Checked = true;
                         else if (string.Equals(existingIm, "SmartMandarin", StringComparison.Ordinal))
                             _rbBpmf.Checked = true;
                     }
@@ -2934,6 +2956,7 @@ namespace KeyKeyInstaller
                     else if (_rbQuick5.Checked) { primaryIm = "Generic-simplex5-hk-cin"; cantoScheme = ""; }
                     else if (_rbCj5.Checked) { primaryIm = "Generic-cj5-hk-cin"; cantoScheme = ""; }
                     else if (_rbStroke5.Checked) { primaryIm = "Generic-stroke5-cin"; cantoScheme = ""; }
+                    else if (_rbHanyuPinyin.Checked) { primaryIm = "HanyuPinyin"; cantoScheme = ""; }
                     else if (_rbBpmf.Checked) { primaryIm = "SmartMandarin"; cantoScheme = ""; }
                     else if (_rbJyutping.Checked) { primaryIm = "SmartCantonese"; cantoScheme = "Jyutping"; }
                 }
@@ -2959,6 +2982,17 @@ namespace KeyKeyInstaller
                 return grid != null &&
                        grid.GetRow(_rbQuick3) < grid.GetRow(_rbQuick5) &&
                        grid.GetRow(_rbCj3) < grid.GetRow(_rbCj5);
+            }
+
+            internal bool IsHanyuPinyinAheadOfJyutpingForTest()
+            {
+                var grid = _rbHanyuPinyin != null ? (_rbHanyuPinyin.Parent as TableLayoutPanel) : null;
+                return grid != null &&
+                       _rbJyutping != null &&
+                       grid.GetRow(_rbHanyuPinyin) == 5 &&
+                       grid.GetColumn(_rbHanyuPinyin) == 0 &&
+                       grid.GetRow(_rbJyutping) == 5 &&
+                       grid.GetColumn(_rbJyutping) == 1;
             }
 
             private string T(string hk, string cn, string en)
@@ -3254,6 +3288,7 @@ namespace KeyKeyInstaller
                 _rbCj3 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbStroke5 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbBpmf = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
+                _rbHanyuPinyin = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbJyutping = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 EventHandler onImRadioChanged = (s, e) =>
                 {
@@ -3263,7 +3298,7 @@ namespace KeyKeyInstaller
                         _userChangedIm = true;
                     }
                 };
-                foreach (var rb in new[] { _rbNewYale, _rbNewYaleCin, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbStroke5, _rbBpmf, _rbJyutping })
+                foreach (var rb in new[] { _rbNewYale, _rbNewYaleCin, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
                 {
                     rb.CheckedChanged += onImRadioChanged;
                 }
@@ -3277,8 +3312,8 @@ namespace KeyKeyInstaller
                 imGrid.Controls.Add(_rbCj5, 1, 3);
                 imGrid.Controls.Add(_rbStroke5, 0, 4);
                 imGrid.Controls.Add(_rbBpmf, 1, 4);
-                imGrid.Controls.Add(_rbJyutping, 0, 5);
-                imGrid.SetColumnSpan(_rbJyutping, 2);
+                imGrid.Controls.Add(_rbHanyuPinyin, 0, 5);
+                imGrid.Controls.Add(_rbJyutping, 1, 5);
                 _grpIm.Controls.Add(imGrid);
                 pStack.Controls.Add(_grpIm, 0, 0);
 
@@ -3446,13 +3481,13 @@ namespace KeyKeyInstaller
                     "• 新耶魯 (NewYale)：內建跨習慣單字香港粵語 .cin，融合耶魯、劉錫祥、傳統香港人名／地名、教院、廣東拼音（粵拼排最後）。\r\n" +
                     "• 香港速成五代、倉頡五代（香港字形）、經典 KeyKey 速成三代、倉頡三代與五筆畫。\r\n" +
                     "• 原汁原味 .cin 自訂碼表支援：於檔案總管雙擊任何有效的 .cin 檔案即可匯入。\r\n" +
-                    "• 完整保留關聯詞、反查字根、符號表與好打注音。\r\n\r\n" +
+                    "• 完整保留關聯詞、反查字根、符號表、漢語拼音（普通話繁體）與好打注音。\r\n\r\n" +
                     "開源詞庫與資料來源（詳見 THIRD_PARTY_NOTICES.md）：\r\n" +
                     "• RelaxHK 鬆馳耶魯個人碼表（Keith Li，MIT）及新耶魯 NewYale 跨習慣粵語碼表（Keith Li，MIT 編譯／CC-BY-4.0 衍生）\r\n" +
                     "• Rime Cantonese / CanCLID 粵語詞庫（CC-BY-4.0）\r\n" +
                     "• YuetYam 粵語頻率與五筆畫資料集（CC0-1.0）\r\n" +
                     "• Jackchows 香港倉頡五代碼表（MIT）及 OpenVanilla 倉頡／速成三代與注音碼表（MIT）\r\n" +
-                    "• McBopomofo 繁體中文語料庫（MIT）、OpenFormosa / ChiaKey-Lexicon 雙詞語料（CC0-1.0 / CC-BY-4.0）及 OpenCC 繁簡詞表（Apache-2.0）",
+                    "• Unicode 16.0.0 Unihan（Unicode-3.0）、McBopomofo 繁體中文語料庫（MIT）、OpenFormosa / ChiaKey-Lexicon 雙詞語料（CC0-1.0 / CC-BY-4.0）及 OpenCC 繁簡／香港字形詞表（Apache-2.0）",
 
                     "KeyKey for Windows 11（v" + ReleaseVersion + "）\r\n" +
                     "KeyKeyWin 由 Keith Li 创作\r\n" +
@@ -3463,13 +3498,13 @@ namespace KeyKeyInstaller
                     "• 新耶鲁 (NewYale)：内置跨习惯单字香港粤语 .cin，融合耶鲁、刘锡祥、传统香港人名／地名、教院、广东拼音（粤拼排最后）。\r\n" +
                     "• 香港速成五代、仓颉五代（香港字形）、经典 KeyKey 速成三代、仓颉三代与五笔画。\r\n" +
                     "• 原汁原味 .cin 自定义码表支持：在资源管理器双击任意有效的 .cin 文件即可导入。\r\n" +
-                    "• 完整保留关联词、反查字根、符号表与好打注音。\r\n\r\n" +
+                    "• 完整保留关联词、反查字根、符号表、汉语拼音（普通话繁体）与好打注音。\r\n\r\n" +
                     "开源词库与数据来源（详见 THIRD_PARTY_NOTICES.md）：\r\n" +
                     "• RelaxHK 松驰耶鲁个人码表（Keith Li，MIT）及新耶鲁 NewYale 跨习惯粤语码表（Keith Li，MIT 编译／CC-BY-4.0 衍生）\r\n" +
                     "• Rime Cantonese / CanCLID 粤语词库（CC-BY-4.0）\r\n" +
                     "• YuetYam 粤语频率与五笔画数据集（CC0-1.0）\r\n" +
                     "• Jackchows 香港仓颉五代码表（MIT）及 OpenVanilla 仓颉／速成三代与注音码表（MIT）\r\n" +
-                    "• McBopomofo 繁体中文语料库（MIT）、OpenFormosa / ChiaKey-Lexicon 双词语料（CC0-1.0 / CC-BY-4.0）及 OpenCC 繁简词表（Apache-2.0）",
+                    "• Unicode 16.0.0 Unihan（Unicode-3.0）、McBopomofo 繁体中文语料库（MIT）、OpenFormosa / ChiaKey-Lexicon 双词语料（CC0-1.0 / CC-BY-4.0）及 OpenCC 繁简／香港字形词表（Apache-2.0）",
 
                     "KeyKey for Windows 11 (v" + ReleaseVersion + ")\r\n" +
                     "KeyKeyWin created by Keith Li\r\n" +
@@ -3480,11 +3515,11 @@ namespace KeyKeyInstaller
                     "• NewYale Cantonese (新耶魯): Bundled multi-habit Hong Kong Cantonese single-character .cin uniting Yale, Sidney Lau, traditional HK personal/place-name spellings, EduHK, Guangdong, and Jyutping (lowest priority).\r\n" +
                     "• Hong Kong Quick 5 & Cangjie 5, classic KeyKey Quick 3 & Cangjie 3, and 5-Stroke.\r\n" +
                     "• Authentic Generic .cin table support: double-click any valid .cin file in Explorer to import.\r\n" +
-                    "• Classic Associated Phrases, Reverse Lookup, Symbol Picker, and Smart Bopomofo Phonetic.\r\n\r\n" +
+                    "• Classic Associated Phrases, Reverse Lookup, Symbol Picker, Hanyu Pinyin (Traditional), and Smart Bopomofo Phonetic.\r\n\r\n" +
                     "Open-Source Lexicon & Corpus Attributions (see THIRD_PARTY_NOTICES.md):\r\n" +
                     "• RelaxHK Cantonese .cin (Keith Li, MIT) · NewYale Cantonese .cin (Keith Li, MIT / CC-BY-4.0) · Rime Cantonese / CanCLID (CC-BY-4.0) · YuetYam Cantonese & 5-Stroke (CC0-1.0)\r\n" +
                     "• Jackchows Cangjie 5 Hong Kong (MIT) · OpenVanilla Cangjie/Quick 3 & BPMF (MIT)\r\n" +
-                    "• McBopomofo (MIT) · OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0) · OpenCC (Apache-2.0)");
+                    "• Unicode 16.0.0 Unihan (Unicode-3.0) · McBopomofo (MIT) · OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0) · OpenCC (Apache-2.0)");
 
                 _grpIm.Text = T("選擇您的預設主要輸入法（可隨時在偏好設定新增或切換）", "选择您的默认主要输入法（可随时在偏好设置新增或切换）", "Choose Your Default Primary Input Method");
                 _rbNewYale.Text = T("智慧粵語：新耶魯（跨習慣，推薦）", "智慧粤语：新耶鲁（跨习惯，推荐）", "Smart Cantonese: NewYale (Recommended)");
@@ -3497,6 +3532,7 @@ namespace KeyKeyInstaller
                 _rbCj5.Text = T("倉頡五代（香港字形）", "仓颉五代（香港字形）", "Cangjie 5 (HK glyphs)");
                 _rbStroke5.Text = T("五筆畫（hspnz / wsadz / jkluio）", "五笔画（hspnz / wsadz / jkluio）", "5-Stroke (hspnz / wsadz / jkluio)");
                 _rbBpmf.Text = T("好打注音 (Smart Phonetic)", "好打注音 (Smart Phonetic)", "Smart Bopomofo Phonetic");
+                _rbHanyuPinyin.Text = T("漢語拼音（普通話繁體）", "汉语拼音（普通话繁体）", "Hanyu Pinyin (Traditional)");
                 _rbJyutping.Text = T("智慧粵語：香港粵拼 (Jyutping)", "智慧粤语：香港粤拼 (Jyutping)", "Smart Cantonese: LSHK Jyutping");
 
                 _grpTheme.Text = T("候選字視窗配色風格", "候选字窗口配色风格", "Candidate Window Theme");
@@ -3533,11 +3569,11 @@ namespace KeyKeyInstaller
                 }
                 _lblFinishGuide.Text = T(
                     "快速上手：\n" +
-                    "• 重新啟動電腦後按 Win + Space 切換至「KeyKey」，工作列會顯示輸入模式圖示（粵／鬆／耶／速／倉／筆／注）\n" +
+                    "• 重新啟動電腦後按 Win + Space 切換至「KeyKey」，工作列會顯示輸入模式圖示（粵／鬆／耶／速／倉／筆／拼／注）\n" +
                     "• 點按浮動列 [中/英] 切換中英 · 按 Shift + Space 切換全／半形 · 按 Ctrl + \\ 切換模組\n" +
                     "• 任何時候在檔案總管雙擊有效的 .cin 檔案即可匯入自訂輸入法表格",
                     "快速上手：\n" +
-                    "• 重新启动电脑后按 Win + Space 切换至“KeyKey”，任务栏会显示输入模式图标（粤／松／耶／速／仓／笔／注）\n" +
+                    "• 重新启动电脑后按 Win + Space 切换至“KeyKey”，任务栏会显示输入模式图标（粤／松／耶／速／仓／笔／拼／注）\n" +
                     "• 点按浮动栏 [中/英] 切换中英 · 按 Shift + Space 切换全／半角 · 按 Ctrl + \\ 切换模块\n" +
                     "• 任何时候在资源管理器双击有效的 .cin 文件即可导入自定义输入法码表",
                     "Quick Start:\n" +

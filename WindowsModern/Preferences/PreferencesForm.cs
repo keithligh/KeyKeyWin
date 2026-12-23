@@ -24,6 +24,7 @@ namespace KeyKeyPreferences
 
         private PlistDocument _generalDoc;
         private PlistDocument _cantoneseDoc;
+        private PlistDocument _pinyinDoc;
         private PlistDocument _smartDoc;
         private PlistDocument _tradDoc;
         private PlistDocument _cjDoc;
@@ -99,6 +100,14 @@ namespace KeyKeyPreferences
         private CheckBox _chkCantoEscClears;
         private CheckBox _chkCantoShiftUppercase;
         private CheckBox _chkCantoMoveCursor;
+
+        // Hanyu Pinyin controls
+        private ComboBox _cmbPinyinSelKeys;
+        private ComboBox _cmbPinyinPunctStyle;
+        private CheckBox _chkPinyinNumericTones;
+        private CheckBox _chkPinyinDynamicFreq;
+        private CheckBox _chkPinyinEscClears;
+        private CheckBox _chkPinyinShiftUppercase;
 
         // Phonetic controls
         private ComboBox _cmbBpmfLayout;
@@ -609,6 +618,7 @@ namespace KeyKeyPreferences
         {
             _generalDoc = PlistStore.Load(PlistStore.PathForModule(_userDir));
             _cantoneseDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "SmartCantonese"));
+            _pinyinDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "HanyuPinyin"));
             _smartDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "SmartMandarin"));
             _tradDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "TraditionalMandarin"));
 
@@ -1485,7 +1495,7 @@ namespace KeyKeyPreferences
                 Tuple.Create(1, T("粵語", "粤语", "Cantonese"), _tabCantonese),
                 Tuple.Create(3, T("倉頡／速成", "仓颉／速成", "Cangjie"), _tabCangjieSimplex),
                 Tuple.Create(4, T("通用", "通用", "Generic"), _tabGeneric),
-                Tuple.Create(2, T("注音", "注音", "Phonetic"), _tabPhonetic),
+                Tuple.Create(2, T("拼音／注音", "拼音／注音", "Pinyin / Phonetic"), _tabPhonetic),
                 Tuple.Create(5, T("詞庫", "词库", "Phrases"), _tabPhrases),
                 Tuple.Create(6, T("符號", "符号", "Snippets"), _tabSnippets),
                 Tuple.Create(7, T("外觀", "外观", "Appearance"), _tabAppearance),
@@ -1603,6 +1613,8 @@ namespace KeyKeyPreferences
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCantoSelKeys, _dpiScale, 200, 340, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCantoSpaceMode, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCantoPunctStyle, _dpiScale, 240, 440, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbPinyinSelKeys, _dpiScale, 200, 340, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbPinyinPunctStyle, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbBpmfLayout, _dpiScale, 220, 380, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbTradBpmfLayout, _dpiScale, 220, 380, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSelKeys, _dpiScale, 200, 340, Font, g);
@@ -1990,9 +2002,9 @@ namespace KeyKeyPreferences
             AddRow(keyGrid, null, new Label
             {
                 Text = T(
-                    "註：「反查」於送出中文字後自動顯示字根／讀音提示；「一點通」按 ` 後可輸入 c倉頡／速成碼（支援 * / ? 萬用字元）、y粵拼／耶魯、b注音、u萬國碼或 =算式。",
-                    "注：“反查”在送出中文字后自动显示字根／读音提示；“一点通”按 ` 后可输入 c仓颉／速成码（支持 * / ? 通配符）、y粤拼／耶鲁、b注音、u统一码或 =算式。",
-                    "Note: Reverse Lookup shows a code/reading tooltip after committing Chinese; One-Key (`) accepts c<Cangjie/Quick> (* / ? wildcards), y<Cantonese>, b<Bopomofo>, u<Hex>, or =<Math>."),
+                    "註：「反查」於送出中文字後自動顯示字根／讀音提示；「一點通」按 ` 後可輸入 c倉頡／速成碼（支援 * / ? 萬用字元）、y粵拼／耶魯、p漢語拼音、b注音、u萬國碼或 =算式。",
+                    "注：“反查”在送出中文字后自动显示字根／读音提示；“一点通”按 ` 后可输入 c仓颉／速成码（支持 * / ? 通配符）、y粤拼／耶鲁、p汉语拼音、b注音、u统一码或 =算式。",
+                    "Note: Reverse Lookup shows a code/reading tooltip after committing Chinese; One-Key (`) accepts c<Cangjie/Quick> (* / ? wildcards), y<Cantonese>, p<Pinyin>, b<Bopomofo>, u<Hex>, or =<Math>."),
                 ForeColor = SystemColors.GrayText,
                 AutoSize = true,
                 UseMnemonic = false,
@@ -2168,16 +2180,17 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 3
+                RowCount = 4
             });
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             stack.Controls.Add(new Label
             {
-                Text = T("注音設定", "注音设置", "Phonetic Settings"),
+                Text = T("漢語拼音與注音設定", "汉语拼音与注音设置", "Hanyu Pinyin & Phonetic Settings"),
                 Font = F(11.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
@@ -2185,9 +2198,63 @@ namespace KeyKeyPreferences
                 Margin = SPad(4, 2, 4, 8)
             }, 0, 0);
 
+            var grpPinyin = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            {
+                Text = T("漢語拼音（普通話繁體）", "汉语拼音（普通话繁体）", "Hanyu Pinyin (Traditional)"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Padding = SPad(10, 6, 10, 10),
+                Margin = SPad(2, 0, 2, 10)
+            });
+            var pinyinGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
+            pinyinGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pinyinGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            _cmbPinyinSelKeys = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
+            _cmbPinyinSelKeys.Items.AddRange(new object[] { "123456789", "234567890", "asdfghjkl" });
+            AddRow(pinyinGrid, T("選字按鍵：", "选字按键：", "Selection Keys:"), _cmbPinyinSelKeys);
+
+            _cmbPinyinPunctStyle = CreatePunctuationStyleCombo(280);
+            AddRow(pinyinGrid, T("標點符號樣式：", "标点符号样式：", "Punctuation Style:"), _cmbPinyinPunctStyle);
+
+            _chkPinyinNumericTones = new CheckBox
+            {
+                Text = T("允許按 1–5 輸入聲調篩選候選字（預設按 Tab 循環聲調，數字鍵直接選字）", "允许按 1–5 输入声调筛选候选字（默认按 Tab 循环声调，数字键直接选字）", "Allow digits 1-5 to input tone filters (default: Tab cycles tones, digits select directly)."),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(pinyinGrid, null, _chkPinyinNumericTones);
+
+            _chkPinyinDynamicFreq = new CheckBox
+            {
+                Text = T("記憶常用詞彙順序（動態詞頻）", "记忆常用词汇顺序（动态词频）", "Remember frequently selected words (dynamic frequency)."),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(pinyinGrid, null, _chkPinyinDynamicFreq);
+
+            _chkPinyinEscClears = new CheckBox
+            {
+                Text = T("按 Esc 清除整個組字區", "按 Esc 清除整个组字区", "Clear entire composing buffer with Esc."),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(pinyinGrid, null, _chkPinyinEscClears);
+
+            _chkPinyinShiftUppercase = new CheckBox
+            {
+                Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(pinyinGrid, null, _chkPinyinShiftUppercase);
+
+            grpPinyin.Controls.Add(pinyinGrid);
+            stack.Controls.Add(grpPinyin, 0, 1);
+
             var grpLayout = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("鍵盤與選字", "键盘与选字", "Keyboard && Selection"),
+                Text = T("注音鍵盤與選字", "注音键盘与选字", "Bopomofo Keyboard && Selection"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
@@ -2229,11 +2296,11 @@ namespace KeyKeyPreferences
             AddRow(layoutGrid, T("緩衝區字數：", "缓冲区字数：", "Buffer Length:"), _numBufferSize);
 
             grpLayout.Controls.Add(layoutGrid);
-            stack.Controls.Add(grpLayout, 0, 1);
+            stack.Controls.Add(grpLayout, 0, 2);
 
             var grpTyping = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("輸入行為", "输入行为", "Typing"),
+                Text = T("注音輸入行為", "注音输入行为", "Bopomofo Typing"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
@@ -2262,7 +2329,7 @@ namespace KeyKeyPreferences
             AddRow(typingGrid, null, _chkTradAllowNonBig5);
 
             grpTyping.Controls.Add(typingGrid);
-            stack.Controls.Add(grpTyping, 0, 2);
+            stack.Controls.Add(grpTyping, 0, 3);
 
             page.Controls.Add(stack);
             return page;
@@ -3869,10 +3936,11 @@ namespace KeyKeyPreferences
 
             _txtNewPhrase = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = SPad(0, 3, 8, 3) };
             _txtNewReading = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = SPad(0, 3, 8, 3) };
-            _cmbPhraseReadingMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(96), Anchor = AnchorStyles.Left, Margin = SPad(0, 3, 8, 3) };
+            _cmbPhraseReadingMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(104), Anchor = AnchorStyles.Left, Margin = SPad(0, 3, 8, 3) };
             _cmbPhraseReadingMode.Items.AddRange(new object[]
             {
                 new KeyValuePair<string, string>("Cantonese", T("粵語", "粤语", "Cantonese")),
+                new KeyValuePair<string, string>("Pinyin", T("漢語拼音", "汉语拼音", "Hanyu Pinyin")),
                 new KeyValuePair<string, string>("Bopomofo", T("注音", "注音", "Bopomofo"))
             });
             _cmbPhraseReadingMode.DisplayMember = "Value";
@@ -4359,10 +4427,12 @@ namespace KeyKeyPreferences
             bool isCantoToned = rawReading.StartsWith("\u7CB5\u8ABF:", StringComparison.Ordinal);
             bool isCantoNewYale = rawReading.StartsWith("\u7CB5\u8036:", StringComparison.Ordinal);
             bool isCanto = !isCantoToned && !isCantoNewYale && rawReading.StartsWith("\u7CB5:", StringComparison.Ordinal);
+            bool isPinyinToned = rawReading.StartsWith("\u62FC\u8ABF:", StringComparison.Ordinal);
+            bool isPinyin = !isPinyinToned && rawReading.StartsWith("\u62FC:", StringComparison.Ordinal);
             string activeScheme = GetActiveCantoneseScheme();
-            string body = isCantoToned || isCantoNewYale
+            string body = isCantoToned || isCantoNewYale || isPinyinToned
                 ? rawReading.Substring(3).Trim()
-                : (isCanto ? rawReading.Substring(2) : rawReading);
+                : ((isCanto || isPinyin) ? rawReading.Substring(2) : rawReading);
             string[] existingParts = body.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (isCanto && existingParts.Length > 0)
             {
@@ -4487,7 +4557,9 @@ namespace KeyKeyPreferences
                     {
                         string[] cands = isCanto
                             ? LookupCharReadingsCached("@CANTO_SCHEME:" + activeScheme + ":" + glyph)
-                            : LookupCharReadingsCached(glyph);
+                            : (isPinyin || isPinyinToned
+                                ? LookupCharReadingsCached("@PINYIN:" + glyph)
+                                : LookupCharReadingsCached(glyph));
                         if (isCanto && cands.Length == 0)
                         {
                             cands = LookupCharReadingsCached("@CANTO:" + glyph);
@@ -4552,6 +4624,16 @@ namespace KeyKeyPreferences
                 else if (isCantoNewYale)
                 {
                     acceptedReading = "\u7CB5\u8036:" + updatedParts[0];
+                    ok = PhraseNative.KeyKeyPhrase_AddOrUpdate(_userPhraseDbPath, phrase, acceptedReading);
+                }
+                else if (isPinyinToned)
+                {
+                    acceptedReading = "\u62FC\u8ABF:" + string.Join(",", updatedParts.ToArray());
+                    ok = PhraseNative.KeyKeyPhrase_AddOrUpdate(_userPhraseDbPath, phrase, acceptedReading);
+                }
+                else if (isPinyin)
+                {
+                    acceptedReading = "pinyin:" + string.Join(",", updatedParts.ToArray());
                     ok = PhraseNative.KeyKeyPhrase_AddOrUpdate(_userPhraseDbPath, phrase, acceptedReading);
                 }
                 else if (isCanto)
@@ -4800,7 +4882,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.33",
+                Text = "KeyKey  1.0.34",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5665,6 +5747,7 @@ namespace KeyKeyPreferences
             add("Generic-simplex5-hk-cin", T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)"));
             add("Generic-cj5-hk-cin", T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)"));
             add("Generic-stroke5-cin", T("五筆畫", "五笔画", "5-Stroke"));
+            add("HanyuPinyin", T("漢語拼音", "汉语拼音", "Hanyu Pinyin"));
             add("SmartMandarin", T("好打注音", "好打注音", "Smart Phonetic"));
             add("TraditionalMandarin", T("傳統注音", "传统注音", "Traditional Phonetic"));
 
@@ -6272,9 +6355,17 @@ namespace KeyKeyPreferences
             if (_cmbPhraseReadingMode != null)
             {
                 string primaryForPhrases = _generalDoc.GetString("PrimaryInputMethod", PlistStore.DefaultPrimaryInputMethod);
-                bool preferBpmf = string.Equals(primaryForPhrases, "SmartMandarin", StringComparison.Ordinal) ||
-                                  string.Equals(primaryForPhrases, "TraditionalMandarin", StringComparison.Ordinal);
-                SelectComboByKey(_cmbPhraseReadingMode, preferBpmf ? "Bopomofo" : "Cantonese");
+                string phraseModeKey = "Cantonese";
+                if (string.Equals(primaryForPhrases, "HanyuPinyin", StringComparison.Ordinal))
+                {
+                    phraseModeKey = "Pinyin";
+                }
+                else if (string.Equals(primaryForPhrases, "SmartMandarin", StringComparison.Ordinal) ||
+                         string.Equals(primaryForPhrases, "TraditionalMandarin", StringComparison.Ordinal))
+                {
+                    phraseModeKey = "Bopomofo";
+                }
+                SelectComboByKey(_cmbPhraseReadingMode, phraseModeKey);
             }
 
             // Cantonese
@@ -6301,6 +6392,20 @@ namespace KeyKeyPreferences
             _chkCantoMoveCursor.Checked = _cantoneseDoc.GetBool(
                 "MoveCursorAfterSelection",
                 !_cantoneseDoc.GetBool("CandidateCursorAtEndOfTargetBlock", false));
+
+            // Hanyu Pinyin
+            string pySelKeys = _pinyinDoc.GetString("CandidateSelectionKeys", "123456789");
+            if (!string.IsNullOrEmpty(pySelKeys) && _cmbPinyinSelKeys.Items.IndexOf(pySelKeys) < 0)
+            {
+                _cmbPinyinSelKeys.Items.Add(pySelKeys);
+            }
+            int pySkIdx = _cmbPinyinSelKeys.Items.IndexOf(pySelKeys);
+            _cmbPinyinSelKeys.SelectedIndex = pySkIdx >= 0 ? pySkIdx : 0;
+            SelectPunctuationStyleCombo(_cmbPinyinPunctStyle, _pinyinDoc.GetString("UseOverrideTable", string.Empty));
+            _chkPinyinNumericTones.Checked = _pinyinDoc.GetBool("AllowNumericToneInput", false);
+            _chkPinyinDynamicFreq.Checked = _pinyinDoc.GetBool("UseDynamicFrequency", true);
+            _chkPinyinEscClears.Checked = _pinyinDoc.GetBool("ClearComposingTextWithEsc", true);
+            _chkPinyinShiftUppercase.Checked = _pinyinDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
 
             // Phonetic
             SelectComboByKey(_cmbBpmfLayout, _smartDoc.GetString("KeyboardLayout", "Standard"));
@@ -6486,6 +6591,14 @@ namespace KeyKeyPreferences
             _cantoneseDoc.SetBool("ShiftKeyAlwaysCommitUppercaseCharacters", _chkCantoShiftUppercase.Checked);
             _cantoneseDoc.SetBool("MoveCursorAfterSelection", _chkCantoMoveCursor.Checked);
 
+            string pySelKeys = _cmbPinyinSelKeys.SelectedItem != null ? _cmbPinyinSelKeys.SelectedItem.ToString() : "123456789";
+            _pinyinDoc.SetString("CandidateSelectionKeys", pySelKeys);
+            _pinyinDoc.SetString("UseOverrideTable", EffectivePunctuationStyleKey(_cmbPinyinPunctStyle));
+            _pinyinDoc.SetBool("AllowNumericToneInput", _chkPinyinNumericTones.Checked);
+            _pinyinDoc.SetBool("UseDynamicFrequency", _chkPinyinDynamicFreq.Checked);
+            _pinyinDoc.SetBool("ClearComposingTextWithEsc", _chkPinyinEscClears.Checked);
+            _pinyinDoc.SetBool("ShiftKeyAlwaysCommitUppercaseCharacters", _chkPinyinShiftUppercase.Checked);
+
             string layout = SelectedComboKey(_cmbBpmfLayout, "Standard");
             string tradLayout = SelectedComboKey(_cmbTradBpmfLayout, "Standard");
             string selKeys = _cmbSelKeys.SelectedItem != null ? _cmbSelKeys.SelectedItem.ToString() : "123456789";
@@ -6503,6 +6616,7 @@ namespace KeyKeyPreferences
 
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir), _generalDoc);
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "SmartCantonese"), _cantoneseDoc);
+            PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "HanyuPinyin"), _pinyinDoc);
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "SmartMandarin"), _smartDoc);
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "TraditionalMandarin"), _tradDoc);
 
@@ -6737,7 +6851,8 @@ namespace KeyKeyPreferences
                 "Generic-simplex5-hk-cin",
                 "Generic-cj-cin",
                 "Generic-simplex-cin",
-                "Generic-stroke5-cin"
+                "Generic-stroke5-cin",
+                "HanyuPinyin"
             };
             unsavedSuppressed.RemoveWhere(id => !allValidIds.Contains(id));
             if (!string.IsNullOrEmpty(focusGenericModuleId))
@@ -6961,8 +7076,11 @@ namespace KeyKeyPreferences
         {
             string phrase = (_txtNewPhrase.Text ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(phrase)) return;
-            bool preferCantonese = _cmbPhraseReadingMode == null ||
-                                   !string.Equals(SelectedComboKey(_cmbPhraseReadingMode, "Cantonese"), "Bopomofo", StringComparison.Ordinal);
+            string readingMode = _cmbPhraseReadingMode != null
+                ? SelectedComboKey(_cmbPhraseReadingMode, "Cantonese")
+                : "Cantonese";
+            bool preferCantonese = string.Equals(readingMode, "Cantonese", StringComparison.Ordinal);
+            bool preferPinyin = string.Equals(readingMode, "Pinyin", StringComparison.Ordinal);
             string activeScheme = GetActiveCantoneseScheme();
             bool usedCanonicalFallback = false;
             var parts = new List<string>();
@@ -6981,7 +7099,9 @@ namespace KeyKeyPreferences
 
                 string[] readings = preferCantonese
                     ? LookupCharReadingsCached("@CANTO_SCHEME:" + activeScheme + ":" + glyph)
-                    : LookupCharReadingsCached(glyph);
+                    : (preferPinyin
+                        ? LookupCharReadingsCached("@PINYIN:" + glyph)
+                        : LookupCharReadingsCached(glyph));
                 if (preferCantonese && readings.Length == 0)
                 {
                     readings = LookupCharReadingsCached("@CANTO:" + glyph);
@@ -7031,8 +7151,11 @@ namespace KeyKeyPreferences
                 return;
             }
 
-            bool preferCantonese = _cmbPhraseReadingMode == null ||
-                                   !string.Equals(SelectedComboKey(_cmbPhraseReadingMode, "Cantonese"), "Bopomofo", StringComparison.Ordinal);
+            string readingMode = _cmbPhraseReadingMode != null
+                ? SelectedComboKey(_cmbPhraseReadingMode, "Cantonese")
+                : "Cantonese";
+            bool preferCantonese = string.Equals(readingMode, "Cantonese", StringComparison.Ordinal);
+            bool preferPinyin = string.Equals(readingMode, "Pinyin", StringComparison.Ordinal);
             bool hasAsciiLetter = false;
             for (int i = 0; i < reading.Length; ++i)
             {
@@ -7045,7 +7168,11 @@ namespace KeyKeyPreferences
             }
 
             int added = 0;
-            if (preferCantonese && hasAsciiLetter && !reading.Contains(":") && !reading.Contains("\uFF1A"))
+            if (preferPinyin && !reading.Contains(":") && !reading.Contains("\uFF1A"))
+            {
+                added = PhraseNative.KeyKeyPhrase_AddOrUpdate(_userPhraseDbPath, phrase, "pinyin:" + reading);
+            }
+            else if (preferCantonese && hasAsciiLetter && !reading.Contains(":") && !reading.Contains("\uFF1A"))
             {
                 string effectiveScheme = (!_userEditedReading && !string.IsNullOrEmpty(_autoFilledCantoScheme))
                     ? _autoFilledCantoScheme
@@ -7714,6 +7841,20 @@ namespace KeyKeyPreferences
             _chkCantoMixedAbbrev.Checked = mixedAbbrev;
         }
 
+        public void SetHanyuPinyinOptionsForTest(string selKeys, string punctStyle, bool numericTones, bool dynamicFreq, bool escClears, bool shiftUpper)
+        {
+            if (!string.IsNullOrEmpty(selKeys))
+            {
+                int idx = _cmbPinyinSelKeys.Items.IndexOf(selKeys);
+                if (idx >= 0) _cmbPinyinSelKeys.SelectedIndex = idx;
+            }
+            SelectPunctuationStyleCombo(_cmbPinyinPunctStyle, punctStyle ?? string.Empty);
+            _chkPinyinNumericTones.Checked = numericTones;
+            _chkPinyinDynamicFreq.Checked = dynamicFreq;
+            _chkPinyinEscClears.Checked = escClears;
+            _chkPinyinShiftUppercase.Checked = shiftUpper;
+        }
+
         public void SetReverseLookupForTest(string reverseLookupId)
         {
             SelectComboByKey(_cmbReverseLookup, reverseLookupId ?? string.Empty);
@@ -7941,7 +8082,7 @@ namespace KeyKeyPreferences
             int modItemH = Math.Max(1, _chkModules.ItemHeight);
             if (_chkModules.IntegralHeight ||
                 _chkModules.Height < modItemH * 5 ||
-                _moduleListIds.Count < 8 ||
+                _moduleListIds.Count < 9 ||
                 _moduleListIds[0] != "SmartCantonese" ||
                 _moduleListIds[1] != "Generic-Relaxhk-cin" ||
                 _moduleListIds[2] != "Generic-NewYale-cin" ||
@@ -7949,7 +8090,8 @@ namespace KeyKeyPreferences
                 _moduleListIds[4] != "Generic-cj-cin" ||
                 _moduleListIds[5] != "Generic-simplex5-hk-cin" ||
                 _moduleListIds[6] != "Generic-cj5-hk-cin" ||
-                _moduleListIds[7] != "Generic-stroke5-cin")
+                _moduleListIds[7] != "Generic-stroke5-cin" ||
+                _moduleListIds[8] != "HanyuPinyin")
             {
                 return false;
             }
@@ -8221,6 +8363,32 @@ namespace KeyKeyPreferences
                     }
                 }
                 if (!storedCanonicalZanHai) return false;
+
+                // 6a. Verify Hanyu Pinyin Phrase Editor round-trip ("衞生" -> auto-fills "@PINYIN:" -> stored as "拼:wei,sheng")
+                SelectComboByKey(_cmbPhraseReadingMode, "Pinyin");
+                _userEditedReading = false;
+                _txtNewPhrase.Text = "\u885E\u751F"; // 衞生
+                string pyAuto = (_txtNewReading.Text ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(pyAuto) || pyAuto.IndexOf(' ') < 0)
+                {
+                    return false;
+                }
+                AddUserPhrase();
+                bool storedCanonicalWeiSheng = false;
+                for (int r = 0; r < _phraseGrid.Rows.Count; ++r)
+                {
+                    if (string.Equals(Convert.ToString(_phraseGrid.Rows[r].Cells[0].Value), "\u885E\u751F", StringComparison.Ordinal))
+                    {
+                        var key = _phraseGrid.Rows[r].Tag as PhraseRowKey;
+                        storedCanonicalWeiSheng = (key != null && string.Equals(key.Reading, "\u62FC:wei,sheng", StringComparison.Ordinal));
+                        _phraseGrid.ClearSelection();
+                        _phraseGrid.Rows[r].Selected = true;
+                        DeleteSelectedPhrase();
+                        break;
+                    }
+                }
+                SelectComboByKey(_cmbPhraseReadingMode, "Cantonese");
+                if (!storedCanonicalWeiSheng) return false;
 
                 // 6b. Wave 2B C-M10: Verify CreateEditPhraseDialog displays Yale ("jan", "hai") for "真係" ("粵:zan,hai"),
                 //     saves without corrupting Yale `jan` into Jyutping `jan`, rejects retired abbreviation prefix,

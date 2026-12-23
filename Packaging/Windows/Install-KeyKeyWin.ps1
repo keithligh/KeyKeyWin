@@ -36,7 +36,7 @@ if ([IntPtr]::Size -eq 4) {
     }
 }
 
-$installDisplayVersion = "1.0.33"
+$installDisplayVersion = "1.0.34"
 $tipClsid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C101}"
 $tipProfileGuid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}"
 $tipId = "0404:$tipClsid$tipProfileGuid"

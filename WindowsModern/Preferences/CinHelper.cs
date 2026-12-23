@@ -1141,6 +1141,7 @@ namespace KeyKeyPreferences
                 "Generic-simplex5-hk-cin",
                 "Generic-cj5-hk-cin",
                 "Generic-stroke5-cin",
+                "HanyuPinyin",
                 "SmartMandarin",
                 "TraditionalMandarin"
             };

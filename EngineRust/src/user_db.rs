@@ -16,11 +16,16 @@ use crate::mandarin::{
     is_single_syllable_key, parse_validated_reading_qstring, qstring_to_bpmf_reading,
     BopomofoSyllable,
 };
+use crate::pinyin::{
+    format_toned_token_diacritic, is_pinyin_qstring, lookup_pinyin_readings,
+    parse_user_pinyin_qstring, pinyin_qstring_to_user_reading,
+};
 use crate::win_ffi::{SqliteDb, StepResult};
 
 /// Formats an internal user-phrase / exclusion `qstring` for PhraseBridge UI and `MJSR` export:
 /// Cantonese `"@C:m-goi-saai"` -> `"粵:m,goi,saai"`, `"@CT:jat6"` -> `"粵調:jat6"`;
-/// Mandarin 2N-byte Bopomofo -> `"ㄋㄧˇ,ㄏㄠˇ"`. Never falls through to Mandarin on `@C*:` keys.
+/// Hanyu Pinyin `"@P:wei-sheng"` -> `"拼:wei,sheng"`, `"@PT:wei4-sheng1"` -> `"拼調:wei4,sheng1"`;
+/// Mandarin 2N-byte Bopomofo -> `"ㄋㄧˇ,ㄏㄠˇ"`. Never falls through to Mandarin on `@C*:`/`@P*:` keys.
 pub fn qstring_to_user_reading(qstring: &str) -> String {
     if let Some(canto) = cantonese_qstring_to_user_reading(qstring) {
         return canto;
@@ -28,11 +33,17 @@ pub fn qstring_to_user_reading(qstring: &str) -> String {
     if is_cantonese_qstring(qstring) {
         return String::new();
     }
+    if let Some(py) = pinyin_qstring_to_user_reading(qstring) {
+        return py;
+    }
+    if is_pinyin_qstring(qstring) {
+        return String::new();
+    }
     qstring_to_bpmf_reading(qstring)
 }
 
-/// Validates and encodes a user-entered Mandarin Bopomofo OR Cantonese (NewYale/Yale/SidneyLau/EduHK/Jyutping)
-/// reading into its canonical `user_unigrams.qstring` key.
+/// Validates and encodes a user-entered Mandarin Bopomofo, Hanyu Pinyin (`pinyin:`/`拼:`/`@P:`/`@PT:`),
+/// OR Cantonese (NewYale/Yale/SidneyLau/EduHK/Jyutping) reading into its canonical `user_unigrams.qstring` key.
 pub fn parse_validated_user_reading_qstring(
     reading: &str,
     expected_syllables: usize,
@@ -40,6 +51,9 @@ pub fn parse_validated_user_reading_qstring(
 ) -> Option<String> {
     if let Some(bpmf) = parse_validated_reading_qstring(reading, expected_syllables, enforce_count) {
         return Some(bpmf);
+    }
+    if let Some(py) = parse_user_pinyin_qstring(reading, expected_syllables, enforce_count) {
+        return Some(py);
     }
     parse_user_cantonese_qstring(reading, expected_syllables, enforce_count)
 }
@@ -1720,6 +1734,22 @@ pub fn phrase_get_readings_for_char(system_db_path: &Path, single_char: &str) ->
         } else {
             vec![encoded]
         };
+    }
+
+    // `@PINYIN:<char>` returns EDB Putonghua Hanyu Pinyin readings (with diacritic tone marks,
+    // e.g. `wèi`, `shēng`, `lā`, `jī`) for the Phrase Editor's Hanyu Pinyin reading mode.
+    if let Some(target_char) = single_char.strip_prefix("@PINYIN:") {
+        if target_char.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for tok in lookup_pinyin_readings(&store, target_char) {
+            let formatted = format_toned_token_diacritic(tok);
+            if !formatted.is_empty() && !out.contains(&formatted) {
+                out.push(formatted);
+            }
+        }
+        return out;
     }
 
     // `@CANTO_SCHEME:<scheme>:<char>` returns toneless Cantonese syllables formatted in the user's

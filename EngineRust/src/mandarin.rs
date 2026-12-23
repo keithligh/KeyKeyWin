@@ -979,6 +979,9 @@ pub fn is_special_lexicon_key(k: &str) -> bool {
         || k.starts_with(crate::cantonese::CANTONESE_REV_PREFIX)
         || k.starts_with(crate::cantonese::CANTONESE_PHRASE_TONES_PREFIX)
         || k.starts_with(crate::cantonese::CANTONESE_ANCHOR_PREFIX)
+        || k.starts_with(crate::pinyin::PINYIN_KEY_PREFIX)
+        || k.starts_with(crate::pinyin::PINYIN_TONED_PREFIX)
+        || k.starts_with(crate::pinyin::PINYIN_REV_PREFIX)
 }
 
 /// Returns `true` iff `k` is a valid non-empty single-syllable 2-byte `79x79` `absolute_order_string`.

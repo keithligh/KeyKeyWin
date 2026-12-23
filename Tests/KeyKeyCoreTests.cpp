@@ -1238,8 +1238,8 @@ int main(int argc, char* argv[]) {
         if (pyRes.candidateVisible) {
             pyRes = pySess->handleOVKey('1', 0);
         }
-        Expect(pyRes.committedText == L"\u65E5" && pyRes.toolTipText.find(L"ri4") != std::wstring::npos,
-               "ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin emits ri4 tooltip for 日");
+        Expect(pyRes.committedText == L"\u65E5" && pyRes.toolTipText.find(L"r\u00EC") != std::wstring::npos,
+               "ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin emits rì tooltip for 日");
         pySess->deactivate();
         Expect(runtime.setReverseLookup(""), "Reset reverse lookup to disabled");
 
@@ -1339,6 +1339,7 @@ int main(int argc, char* argv[]) {
                 << "    <string>Generic-cj-cin</string>\n"
                 << "    <string>Generic-simplex-cin</string>\n"
                 << "    <string>Generic-stroke5-cin</string>\n"
+                << "    <string>HanyuPinyin</string>\n"
                 << "    <string>Generic-Big5Test-cin</string>\n"
                 << "  </array>\n"
                 << "</dict></plist>\n";
@@ -6096,6 +6097,106 @@ int main(int argc, char* argv[]) {
 
         s42->clearComposition();
         s42->deactivate();
+    }
+
+    // 43. v1.0.34 Standalone Orthodox HK EDB-Compliant Hanyu Pinyin (漢語拼音)
+    {
+        std::filesystem::path pyUser = tempUser / "v1034_hanyu_pinyin_user";
+        std::filesystem::create_directories(pyUser, ec);
+
+        KeyKeyEngineRuntime rtPy(dataDir, pyUser.wstring(), "zh_HK", false);
+        Expect(rtPy.isInitialized(), "Section 43: Runtime initialized for HanyuPinyin tests");
+        // Default IM MUST stay SmartCantonese (never hijacked by HanyuPinyin)
+        Expect(rtPy.primaryInputMethod() == "SmartCantonese",
+               "Section 43: Fresh user PrimaryInputMethod remains SmartCantonese");
+
+        Expect(rtPy.setPrimaryInputMethod("HanyuPinyin"), "Section 43: Select HanyuPinyin");
+        auto sPy = rtPy.createSession();
+        sPy->activate();
+
+        auto typeWordAndExpectTop = [&](const std::string& keys, const std::wstring& expected, const char* label) {
+            sPy->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sPy, keys, committed, res);
+            Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == expected,
+                   std::string("Section 43: ") + label + " top candidate matches");
+            sPy->clearComposition();
+        };
+
+        // HK EDB 《常用字字形表》 + 《普通話異讀詞審音表》 Putonghua benchmarks on cooked KLM
+        typeWordAndExpectTop("laji", L"\u5783\u573E", "laji -> 垃圾 (Putonghua, not Taiwan lese)");
+        typeWordAndExpectTop("weisheng", L"\u885E\u751F", "weisheng -> 衞生 (HK EDB glyph)");
+        typeWordAndExpectTop("mianbao", L"\u9EAA\u5305", "mianbao -> 麪包 (HK EDB glyph)");
+        typeWordAndExpectTop("limian", L"\u88CF\u9762", "limian -> 裏面 (HK EDB glyph)");
+        typeWordAndExpectTop("xingqi", L"\u661F\u671F", "xingqi -> 星期");
+        typeWordAndExpectTop("zhaoji", L"\u7740\u6025", "zhaoji -> 着急 (reading-split 着)");
+        typeWordAndExpectTop("zhuming", L"\u8457\u540D", "zhuming -> 著名 (reading-split 著)");
+        typeWordAndExpectTop("xi'an", L"\u897F\u5B89", "xi'an -> 西安 (隔音符號)");
+        typeWordAndExpectTop("nv", L"\u5973", "nv -> 女 (strict ü=v)");
+
+        // Strict Taiwan Guoyu `lese` must NOT surface `垃圾`
+        {
+            sPy->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sPy, "lese", committed, res);
+            bool hasLaji = false;
+            for (const auto& c : res.candidates) {
+                if (c == L"\u5783\u573E") hasLaji = true;
+            }
+            Expect(!hasLaji, "Section 43: Taiwan Guoyu 'lese' must NOT return 垃圾");
+            sPy->clearComposition();
+        }
+
+        // Strict 《漢語拼音方案》 orthography: reject non-standard `jv` and 簡拼 `nh`
+        for (const char* bad : {"jv", "qv", "xv", "yv", "nh"}) {
+            sPy->clearComposition();
+            bool beeped = false;
+            for (const char* p = bad; *p; ++p) {
+                KeyKeyStepResult st = sPy->handleOVKey(static_cast<unsigned int>(*p), 0);
+                if (st.beep) beeped = true;
+            }
+            Expect(beeped, std::string("Section 43: Non-orthodox '") + bad + "' rejected with beep");
+            sPy->clearComposition();
+        }
+
+        // Full ASCII OnTestKeyDown == OnKeyDown.handled bijection sweep on HanyuPinyin (idle & composing)
+        {
+            BYTE plain[256] = {};
+            bool bijectionOk = true;
+            for (int phase = 0; phase < 2 && bijectionOk; ++phase) {
+                for (UINT vk = 'A'; vk <= 'Z'; ++vk) {
+                    sPy->clearComposition();
+                    if (phase == 1) {
+                        sPy->handleVirtualKey('N', 0, plain, false, false);
+                        sPy->handleVirtualKey('I', 0, plain, false, false);
+                    }
+                    bool pred = sPy->handleVirtualKey(vk, 0, plain, false, true).handled;
+                    KeyKeyStepResult act = sPy->handleVirtualKey(vk, 0, plain, false, false);
+                    if (pred != act.handled) {
+                        bijectionOk = false;
+                        break;
+                    }
+                }
+            }
+            Expect(bijectionOk, "Section 43: HanyuPinyin testVirtualKey == handleVirtualKey.handled bijection");
+            sPy->clearComposition();
+        }
+
+        // PhraseBridge @PINYIN:<char> & pinyin: custom phrase roundtrip
+        {
+            std::wstring pyDbPath = (pyUser / "OVIMMandarinPackage" / "SmartMandarinUserData.db").wstring();
+            std::wstring sysDbPath = (std::filesystem::path(dataDir) / "Databases" / "KeyKey.db").wstring();
+            wchar_t rbuf[256] = {};
+            int rlen = KeyKeyPhrase_GetReadingsForChar(sysDbPath.c_str(), L"@PINYIN:\u885E", rbuf, 256);
+            Expect(rlen > 0 && std::wstring(rbuf).find(L"w\u00E8i") != std::wstring::npos,
+                   "Section 43: KeyKeyPhrase_GetReadingsForChar(@PINYIN:衞) returns diacritic wèi");
+            Expect(KeyKeyPhrase_AddOrUpdate(pyDbPath.c_str(), L"\u9999\u6C5F", L"pinyin:xiang1 jiang1") == 1,
+                   "Section 43: KeyKeyPhrase_AddOrUpdate accepts pinyin: custom phrase");
+        }
+
+        sPy->deactivate();
     }
 
     std::filesystem::remove_all(tempUser, ec);

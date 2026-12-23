@@ -3866,6 +3866,7 @@ int main(int argc, char* argv[]) {
                 << "    <string>Generic-cj-cin</string>\n"
                 << "    <string>Generic-simplex-cin</string>\n"
                 << "    <string>Generic-stroke5-cin</string>\n"
+                << "    <string>HanyuPinyin</string>\n"
                 << "  </array>\n"
                 << "</dict></plist>\n";
         }
@@ -3930,10 +3931,19 @@ int main(int argc, char* argv[]) {
         Expect(SUCCEEDED(badgeSvc->ActivateEx(&badgeTm, 1, 0)),
                "Section 12: ActivateEx succeeds for HK mode badge test");
 
+        Expect(badgeSvc->primaryInputMethod() == "SmartCantonese" &&
+               badgeSvc->currentModeBadgeGlyph() == L"\u7CB5",
+               "Section 12: Default fresh TSF PrimaryInputMethod remains SmartCantonese with 粵 badge");
+
         badgeSvc->selectInputMethodFromLangBar("SmartCantonese");
         Expect(badgeSvc->primaryInputMethod() == "SmartCantonese" &&
                badgeSvc->currentModeBadgeGlyph() == L"\u7CB5",
                "Section 12: SmartCantonese taskbar badge glyph is 粵");
+
+        badgeSvc->selectInputMethodFromLangBar("HanyuPinyin");
+        Expect(badgeSvc->primaryInputMethod() == "HanyuPinyin" &&
+               badgeSvc->currentModeBadgeGlyph() == L"\u62FC",
+               "Section 12: HanyuPinyin taskbar badge glyph is 拼");
 
         badgeSvc->selectInputMethodFromLangBar("Generic-Relaxhk-cin");
         Expect(badgeSvc->primaryInputMethod() == "Generic-Relaxhk-cin" &&

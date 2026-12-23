@@ -3,12 +3,13 @@
 BuildDatabase.py
 Reproducible 2026 open-source lexicon builder for KeyKeyWin (Clean-room Windows 11 TSF IME, MIT License).
 
-Default mode fetches and SHA-256 verifies 24 strictly permissive (MIT, CC0-1.0,
-Apache-2.0, CC-BY-4.0; zero BSD-3-Clause) plain-text/archive corpus artifacts:
+Default mode fetches and SHA-256 verifies 27 strictly permissive (MIT, CC0-1.0,
+Apache-2.0, CC-BY-4.0, Unicode-3.0; zero BSD-3-Clause) plain-text/archive corpus artifacts:
   - MIT OpenVanilla classic `.cin` tables (`cj.cin`, `cj-ext.cin`, `simplex-ext.cin`, `bpmf-ext.cin`, `bpmf.cin`, `punctuations.cin`)
   - MIT McBopomofo 2026 Traditional Chinese corpus (`BPMFBase.txt`, `BPMFMappings.txt`, `phrase.occ`, `exclusion.txt`)
   - CC0-1.0 OpenFormosa Common Voice 25 Traditional Chinese bigrams (`bigrams.tsv`)
-  - Apache-2.0 OpenCC TC->SC dictionaries (`TWVariantsRevPhrases.txt`, `TSPhrases.txt`, `TSCharacters.txt`)
+  - Apache-2.0 OpenCC TC->SC & HK variant dictionaries (`TWVariantsRevPhrases.txt`, `TSPhrases.txt`, `TSCharacters.txt`, `HKVariants.txt`, `HKVariantsPhrases.txt`)
+  - Unicode-3.0 Unicode 16.0.0 Unihan Database (`Unihan.zip`: `Unihan_Readings.txt` + `Unihan_DictionaryLikeData.txt` `kHKGlyph`)
   - CC0-1.0 YuetYam Cantonese frequency & 5-stroke datasets (`jyutping.txt`, `stroke.txt`; excludes `wordshk.txt`)
   - CC-BY-4.0 Rime Cantonese (CanCLID) character & phrase dictionaries (`jyut6ping3.chars.dict.yaml`, `jyut6ping3.words.dict.yaml`; excludes `ODbL` maps and `LGPL`/`GPL` `essay-cantonese.txt`)
   - CC-BY-4.0 Hong Kong Cantonese Corpus (`HKCanCor` `hkcancor-utf8.zip`) spoken conversational token counts
@@ -145,6 +146,24 @@ PINNED_ARTIFACTS = {
         "license": "Apache-2.0",
         "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/TWVariantsRevPhrases.txt",
         "sha256": "222cb0ad3088bedf95ebafb7e21ac15a8290c0b591731d654499a2db7308e536",
+    },
+    "opencc_hk_variants": {
+        "relpath": os.path.join("opencc", "HKVariants.txt"),
+        "license": "Apache-2.0",
+        "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/HKVariants.txt",
+        "sha256": "e5cd4345303224587102f2c9e4d2b67d2b7e349c6ce9152e4a118f4656cf7302",
+    },
+    "opencc_hk_phrases": {
+        "relpath": os.path.join("opencc", "HKVariantsPhrases.txt"),
+        "license": "Apache-2.0",
+        "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/HKVariantsPhrases.txt",
+        "sha256": "d2ff94b01932473237415a3c12d2736968abd36079bad01393371168df8a2306",
+    },
+    "unihan_zip": {
+        "relpath": os.path.join("unihan", "Unihan.zip"),
+        "license": "Unicode-3.0",
+        "url": "https://www.unicode.org/Public/16.0.0/ucd/Unihan.zip",
+        "sha256": "b8f000df69de7828d21326a2ffea462b04bc7560022989f7cc704f10521ef3e0",
     },
     "yuetyam_jyutping": {
         "relpath": os.path.join("cantonese", "yuetyam_jyutping.txt"),
@@ -309,6 +328,23 @@ def prepare_hkcancor_tsv(zip_path: str, out_tsv_path: str) -> None:
             out.write(f"{word}\t{spaced_jp}\t{cnt}\n")
     os.replace(tmp_path, out_tsv_path)
     print(f"[BuildDatabase] Prepared HKCanCor spoken tokens: {len(counts):,} multi-char entries")
+
+
+def prepare_unihan_files(zip_path: str, out_dir: str) -> None:
+    """Deterministically extracts Unihan_Readings.txt and Unihan_DictionaryLikeData.txt from Unihan.zip."""
+    targets = ("Unihan_Readings.txt", "Unihan_DictionaryLikeData.txt")
+    os.makedirs(out_dir, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+        for member in targets:
+            if member not in names:
+                raise RuntimeError(f"Unihan.zip missing required member {member}")
+            dest = os.path.join(out_dir, member)
+            tmp = dest + ".tmp"
+            with zf.open(member, "r") as src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(tmp, dest)
+    print(f"[BuildDatabase] Prepared Unicode 16.0.0 Unihan files in {out_dir}")
 
 
 def prepare_ctcpc_lines(json_path: str, out_txt_path: str) -> None:
@@ -567,6 +603,61 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
                 raise RuntimeError(
                     f"Generic-simplex-cin 'hi' #1 must remain '凡', got {q3_hi_first}"
                 )
+        py_base_count = cur.execute(
+            "SELECT COUNT(*) FROM unigrams WHERE qstring LIKE '@P:%'"
+        ).fetchone()[0]
+        py_toned_count = cur.execute(
+            "SELECT COUNT(*) FROM unigrams WHERE qstring LIKE '@PT:%'"
+        ).fetchone()[0]
+        py_rev_count = cur.execute(
+            "SELECT COUNT(*) FROM unigrams WHERE qstring LIKE '@PR:%'"
+        ).fetchone()[0]
+        min_py_rows = 1 if from_source_only else 20000
+        if py_base_count < min_py_rows or py_toned_count < min_py_rows or py_rev_count < (1 if from_source_only else 10000):
+            raise RuntimeError(
+                f"Cooked lexicon missing EDB HanyuPinyin index: @P={py_base_count}, @PT={py_toned_count}, @PR={py_rev_count}"
+            )
+        for py_q, expected_top in (
+            ("@P:la-ji", "垃圾"),
+            ("@P:wei-sheng", "衞生"),
+            ("@P:mian-bao", "麪包"),
+            ("@P:li-mian", "裏面"),
+            ("@P:xing-qi", "星期"),
+            ("@PT:xing1-qi1", "星期"),
+            ("@P:zhao-ji", "着急"),
+            ("@P:zhu-ming", "著名"),
+        ):
+            top = cur.execute(
+                "SELECT current FROM unigrams WHERE qstring = ? ORDER BY probability DESC LIMIT 1",
+                (py_q,),
+            ).fetchone()
+            if not top or top[0] != expected_top:
+                raise RuntimeError(
+                    f"EDB HanyuPinyin {py_q} #1 must be {expected_top!r}, got {top}"
+                )
+        for py_q, required_char in (
+            ("@P:lv", "綠"),
+            ("@PT:lv4", "綠"),
+            ("@P:cun", "邨"),
+            ("@P:bu", "埗"),
+            ("@P:zei", "鰂"),
+        ):
+            top9 = [
+                r[0]
+                for r in cur.execute(
+                    "SELECT current FROM unigrams WHERE qstring = ? ORDER BY probability DESC LIMIT 9",
+                    (py_q,),
+                ).fetchall()
+            ]
+            if required_char not in top9:
+                raise RuntimeError(
+                    f"EDB HanyuPinyin {py_q} Page 1 must include {required_char!r}, got {top9}"
+                )
+        lu_has_green = cur.execute(
+            "SELECT COUNT(*) FROM unigrams WHERE qstring = '@P:lu' AND current = '綠'"
+        ).fetchone()[0]
+        if lu_has_green != 0:
+            raise RuntimeError("EDB HanyuPinyin @P:lu must NOT contain '綠' (strict ü=v rule)")
         ver = cur.execute("SELECT value FROM cooked_information WHERE key = 'version'").fetchone()
         if not ver or not ver[0]:
             raise RuntimeError("Missing version in cooked_information")
@@ -609,7 +700,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Output path for KeyKey.db")
     parser.add_argument("--klm-output", default=None, help="Output path for KeyKeyLexicon.klm")
     parser.add_argument("--cache-dir", default=None, help="Cache directory for pinned corpus artifacts")
-    parser.add_argument("--version", default="1.0.33-win11-2026", help="Cooked lexicon version string")
+    parser.add_argument("--version", default="1.0.34-win11-2026", help="Cooked lexicon version string")
     parser.add_argument("--from-source-only", action="store_true", help="Skip network corpus; cook strictly from built-in MIT fallback tables")
     args = parser.parse_args()
 
@@ -691,9 +782,15 @@ def main() -> int:
                 "opencc_ts_chars",
                 "opencc_ts_phrases",
                 "opencc_tw_rev",
+                "opencc_hk_variants",
+                "opencc_hk_phrases",
             )
         ):
             extra_flags.extend(["--opencc-dir", os.path.join(cache_dir, "opencc")])
+        if "unihan_zip" in fetched:
+            unihan_cache_dir = os.path.join(cache_dir, "unihan")
+            prepare_unihan_files(fetched["unihan_zip"], unihan_cache_dir)
+            extra_flags.extend(["--unihan-dir", unihan_cache_dir])
         if all(
             k in fetched
             for k in (
@@ -720,7 +817,7 @@ def main() -> int:
             )
             extra_flags.extend(["--cantonese-dir", cantonese_cache_dir])
 
-        if len(extra_flags) != 10:
+        if len(extra_flags) != 12:
             print(
                 f"[BuildDatabase] ERROR: Missing corpus directory flags ({extra_flags}).",
                 file=sys.stderr,
