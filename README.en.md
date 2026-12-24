@@ -3,15 +3,15 @@
   <h1>KeyKey for Windows 11</h1>
   <p>
     <strong>The classic KeyKey typing soul, reborn natively for Windows 11.</strong><br />
-    A Cantonese-first <strong>Traditional Chinese IME suite</strong>, combining continuous <strong>Smart Cantonese</strong> with <strong>Quick &amp; Cangjie (5代 &amp; 3代)</strong>, <strong>5-Stroke</strong>, <strong>Phonetic (注音)</strong>, 1-click <strong><code>.cin</code> import</strong>, and an instant, 100% offline <strong>pure-Rust</strong> engine.<br />
-    <sub>經典 KeyKey 打字手感，為 Windows 11 原生重鑄。粵語優先，齊備速成、倉頡、五筆畫、注音與自訂 <code>.cin</code> 全套繁體中文輸入法。</sub>
+    A Cantonese-first <strong>Traditional Chinese IME suite</strong>, combining continuous <strong>Smart Cantonese</strong> with <strong>Quick &amp; Cangjie (3代 &amp; 5代)</strong>, <strong>5-Stroke</strong>, <strong>Orthodox Hanyu Pinyin (HK Traditional)</strong>, <strong>Phonetic (注音)</strong>, 1-click <strong><code>.cin</code> import</strong>, and an instant, 100% offline <strong>pure-Rust</strong> engine.<br />
+    <sub>經典 KeyKey 打字手感，為 Windows 11 原生重鑄。粵語優先，齊備速成、倉頡、五筆畫、正統漢語拼音、注音與自訂 <code>.cin</code> 全套繁體中文輸入法。</sub>
   </p>
 
   <table>
     <tr>
       <td align="center">
         🍎 <strong>Also Available for macOS!</strong> Looking for the Mac edition? Get <strong><a href="https://github.com/keithligh/KeyKeyMac">KeyKey for macOS (<code>KeyKeyMac</code>) →</a></strong><br />
-        <sub>Same pure-Rust engine, 10 input methods, <code>.plist</code> settings &amp; user phrase database across Windows 11 and Universal macOS &nbsp;·&nbsp; Powered by <a href="https://github.com/keithligh/NewYale"><strong>NewYale (新耶魯)</strong></a></sub>
+        <sub>Same pure-Rust engine, 11 input methods, <code>.plist</code> settings &amp; user phrase database across Windows 11 and Universal macOS &nbsp;·&nbsp; Powered by <a href="https://github.com/keithligh/NewYale"><strong>NewYale (新耶魯)</strong></a></sub>
       </td>
     </tr>
   </table>
@@ -25,10 +25,10 @@
   </p>
 
   <p>
-    <a href="https://github.com/keithligh/KeyKeyWin/releases/latest"><img src="docs/assets/badge-release.svg" alt="Release v1.0.17" height="24" /></a>
+    <a href="https://github.com/keithligh/KeyKeyWin/releases/latest"><img src="docs/assets/badge-release.svg" alt="Release v1.0.34" height="24" /></a>
     <a href="https://github.com/keithligh/KeyKeyWin"><img src="docs/assets/badge-star-en.svg" alt="GitHub: Star This Project" height="24" /></a>
     <a href="#download-and-install"><img src="docs/assets/badge-platform.svg" alt="Windows 11 x64 and WOW64 x86" height="24" /></a>
-    <a href="#input-methods-and-everyday-shortcuts"><img src="docs/assets/badge-hk.svg" alt="Input Methods: Cantonese, Quick, Cangjie, 5-Stroke, Phonetic, .cin" height="24" /></a>
+    <a href="#input-methods-and-everyday-shortcuts"><img src="docs/assets/badge-hk.svg" alt="Input Methods: Cantonese, Quick, Cangjie, 5-Stroke, Hanyu Pinyin, Phonetic, .cin" height="24" /></a>
     <a href="#under-the-hood-systems-architecture"><img src="docs/assets/badge-rust.svg" alt="Core Engine: Pure Rust, 0 Crates" height="24" /></a>
     <a href="#privacy-and-clean-room-mit-licensing"><img src="docs/assets/badge-privacy.svg" alt="Privacy: Offline IME, 0 Telemetry" height="24" /></a>
     <a href="LICENSE.txt"><img src="docs/assets/badge-license.svg" alt="License: MIT" height="24" /></a>
@@ -37,6 +37,7 @@
 
   <p>
     <a href="#download-and-install"><strong>Download &amp; Install</strong></a> &nbsp;·&nbsp;
+    <a href="#orthodox-hanyu-pinyin-aligned-with-hong-kong-education-standards"><strong>Hanyu Pinyin (HK Education)</strong></a> &nbsp;·&nbsp;
     <a href="#macos-edition-and-newyale-ecosystem"><strong>macOS &amp; NewYale</strong></a> &nbsp;·&nbsp;
     <a href="#our-story">Our Story</a> &nbsp;·&nbsp;
     <a href="#visual-tour">Visual Tour</a> &nbsp;·&nbsp;
@@ -74,9 +75,22 @@ It is also built to **preserve the living art of 「我手寫我口」 (*writing
 If you loved the crisp speed, floating bar, and zero-bloat feel of classic KeyKey, and want a modern Windows 11 Traditional Chinese IME that puts first-class Cantonese front and center alongside Quick, Cangjie, 5-Stroke, Phonetic, and custom `.cin` tables, **KeyKeyWin** was crafted for you.
 
 - **Type Cantonese the way Hong Kong actually speaks:** Write full multi-syllable phrases naturally in **Smart Cantonese** (**NewYale** multi-habit default, **Yale**, **Sidney Lau (`劉錫祥`)**, **EduHK (`教院拼音`)**, and **LSHK Jyutping** last), switch to Keith Li's bundled personal Yale-derived **RelaxHK Cantonese (`鬆馳耶魯`)** `.cin` (with relaxed spelling tolerance for common `懶音` variants), or use the bundled multi-habit **NewYale Cantonese (`新耶魯`)** single-character `.cin` (from standalone [`keithligh/NewYale`](https://github.com/keithligh/NewYale), uniting Yale, Sidney Lau, traditional HK personal/place-name spellings, EduHK, Guangdong, and Jyutping at lowest priority). In Smart Cantonese, default **NewYale** includes 1-hop spoken lazy-sound tolerance (`n/l`, `ng/∅`, `m/ng`, `gw/g`, `kw/k`, `-n/-ng`, `-t/-k`) out of the box, while Preferences lets you enable **experimental initial abbreviations (`首字母簡拼`)** *(disabled by default; e.g. `mgs → 唔該晒`, `jhy → 張學友`, `gdw / gwdw → 廣東話`, strictly disqualified on valid single syllables so phonetic typing is never hijacked)* or lazy-sound fuzzy matching for strict single-standard schemes (*Yale*, *Sidney Lau*, *EduHK*, *Jyutping*, plus extra 2-hop fuzzy expansion in *NewYale*) and Cantonese-first Associated Phrases (`唔 → 該 / 該晒`, `傾 → 偈`, `搭 → 𨋢`) across every input method, alongside configurable `Space` key behavior (*Send candidate* default, or *Next page*) and live frequency learning.
-- **Every Hong Kong & classic KeyKey mode ready out of the box:** Switch instantly between **Quick 5 (HK)**, **Cangjie 5 (HK)**, classic **Quick 3 (`速成三代`)**, **Cangjie 3 (`倉頡三代`)**, **5-Stroke (`五筆畫`)**, **Smart Phonetic (`好打注音`)**, and **Traditional Phonetic**, preserving authentic Hong Kong Traditional glyphs (`裏`, `着`, `羣`, `啓`, `峯`, `污`, `衞`, `綫`, `邨`, `滙`, `恒`, `麪`, `菓`, `鈎`) and HKSCS Plane-2 characters (`𨋢`) with zero Private Use Area "tofu" boxes.
+- **Every Hong Kong & classic KeyKey mode ready out of the box:** Switch instantly between classic **Quick 3 (`速成三代`)**, **Cangjie 3 (`倉頡三代`)**, **Quick 5 (HK)**, **Cangjie 5 (HK)**, **5-Stroke (`五筆畫`)**, **Orthodox Hanyu Pinyin (`漢語拼音`)**, **Smart Phonetic (`好打注音`)**, and **Traditional Phonetic**. Cangjie and Quick default to the `BIG5-HKSCS` character filter (hiding rare Ext-A/B+ tofu boxes while keeping all Big5 + Hong Kong HKSCS characters, with All Unicode still one click away), preserving authentic Hong Kong Traditional glyphs (`裏`, `着`, `羣`, `啓`, `峯`, `污`, `衞`, `綫`, `邨`, `滙`, `恒`, `麪`, `菓`, `鈎`) and HKSCS Plane-2 characters (`𨋢`) with zero Private Use Area boxes; Associated Phrases also offer both **Cantonese Colloquial (default)** and **Traditional Written Chinese** built-in lexicons plus custom table import.
 - **Double-click `.cin` custom tables:** Have a beloved custom `.cin` dictionary (`HK.cin`, Cantonese shape tables, or personal shorthand)? Double-click it in Windows Explorer (UTF-8, UTF-16, or Big5) to install it immediately with live dynamic candidate ordering.
 - **Native everywhere on Windows 11, 100% offline IME engine:** Crisp Per-Monitor HiDPI rendering in *Windows 11 Fluent Auto* or nostalgic *Classic KeyKey Purple* across Chrome, Edge, New Notepad, Windows Terminal, WinUI 3, Office, Start Menu, and fullscreen games, with **zero cloud typing calls, zero telemetry, zero ads, zero extra runtime downloads, and 100% Windows ↔ macOS `.plist` settings and SQLite user phrase compatibility with [`KeyKeyMac`](https://github.com/keithligh/KeyKeyMac)**.
+
+---
+
+## Orthodox Hanyu Pinyin Aligned with Hong Kong Education Standards
+
+While KeyKeyWin remains Cantonese-first with **Smart Cantonese (`NewYale`)** untouched as its default, `v1.0.34` also bundles a standalone, first-class Traditional Chinese **Hanyu Pinyin (`漢語拼音`, badge `拼`)** input method. Offered humbly as a clean-room open-source contribution, it aims to give Hong Kong students, teachers, schools, and everyday Windows 11 users a calm, accurate, fully offline way to type Hong Kong Traditional Chinese using orthodox Putonghua Hanyu Pinyin.
+
+- **Faithful to the *Scheme of Hanyu Pinyin* (`《漢語拼音方案》`):** Full-syllable (`全拼`) input for single characters and standard 2-to-4-syllable vocabulary, with segmented Pinyin preedit and progressive prefix commit. Enforces strict `v` for `ü` (`nv → 女`, `lv → 綠`, `nve → 虐`, `lve → 略`, distinct from `nu`/`lu`, while `j/q/x/y` follow standard `ju/qu/xu/yu`), supports the `'` syllable divider (`xi'an → 西安`, `qi'e → 企鵝`), pairs `1–9` direct selection with `Tab` live tone cycling by default, and includes an opt-in **Numeric Tone Keys (`1–5`)** drill mode in **Preferences → Pinyin / Phonetic** (covering textbook `一`/`不` tone sandhi). Initial-only shortcuts and fuzzy-accent crutches are intentionally omitted so typing steadily reinforces standard initials, finals, tones, and Traditional character recognition.
+- **Hong Kong Education Putonghua Readings & Traditional Glyph Standards:** Built exclusively from SHA-256-verified permissive open-source datasets (Unicode 16.0.0 `Unihan.zip` and `OpenCC` `HKVariants`), following Putonghua standard pronunciation (`kTGHZ2013` / *Putonghua Pronunciation Table for Variant-Reading Words*, e.g. `laji → 垃圾`, `xingqi → 星期`, `qi'e → 企鵝`, `weifeng → 微風`, `woniu → 蝸牛`, `baokuo → 包括`, `yeti → 液體`) and Hong Kong Education Bureau reference Traditional forms (`kHKGlyph` / *List of Graphemes of Commonly-Used Chinese Characters* and *Hong Kong Chinese Lexical Lists for Primary Learning*, e.g. `衞生`, `麪包`, `裏面`, `温暖`, `路線`, reading-split `着` vs `著`, plus everyday Hong Kong vocabulary such as `邨`, `埗`, `鰂`, `八達通`, and `課室`) alongside Hong Kong corner quotation marks (`「 」` / `『 』`).
+- **Ready Out of the Box Across KeyKey:** Integrated across the Setup Wizard, Floating Bar menu, `Ctrl + \` switching, **Preferences → Pinyin / Phonetic**, **Reverse Lookup: Hanyu Pinyin** (displaying complete Tones 1–4 and neutral-tone diacritics), One-Key `` `p<pinyin> `` lookup, and the **User Phrase Editor** (`Hanyu Pinyin` mode) — 100% offline, with zero telemetry or ads, suitable for both home and classroom Windows 11 PCs.
+
+> [!NOTE]
+> KeyKeyWin is an independent community open-source project under the MIT License and is not affiliated with, endorsed by, or sponsored by the Education Bureau (EDB) of the Hong Kong SAR Government or Yahoo.
 
 ---
 
@@ -85,18 +99,18 @@ If you loved the crisp speed, floating bar, and zero-bloat feel of classic KeyKe
 > [!TIP]
 > **Using a Mac (or both Windows 11 & macOS)?** A native **macOS Universal edition** (Apple Silicon `arm64` & Intel `x86_64`) is also available: **[Get KeyKey for macOS (`keithligh/KeyKeyMac`) →](https://github.com/keithligh/KeyKeyMac)** (`.pkg` installer + Universal `.dmg`, 100% compatible `.plist` settings & user phrase database).
 
-**下載及安裝（Windows 11 `x64` & `x86`）:** Everything fits in a single `~16.2 MiB` installer with no VC++ Redistributable or `.NET` download required.
+**下載及安裝（Windows 11 `x64` & `x86`）:** Everything fits in a single `~19.4 MiB` installer with no VC++ Redistributable or `.NET` download required.
 
 | Package | Description | Size |
 | :--- | :--- | ---: |
-| **[`KeyKeyWin-Setup-1.0.17.exe`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.17/KeyKeyWin-Setup-1.0.17.exe)** | **Recommended:** Single-file Windows 11 GUI Installer (`繁體中文` / `English` / `简体中文`) | `~16.2 MiB` |
-| [`KeyKeyWin-Portable-1.0.17-win11.zip`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.17/KeyKeyWin-Portable-1.0.17-win11.zip) | Portable archive with PowerShell install/uninstall scripts | `~15.7 MiB` |
-| [All Releases (`v1.0.17`)](https://github.com/keithligh/KeyKeyWin/releases/latest) | Release notes & [`SHA256SUMS.txt`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.17/SHA256SUMS.txt) (exact byte sizes & SHA-256 checksums) | - |
+| **[`KeyKeyWin-Setup-1.0.34.exe`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.34/KeyKeyWin-Setup-1.0.34.exe)** | **Recommended:** Single-file Windows 11 GUI Installer (`繁體中文` / `English` / `简体中文`) | `~19.4 MiB` |
+| [`KeyKeyWin-Portable-1.0.34-win11.zip`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.34/KeyKeyWin-Portable-1.0.34-win11.zip) | Portable archive with PowerShell install/uninstall scripts | `~18.9 MiB` |
+| [All Releases (`v1.0.34`)](https://github.com/keithligh/KeyKeyWin/releases/latest) | Release notes & [`SHA256SUMS.txt`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.34/SHA256SUMS.txt) (exact byte sizes & SHA-256 checksums) | - |
 
 ### 3-Step GUI Setup (Reboot Required After Install)
 
-1. **Download & run [`KeyKeyWin-Setup-1.0.17.exe`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.17/KeyKeyWin-Setup-1.0.17.exe)** *(if Windows SmartScreen prompts on an unsigned open-source `.exe`, click **More info** → **Run anyway**)*.
-2. **Personalize in one screen:** Click **Next &gt;**, then pick your UI language (`繁體中文`, `简体中文`, or `English`), default input method (*Smart Cantonese: NewYale*, *NewYale single-char `.cin`*, *Smart Cantonese: Classic Yale*, *RelaxHK Cantonese (`鬆馳耶魯`)*, *Quick 5 HK*, *Cangjie 5 HK*, *Quick 3*, *Cangjie 3*, *5-Stroke*, *Smart Phonetic*, or *Smart Cantonese: LSHK Jyutping*), theme (*Windows 11 Auto* or *Classic KeyKey Purple*), and optionally pre-import a custom `.cin` file, then click **Install Now** (`立即安裝`).
+1. **Download & run [`KeyKeyWin-Setup-1.0.34.exe`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.34/KeyKeyWin-Setup-1.0.34.exe)** *(if Windows SmartScreen prompts on an unsigned open-source `.exe`, click **More info** → **Run anyway**)*.
+2. **Personalize in one screen:** Click **Next &gt;**, then pick your UI language (`繁體中文`, `简体中文`, or `English`), default input method (*Smart Cantonese: NewYale*, *NewYale single-char `.cin`*, *Smart Cantonese: Classic Yale*, *RelaxHK Cantonese (`鬆馳耶魯`)*, *Quick 3*, *Cangjie 3*, *Quick 5 HK*, *Cangjie 5 HK*, *5-Stroke*, *Smart Phonetic*, *Hanyu Pinyin (Traditional)*, or *Smart Cantonese: LSHK Jyutping*), theme (*Windows 11 Auto* or *Classic KeyKey Purple*), and optionally pre-import a custom `.cin` file, then click **Install Now** (`立即安裝`).
 3. **Reboot Windows, then press `Win + Space` anywhere on Windows 11** to switch to **KeyKey**. Rebooting after installation or upgrade is required so every system host and app loads the new KeyKeyWin engine cleanly and operates properly.
 
 ### How to Update
@@ -111,9 +125,9 @@ If you loved the crisp speed, floating bar, and zero-bloat feel of classic KeyKe
 
 - **Silent GUI installer:**
   ```powershell
-  .\KeyKeyWin-Setup-1.0.17.exe --quiet
+  .\KeyKeyWin-Setup-1.0.34.exe --quiet
   ```
-- **Portable ZIP:** Extract [`KeyKeyWin-Portable-1.0.17-win11.zip`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.17/KeyKeyWin-Portable-1.0.17-win11.zip) and double-click `Install-KeyKeyWin.cmd`, or run:
+- **Portable ZIP:** Extract [`KeyKeyWin-Portable-1.0.34-win11.zip`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.0.34/KeyKeyWin-Portable-1.0.34-win11.zip) and double-click `Install-KeyKeyWin.cmd`, or run:
   ```powershell
   powershell -ExecutionPolicy Bypass -File KeyKeyWin\Install-KeyKeyWin.ps1
   ```
@@ -130,7 +144,7 @@ If you loved the crisp speed, floating bar, and zero-bloat feel of classic KeyKe
 
 | Companion Repository | Platform / Role | Why It Pairs with KeyKeyWin |
 | :--- | :--- | :--- |
-| **[`keithligh/KeyKeyMac`](https://github.com/keithligh/KeyKeyMac)** | **macOS Universal Native Edition** (Apple Silicon `arm64` &amp; Intel `x86_64` `InputMethodKit` + AppKit) | Also use a Mac, or sharing KeyKey with friends and teammates on macOS? **[`KeyKeyMac`](https://github.com/keithligh/KeyKeyMac)** is the flagship macOS sister edition (macOS 13 Ventura or later) sharing the exact same zero-crate pure-Rust engine, `"KKLM2026"` zero-copy lexicon, 10 built-in input methods, `.plist` preferences, and `SmartMandarinUserData.db` SQLite WAL user phrases, so your typing flow and custom phrases move seamlessly between Windows 11 and macOS. |
+| **[`keithligh/KeyKeyMac`](https://github.com/keithligh/KeyKeyMac)** | **macOS Universal Native Edition** (Apple Silicon `arm64` &amp; Intel `x86_64` `InputMethodKit` + AppKit) | Also use a Mac, or sharing KeyKey with friends and teammates on macOS? **[`KeyKeyMac`](https://github.com/keithligh/KeyKeyMac)** is the flagship macOS sister edition (macOS 13 Ventura or later) sharing the exact same zero-crate pure-Rust engine, `"KKLM2026"` zero-copy lexicon, 11 built-in input methods, `.plist` preferences, and `SmartMandarinUserData.db` SQLite WAL user phrases, so your typing flow and custom phrases move seamlessly between Windows 11 and macOS. |
 | **[`keithligh/NewYale`](https://github.com/keithligh/NewYale)** | **新耶魯 (`NewYale`) Cantonese Romanization &amp; `.cin`** (`27,050` characters + HKSCS) | **[`NewYale`](https://github.com/keithligh/NewYale)** was clean-room designed **specifically to be used with `KeyKeyWin` and `KeyKeyMac`**, powering both continuous **Smart Cantonese** (as its default romanization scheme) and the bundled **`NewYale.cin`** single-character mode with offline dynamic frequency learning. Type Cantonese naturally the way Hong Kongers actually spell, uniting **Cantonese Yale**, **HK ID-card &amp; street-sign English** (`gwaan` / `kwan` / `guan` → `關`), **Sidney Lau**, **EduHK**, **Guangdong**, and 1-hop spoken **`懶音`** without typing tone numbers `1–6`. |
 
 ---
@@ -178,18 +192,19 @@ Every screenshot below is captured directly from KeyKeyWin's production **Direct
 
 ## Input Methods and Everyday Shortcuts
 
-### 10 Built-In Input Methods + Unlimited Custom `.cin` Tables
+### 11 Built-In Input Methods + Unlimited Custom `.cin` Tables
 
 | Input Method | Badge | Highlights & Key Capabilities |
 | :--- | :---: | :--- |
-| **Smart Cantonese (`智慧粵語`)** | `粵` | Continuous multi-syllable Viterbi engine supporting **NewYale** multi-habit (default), **Yale** (native low-register `-h` like `yaht → 日`, `mh → 唔`, `haih → 係`, plus letter tones `v/x/q` & opt-in numeric `1–6`), **Sidney Lau**, **EduHK**, and **LSHK Jyutping** (lowest priority); built-in 1-hop spoken lazy-sound tolerance in default **NewYale** (plus an opt-in Preferences toggle for lazy-sound fuzzy mergers in strict single-standard schemes and extra 2-hop expansion); opt-in **experimental initial abbreviations (`首字母簡拼`, default OFF)** (`mgs → 唔該晒`, `jhy → 張學友`, `gdw / gwdw → 廣東話`, including 2-letter onsets `ch`/`sh`/`gw`/`kw`/`ng`/`ts`/`dz` and custom user phrases, single-syllable-safe); live `1–9, 0` selection; progressive left-to-right phrase selection; Cantonese-first Associated Phrases (`唔 → 該 / 該晒`, `傾 → 偈`, `搭 → 𨋢`); and reverse lookup across NewYale, Yale, Sidney Lau, EduHK, and Jyutping. |
+| **Smart Cantonese (`智慧粵語`)** | `粵` | Continuous multi-syllable Viterbi engine supporting **NewYale** multi-habit (default), **Yale** (native low-register `-h` like `yaht → 日`, `mh → 唔`, `haih → 係`, plus letter tones `v/x/q` & opt-in numeric `1–6`), **Sidney Lau**, **EduHK**, and **LSHK Jyutping** (lowest priority); built-in 1-hop spoken lazy-sound tolerance in default **NewYale** (plus an opt-in Preferences toggle for lazy-sound fuzzy mergers in strict single-standard schemes and extra 2-hop expansion); opt-in **experimental initial abbreviations (`首字母簡拼`, default OFF)** (`mgs → 唔該晒`, `jhy → 張學友`, `gdw / gwdw → 廣東話`, including 2-letter onsets `ch`/`sh`/`gw`/`kw`/`ng`/`ts`/`dz` and custom user phrases, single-syllable-safe); live `1–9, 0` selection; progressive left-to-right phrase selection; dual-mode Associated Phrases (Cantonese Colloquial default / Traditional Written Chinese / custom table override); and reverse lookup across NewYale, Yale, Sidney Lau, EduHK, and Jyutping. |
 | **RelaxHK Cantonese (`鬆馳耶魯`)** | `鬆` | Keith Li's personal Yale-derived Cantonese `.cin` table (`DataTables/Relaxhk.cin`, 11,671 entries) offering relaxed spelling tolerance accepting common Cantonese lazy-sound (`懶音`) variants, live candidates, Space paging, and MRU ordering. |
 | **NewYale Cantonese (`新耶魯`)** | `耶` | Bundled multi-habit Hong Kong Cantonese single-character `.cin` table (`DataTables/NewYale.cin` from [`keithligh/NewYale`](https://github.com/keithligh/NewYale), 179,651 entries / 2,488 keys / 27,050 characters) uniting Yale, Sidney Lau, traditional HK personal/place-name spellings, EduHK, Guangdong, and Jyutping (lowest priority) with 1-hop `懶音` tolerance, live candidates, Space paging, and dynamic MRU learning. |
-| **Quick 5 HK (`速成五代（香港）`)** | `速` | Authentic Hong Kong 5th-gen Quick with default recent-frequency ranking, HK standard glyphs, and HKSCS coverage. |
+| **Quick 3 (`速成三代`)** | `速` | Classic KeyKey Quick 3 (listed ahead of Gen 5 by default, with `BIG5-HKSCS` default filter hiding rare tofu boxes), curated-base NFC deduplication, zero PUA tofu glyphs, and independent `3代` preferences. |
+| **Cangjie 3 (`倉頡三代`)** | `倉` | Classic KeyKey Cangjie 3 (`BIG5-HKSCS` default filter covering 98.8% of HKSCS), matching traditional leading-candidate order (`dlwv → 樓`, `mwyl → 面`, `hi → 么/鬼`, `oinr → 含`) with zero PUA tofu glyphs. |
+| **Quick 5 HK (`速成五代（香港）`)** | `速` | Authentic Hong Kong 5th-gen Quick with default recent-frequency ranking, `BIG5-HKSCS` default filter, classic `z*` punctuation priority, HK standard glyphs, and HKSCS coverage. |
 | **Cangjie 5 HK (`倉頡五代（香港）`)** | `倉` | Hong Kong Cangjie 5 table preserving HK glyph shapes (`裏`, `着`, `羣`, `啓`, `邨`, `滙`, `恒`, `麪`) and paired `<head>*<tail>` wildcard priority. |
-| **Quick 3 (`速成三代`)** | `速` | Classic KeyKey Quick 3 with curated-base NFC deduplication, zero PUA tofu glyphs, and independent `3代` preferences. |
-| **Cangjie 3 (`倉頡三代`)** | `倉` | Classic KeyKey Cangjie 3 matching traditional leading-candidate order (`hi → 么/鬼`, `oinr → 含`, `rmhqo → 跌`) with zero PUA tofu glyphs. |
-| **5-Stroke (`五筆畫`)** | `筆` | Supports standard `hspnz`, Hong Kong Cantonese `wsadz`, and macOS / G6 `jklui` (`o` = `*` wildcard) keymaps simultaneously, plus an opt-in G6 one-handed Numpad mode (`78945 = 一丨丿丶乛`, `6 = *`, `. = delete/unlock`, `0 = lock for 1–9 selection`, `+ / - = page`, enabled in **Preferences → Generic → 5-Stroke**). |
+| **5-Stroke (`五筆畫`)** | `筆` | Supports standard `hspnz`, Hong Kong Cantonese `wsadz`, and macOS / G6 `jklui` / `uiojkl` (`o`/`l` = `*` wildcard) keymaps simultaneously, plus an opt-in G6 one-handed Numpad mode (`78945 = 一丨丿丶乛`, `6 = *`, `. = delete/unlock`, `0 = lock for 1–9 selection`, `+ / - = page`, enabled in **Preferences → Generic → 5-Stroke**). |
+| **Hanyu Pinyin (`漢語拼音`)** | `拼` | Orthodox Traditional Chinese Putonghua Hanyu Pinyin aligned with Hong Kong education standards (`全拼` single characters and 2–4 syllable vocabulary, strict `ü → v`, `'` divider, `kTGHZ2013` Putonghua readings + `kHKGlyph` HK forms, `Tab` tone cycling, opt-in `1–5` numeric tone-drill mode, Reverse Lookup, and User Phrase Editor support). |
 | **Smart Phonetic (`好打注音`)** | `注` | Continuous Traditional Chinese Bopomofo Viterbi engine backed by the 2026 McBopomofo + OpenFormosa corpus, with `BopomofoCorrection`. |
 | **Traditional Phonetic (`傳統注音`)** | `注` | Classic character-by-character Bopomofo with independent keyboard layout and optional Big5 filter. |
 | **Custom `.cin` Tables (`自訂碼表`)** | `泛` | Double-click or drag-and-drop any UTF-8, UTF-16, or Big5/CP950 `.cin` table (`HK.cin`, etc.) with live auto-compose, `1–9, 0` fallback, `%keep_key_case`, HKSCS Plane-2 (`𨋢`), and accumulated frequency ordering. |
@@ -218,14 +233,14 @@ Every screenshot below is captured directly from KeyKeyWin's production **Direct
 
 **KeyKeyWin** is a **ground-up clean-room build, not a fork** of 2008 C++98/Objective-C code and never a compromised cross-platform wrapper. Every subsystem is engineered cleanly for **Windows 11 and future versions of Windows** so Traditional Chinese and Cantonese typists have a dependable native IME built to last decades.
 
-| Dimension | Legacy 2009 KeyKey / Wrappers | KeyKeyWin (`v1.0.17`, 2026) |
+| Dimension | Legacy 2009 KeyKey / Wrappers | KeyKeyWin (`v1.0.34`, 2026) |
 | :--- | :--- | :--- |
 | **Linguistic Core** | C++98 raw pointers, 2009 SQLite `3.6.11`, 2007 Expat `2.0.1` | Pure-Rust `EngineRust/` with **zero external Cargo crates** and static CRT (`/MT`, `+crt-static`, **zero VC++ Redistributable needed**) |
-| **Lexicon Memory** | Per-keystroke SQLite lookups or unshared per-process tables | **`KKLM2026` (`KeyKeyLexicon.klm`, `~36 MiB`)** zero-copy `MapViewOfFile` shared across all `x64` & `WOW64` processes (`~16.2 MiB` setup) |
+| **Lexicon Memory** | Per-keystroke SQLite lookups or unshared per-process tables | **`KKLM2026` (`KeyKeyLexicon.klm`, `~45.2 MiB`)** zero-copy `MapViewOfFile` shared across all `x64` & `WOW64` processes (`~19.4 MiB` setup) |
 | **User Phrase Sync** | Out-of-process `BaseIMEServer.exe` RPC (broken by AppContainer/UIPI) | Windows 11 inbox **`winsqlite3.dll` in WAL mode** with lock-free cross-process `data_version` epoch sync |
-| **Cantonese & HK Suite** | Basic `.cin` lookups or Taiwan-only Mandarin focus | **Continuous Cantonese Viterbi** (*NewYale* default, *Yale*, *Sidney Lau*, *EduHK*, *Jyutping* last) + Keith Li's **RelaxHK (`鬆馳耶魯`)** + multi-habit **NewYale (`新耶魯`)** + curated HK **Quick/Cangjie `5代` & `3代`** + HKSCS Plane-2 |
+| **Cantonese & HK Suite** | Basic `.cin` lookups or Taiwan-only Mandarin focus | **Continuous Cantonese Viterbi** (*NewYale* default, *Yale*, *Sidney Lau*, *EduHK*, *Jyutping* last) + Keith Li's **RelaxHK (`鬆馳耶魯`)** + multi-habit **NewYale (`新耶魯`)** + curated HK **Quick/Cangjie `3代` & `5代`** + Orthodox **Hanyu Pinyin (`漢語拼音`)** + HKSCS Plane-2 |
 | **Windows 11 Native UI** | Legacy IMM32 `.ime` & `.NET 2.0` dialogs | Native in-process `x64` + `x86` **TSF (`IMMERSIVESUPPORT`)**, Per-Monitor DPI **Direct2D/DirectWrite**, & fullscreen UILess support |
-| **IP & Reproducibility** | Opaque legacy binary seeds or mixed copyleft/NC corpora | **MIT License**; **19 SHA-256-pinned plain-text datasets** + Keith Li's `DataTables/Relaxhk.cin` (`MIT`) & `DataTables/NewYale.cin` (`MIT` / `CC-BY-4.0`) (zero `BSD-3-Clause`, zero `GPL`/`LGPL`/`NC`) |
+| **IP & Reproducibility** | Opaque legacy binary seeds or mixed copyleft/NC corpora | **MIT License**; **27 SHA-256-pinned permissive upstream datasets** + inline WHATWG HKSCS-2016 (`CC0-1.0`) + Keith Li's `DataTables/Relaxhk.cin` (`MIT`) & `DataTables/NewYale.cin` (`MIT` / `CC-BY-4.0`) (zero `BSD-3-Clause`, zero `GPL`/`LGPL`/`NC`) |
 | **Updates & Lifecycle** | Abandoned 2009 installer; manual uninstall and reinstall | **User-initiated SHA-256-verified in-app updater** + 1-click over-install upgrades preserving 100% of `%APPDATA%\KeyKey` (reboot after install/upgrade) |
 
 <details>
@@ -244,14 +259,14 @@ Every screenshot below is captured directly from KeyKeyWin's production **Direct
 ## Under the Hood: Systems Architecture
 
 <p align="center">
-  <img src="docs/assets/architecture-overview.svg" alt="KeyKeyWin Systems Architecture: Build-Time 19-Dataset Permissive Lexicon Pipeline and Windows 11 Zero-Copy In-Process TSF + Rust Runtime" width="100%" />
+  <img src="docs/assets/architecture-overview.svg" alt="KeyKeyWin Systems Architecture: Build-Time 27-Dataset Permissive Lexicon Pipeline and Windows 11 Zero-Copy In-Process TSF + Rust Runtime" width="100%" />
 </p>
 
 ### 1. Zero-Crate Pure-Rust Linguistic Core (`EngineRust/`)
 Replaces the legacy C++98 linguistic engine, SQLite `3.6.11`, and Expat `2.0.1` with a clean-room, memory-safe Rust core (`keykey_engine.lib`) declaring **zero external dependencies** in [`EngineRust/Cargo.toml`](EngineRust/Cargo.toml). Static MSVC CRT linking (`+crt-static` / `/MT`) eliminates supply-chain bloat and guarantees zero `VC++ Redistributable` dependency on clean Windows 11 installations, bridging cleanly over a narrow C ABI into the native C++17 TSF COM shell.
 
 ### 2. Zero-Copy Shared-RAM Binary Lexicon (`KeyKeyLexicon.klm`, `"KKLM2026"` v2)
-`KeyKeyLexicon.klm` (`"KKLM2026"` v2, `~36 MiB`) is an **original 2026 11-section binary format** (`EngineRust/src/klm.rs`) mapped read-only via Win32 `CreateFileMappingW` / `MapViewOfFile` with bounds-checked little-endian slice reads and FNV-1a integrity verification. Because Windows 11 shares read-only file-mapped physical RAM pages across processes, opening 30 browser tabs, Terminal, Notepad, and 32-bit WOW64 apps shares **one physical lexicon footprint** with sub-millisecond cold starts (while retaining transparent read-only `KeyKey.db` SQLite fallback).
+`KeyKeyLexicon.klm` (`"KKLM2026"` v2, `~45.2 MiB`) is an **original 2026 11-section binary format** (`EngineRust/src/klm.rs`) mapped read-only via Win32 `CreateFileMappingW` / `MapViewOfFile` with bounds-checked little-endian slice reads and FNV-1a integrity verification. Because Windows 11 shares read-only file-mapped physical RAM pages across processes, opening 30 browser tabs, Terminal, Notepad, and 32-bit WOW64 apps shares **one physical lexicon footprint** with sub-millisecond cold starts (while retaining transparent read-only `KeyKey.db` SQLite fallback).
 
 ### 3. OS-Serviced SQLite WAL & Cross-Process Epoch Coherency
 User phrase learning and dynamic candidate frequency link directly against Windows 11's OS-serviced inbox `winsqlite3.dll` using `PRAGMA journal_mode=WAL` and `user_db_meta.data_version` epoch coordination. Edits made in `KeyKeyPreferences.exe` (`KeyKeyPhraseHelper.dll`) or phrases learned in one app propagate live across concurrent host processes without restarts or database lock errors, stored in SID-resolved Roaming `%APPDATA%\KeyKey` with Low-IL / Medium-IL permission isolation across Desktop and AppContainer hosts.
@@ -271,8 +286,8 @@ User phrase learning and dynamic candidate frequency link directly against Windo
 - **User-Initiated Update Checks Only:** `KeyKeyPreferences.exe` makes zero startup or background network requests. It connects over HTTPS to GitHub Releases **only** when you explicitly click **Check for Updates**, and cryptographically verifies every downloaded installer against `SHA256SUMS.txt` before launch.
 - **Zero Telemetry & Zero System Services:** No analytics, no crash-uploaders, and no elevated Windows service. The only session-scoped helper is `KeyKeyUIHost.exe` (a ~408 KiB offline Win32 UI renderer started at Medium integrity to draw popups for Band-15 UWP AppContainer apps and cleanly removed on uninstall). User preferences live in human-readable atomic XML `.plist` files and local SQLite WAL under `%APPDATA%\KeyKey`.
 
-### Reproducible 19-Artifact Permissive Corpus (`Tools/BuildDatabase.py`)
-Every lexicon build fetches and SHA-256-verifies **19 plain-text files across 7 strictly permissive upstream repositories** (with an air-gapped `--from-source-only` offline fallback built directly into `KeyKeyDbCooker.exe`):
+### Reproducible 27-Artifact Permissive Corpus (`Tools/BuildDatabase.py`)
+Every lexicon build fetches and SHA-256-verifies **27 upstream artifacts across 11 strictly permissive upstream sources** (plus inline WHATWG HKSCS-2016 `CC0-1.0` and bundled `Relaxhk.cin` / `NewYale.cin`, with an air-gapped `--from-source-only` offline fallback built directly into `KeyKeyDbCooker.exe`):
 
 | Upstream Source | Files | License | Role in `KeyKeyLexicon.klm` |
 | :--- | :---: | :---: | :--- |
@@ -280,15 +295,19 @@ Every lexicon build fetches and SHA-256-verifies **19 plain-text files across 7 
 | `rime/rime-cantonese` (CanCLID) | 2 | `CC-BY-4.0` | Modern Hong Kong Cantonese character & multi-syllable phrase dictionaries |
 | `yuetyam/jyutping` | 2 | `CC0-1.0` | Cantonese character frequencies & 5-Stroke (`五筆畫`) table |
 | `Jackchows/Cangjie5` | 1 | `MIT` | Cangjie 5 Hong Kong glyph table (`Cangjie5_HK.txt`) |
-| `openvanilla/McBopomofo` | 4 | `MIT` | 2026 Traditional Chinese Bopomofo phrase & frequency corpus |
-| `chiakich/ChiaKey-Lexicon` (OpenFormosa CV25) | 1 | `CC0-1.0` | Traditional Chinese bigram language model data |
-| `BYVoid/OpenCC` | 3 | `Apache-2.0` | Traditional-to-Simplified character & phrase conversion dictionaries |
+| `openvanilla/McBopomofo` | 4 | `MIT` | 2026 Traditional Chinese Bopomofo phrase, vocabulary & frequency corpus |
+| `chiakich/ChiaKey-Lexicon` (OpenFormosa CV25) | 1 | `CC0-1.0` / `CC-BY-4.0` | Traditional Chinese bigram language model data |
+| `BYVoid/OpenCC` | 5 | `Apache-2.0` | Traditional-to-Simplified & Hong Kong standard variant conversion dictionaries (incl. `HKVariants.txt` & `HKVariantsPhrases.txt`) |
+| `fcbond/hkcancor` | 1 | `CC-BY-4.0` | Hong Kong Cantonese Corpus (spoken frequencies & associated phrases) |
+| `CTCPC` (via `pycantonese`) | 1 | `CC0-1.0` | Contemporary Hong Kong spoken Cantonese conversational corpus |
+| `CanCLID/expressions` | 3 | `CC0-1.0` | Everyday Hong Kong Cantonese expressions & abbreviations |
+| `Unicode 16.0.0 Unihan` | 1 | `Unicode-3.0` | Putonghua Hanyu Pinyin readings (`kTGHZ2013`/`kMandarin`/`kHanyuPinlu`) & HK standard glyphs (`kHKGlyph`) |
 | Keith Li (`DataTables/Relaxhk.cin`) | 1 | `MIT` | Bundled RelaxHK Cantonese (`鬆馳耶魯`) personal Yale-derived `.cin` with relaxed `懶音` spelling tolerance |
 | Keith Li ([`keithligh/NewYale`](https://github.com/keithligh/NewYale), `DataTables/NewYale.cin`) | 1 | `MIT` / `CC-BY-4.0` | Bundled NewYale (`新耶魯`) multi-habit HK Cantonese `.cin` (Jyutping lowest priority; adapted from YuetYam `CC0-1.0` & Rime Cantonese `CC-BY-4.0`) |
 
 ### Clean-Room Guarantee & Verified License Firewall
 - **100% Clean-Room MIT Source Code (Not a Fork):** Every source file in `EngineRust/`, `WindowsModern/`, `Packaging/`, `Tools/`, and `Tests/` is written from scratch under the **MIT License** ([`LICENSE.txt`](LICENSE.txt)), with **zero external Cargo crates**, **zero third-party runtime DLLs** (linking strictly to OS-serviced Windows libraries and static MSVC CRT), and **zero legacy `BSD-3-Clause` source files or binary seed blobs** (`KeyKeySource.db`).
-- **Audited 19-Artifact Permissive Corpus:** `KeyKeyDbCooker.exe` reads **exclusively** the 19 explicitly named plain-text files pinned by Git commit SHA and SHA-256 digest in `Tools/BuildDatabase.py` (no wildcard directory globs, plus an air-gapped `--from-source-only` MIT fallback). All 7 upstream licenses (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `Apache-2.0`) have been verified directly against their pinned upstream commits, and complete copyright and license notices ship in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) inside both this repository and the Windows installer/portable packages.
+- **Audited 27-Artifact Permissive Corpus:** `KeyKeyDbCooker.exe` reads **exclusively** the 27 explicitly named upstream files pinned by Git commit SHA / release version and SHA-256 digest in `Tools/BuildDatabase.py` (no wildcard directory globs, plus an air-gapped `--from-source-only` MIT fallback). All 11 upstream licenses (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `Apache-2.0`, `Unicode-3.0`) have been verified directly against their pinned upstream releases, and complete copyright and license notices ship in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) inside both this repository and the Windows installer/portable packages.
 - **Strictly Excluded Non-Permissive Sources:** Copyleft (`GPL` / `LGPL`, including `CanCLID/rime-cantonese-schemes`, `rime/rime-essay`, `rime/rime-stroke`, `rime/rime-cangjie`, and `chewing/libchewing-data`), `ODbL-1.0` (`jyut6ping3.maps.dict.yaml`, `chiaki-tw-homophone-bigram-clean`), Share-Alike (`CC-BY-SA`), Non-Commercial (`words.hk` / `wordshk.txt`, `chiaki-tw-homophone-bigram`, `chiaki-tw-pmi-bigram`), and legacy `BSD-3-Clause` code or binary seeds are **strictly excluded**.
 
 ---
@@ -321,7 +340,7 @@ ctest --test-dir build-x64 --output-on-failure
 Tools\Build-KeyKeyWin.bat x86
 ctest --test-dir build-x86 --output-on-failure
 
-# 6. Stage single-file GUI installer (dist\KeyKeyWin-Setup-1.0.17.exe), portable ZIP & SHA256SUMS.txt
+# 6. Stage single-file GUI installer (dist\KeyKeyWin-Setup-1.0.34.exe), portable ZIP & SHA256SUMS.txt
 powershell -ExecutionPolicy Bypass -File Packaging\Windows\Stage-Distribution.ps1
 ```
 
@@ -370,6 +389,6 @@ KeyKeyWin is shared openly under the MIT License in the hope that it serves user
 
 ## License
 
-**MIT License** (see [`LICENSE.txt`](LICENSE.txt)). All KeyKeyWin source code is MIT-licensed, and all cooked lexicon inputs use strictly permissive plain-text datasets (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `Apache-2.0`; zero `BSD-3-Clause`); see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for complete upstream attributions and SHA-256 commit pins.
+**MIT License** (see [`LICENSE.txt`](LICENSE.txt)). All KeyKeyWin source code is MIT-licensed, and all cooked lexicon inputs use strictly permissive datasets (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `Apache-2.0`, `Unicode-3.0`; zero `BSD-3-Clause`); see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for complete upstream attributions and SHA-256 commit pins.
 
-<sub>KeyKeyWin is an independent clean-room open-source project and is not affiliated with, endorsed by, or sponsored by Yahoo.</sub>
+<sub>KeyKeyWin is an independent clean-room community open-source project and is not affiliated with, endorsed by, or sponsored by the Education Bureau (EDB) of the Hong Kong SAR Government or Yahoo.</sub>

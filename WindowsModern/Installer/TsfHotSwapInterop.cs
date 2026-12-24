@@ -2364,12 +2364,22 @@ namespace KeyKeyWinNative
             });
         }
 
+        public static bool ShouldReactivateTipAfterEnable(TipSessionSnapshot snap, bool forceActivateInSession)
+        {
+            if (forceActivateInSession)
+            {
+                return true;
+            }
+            return snap != null && snap.ActiveLangId != 0;
+        }
+
         // Canonical SSOT additive TIP enablement for both current interactive user and loaded foreign SIDs.
         public static bool EnableKeyKeyTipForUser(
             string resolvedSid,
             bool isCurrentUser,
             string userKeyKeyDir = null,
-            TipSessionSnapshot preSnap = null)
+            TipSessionSnapshot preSnap = null,
+            bool forceActivateInSession = false)
         {
             if (isCurrentUser)
             {
@@ -2426,7 +2436,7 @@ namespace KeyKeyWinNative
                 {
                     PruneSynthesizedDuplicateTwProfile(Registry.CurrentUser, hadGenuineTwBefore);
                     EnsureCanonicalTipEnabledInTsf();
-                    if (snap != null && snap.ActiveLangId != 0)
+                    if (ShouldReactivateTipAfterEnable(snap, forceActivateInSession))
                     {
                         try { ReactivateKeyKeyTip(0x0404); } catch { }
                     }

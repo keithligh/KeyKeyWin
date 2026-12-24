@@ -915,7 +915,11 @@ namespace KeyKeyInstaller
             }
         }
 
-        internal static bool EnableUserTipInLiveSession(TipSessionSnapshot preSnap, string userKeyKeyDir, out string enableError)
+        internal static bool EnableUserTipInLiveSession(
+            TipSessionSnapshot preSnap,
+            string userKeyKeyDir,
+            out string enableError,
+            bool forceActivateInSession = false)
         {
             enableError = "";
             // Hot-swap KeyKey live in the non-elevated desktop user's session via unified additive 0x0404
@@ -925,7 +929,7 @@ namespace KeyKeyInstaller
             string detail = "input.dll!InstallLayoutOrTip returned FALSE or previous session release timed out";
             try
             {
-                nativeOk = TsfHotSwapInterop.EnableKeyKeyTipForUser(null, true, userKeyKeyDir, preSnap);
+                nativeOk = TsfHotSwapInterop.EnableKeyKeyTipForUser(null, true, userKeyKeyDir, preSnap, forceActivateInSession);
             }
             catch (Exception ex)
             {
@@ -2449,6 +2453,20 @@ namespace KeyKeyInstaller
                 if (selfCtx == null || string.IsNullOrWhiteSpace(selfCtx.Sid) || string.IsNullOrWhiteSpace(selfCtx.AppData) || !Directory.Exists(selfCtx.AppData))
                     throw new Exception("ResolveTargetUserContext failed for current desktop user.");
 
+                // 11. Verify TsfHotSwapInterop.ShouldReactivateTipAfterEnable across quiet vs interactive installs
+                var snapInactive = new TipSessionSnapshot();
+                snapInactive.ActiveLangId = 0;
+                var snapActive = new TipSessionSnapshot();
+                snapActive.ActiveLangId = 0x0404;
+                if (TsfHotSwapInterop.ShouldReactivateTipAfterEnable(snapInactive, false) != false ||
+                    TsfHotSwapInterop.ShouldReactivateTipAfterEnable(null, false) != false ||
+                    TsfHotSwapInterop.ShouldReactivateTipAfterEnable(snapActive, false) != true ||
+                    TsfHotSwapInterop.ShouldReactivateTipAfterEnable(snapInactive, true) != true ||
+                    TsfHotSwapInterop.ShouldReactivateTipAfterEnable(null, true) != true)
+                {
+                    throw new Exception("ShouldReactivateTipAfterEnable failed quiet vs interactive activation policy checks.");
+                }
+
                 Directory.Delete(isolatedDir, true);
                 Console.WriteLine("KeyKeyWin-Setup self-test PASSED (KKTG2026 .tar.gz PE EOF overlay & SHA-256 verified, zero ZipSfx EOCD, Tar-Slip/symlink guards, KeyKeyRunUiHostW export, zero scripts in payload, valid PE checksums & low section entropy, 3 locales x 6 DPI scales zero-clip fresh & upgrade layout, HK personalization, .cin pre-import, 13-scenario additive 0x0404 coexistence & cleanup, popup sweep, IShellLinkW/hardlink/WTS-SID/AppData SSOT).");
                 return 0;
@@ -3617,8 +3635,8 @@ namespace KeyKeyInstaller
                         BringToFront();
                         Activate();
                         TopMost = prevTop;
+                        _txtSandbox.Focus();
                     }
-                    _txtSandbox.Focus();
                 }
             }
 
@@ -4038,7 +4056,7 @@ namespace KeyKeyInstaller
                     if (isWizardTargetCurrentUser)
                     {
                         string enableErr;
-                        if (!EnableUserTipInLiveSession(preSnap, userCfgDir, out enableErr))
+                        if (!EnableUserTipInLiveSession(preSnap, userCfgDir, out enableErr, true))
                         {
                             errDetail = enableErr;
                             return 1;

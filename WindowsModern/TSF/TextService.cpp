@@ -2196,9 +2196,15 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
         hideAllRemotePopups();
         m_symbolKeyboardNavActive = false;
         endUIElementIfNeeded();
-    } else if (m_isProfileActive) {
-        syncFloatingBar(true, false);
-        restoreSymbolWindowIfWanted();
+    } else {
+        // Receiving foreground key-event focus proves the thread has regained interactive
+        // focus even if msctf.dll omitted ITfThreadFocusSink::OnSetThreadFocus.
+        m_hasThreadFocusLoss = false;
+        m_hasExplicitFocusLoss = false;
+        if (m_isProfileActive) {
+            syncFloatingBar(true, false);
+            restoreSymbolWindowIfWanted();
+        }
     }
     return S_OK;
 }
@@ -2336,13 +2342,38 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
         std::shared_ptr<ITfContext> ctxHolder(context, [](ITfContext* p) { if (p) p->Release(); });
         std::shared_ptr<ITfReadOnlyProperty> propHolder(scopeProp, [](ITfReadOnlyProperty* p) { if (p) p->Release(); });
         std::shared_ptr<KeyKeyTextService> selfHolder(this, [](KeyKeyTextService* p) { if (p) p->Release(); });
-        auto* asyncSess = new (std::nothrow) KeyKeyEditSession([selfHolder, ctxHolder, propHolder, probeScope, probeGen](TfEditCookie ec) -> HRESULT {
-            if (selfHolder->m_pendingInputScopeProbeContext == ctxHolder.get()) {
+        // RAII guard ensures that if msctf.dll drops a queued TF_ES_ASYNCDONTCARE session
+        // without calling DoEditSession, m_pendingInputScopeProbeContext is still released
+        // instead of permanently wedging this ITfContext in fail-safe English pass-through.
+        struct PendingInputScopeProbeGuard {
+            std::shared_ptr<KeyKeyTextService> self;
+            std::shared_ptr<ITfContext> ctx;
+            uint64_t gen;
+            PendingInputScopeProbeGuard(std::shared_ptr<KeyKeyTextService> s,
+                                        std::shared_ptr<ITfContext> c,
+                                        uint64_t g)
+                : self(std::move(s)), ctx(std::move(c)), gen(g) {}
+            PendingInputScopeProbeGuard(const PendingInputScopeProbeGuard&) = delete;
+            PendingInputScopeProbeGuard& operator=(const PendingInputScopeProbeGuard&) = delete;
+            ~PendingInputScopeProbeGuard() {
+                if (self && ctx &&
+                    self->m_inputScopeGeneration == gen &&
+                    self->m_pendingInputScopeProbeContext == ctx.get()) {
+                    self->setPendingInputScopeProbeContext(nullptr);
+                }
+            }
+        };
+        auto pendingGuard = std::make_shared<PendingInputScopeProbeGuard>(selfHolder, ctxHolder, probeGen);
+        auto* asyncSess = new (std::nothrow) KeyKeyEditSession([selfHolder, ctxHolder, propHolder, pendingGuard, probeScope, probeGen](TfEditCookie ec) -> HRESULT {
+            if (selfHolder->m_inputScopeGeneration == probeGen &&
+                selfHolder->m_pendingInputScopeProbeContext == ctxHolder.get()) {
                 selfHolder->setPendingInputScopeProbeContext(nullptr);
             }
+            // Intentionally do NOT gate this read-only InputScope cache refresh on
+            // m_hasThreadFocusLoss: caching a read-only IS_DEFAULT/IS_PASSWORD verdict shows
+            // no UI and prevents transient focus-loss ticks from stalling keystrokes in English.
             if (!selfHolder->m_threadMgr ||
                 selfHolder->m_hasExplicitFocusLoss ||
-                selfHolder->m_hasThreadFocusLoss ||
                 selfHolder->m_inputScopeGeneration != probeGen ||
                 (selfHolder->m_activeContext && selfHolder->m_activeContext != ctxHolder.get())) {
                 return S_OK;
@@ -2358,12 +2389,12 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
             HRESULT hrReqAsync = context->RequestEditSession(m_clientId, asyncSess, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hrAsync);
             asyncSess->Release();
             if (FAILED(hrReqAsync) || FAILED(hrAsync)) {
-                if (m_pendingInputScopeProbeContext == context) {
+                if (m_inputScopeGeneration == probeGen && m_pendingInputScopeProbeContext == context) {
                     setPendingInputScopeProbeContext(nullptr);
                 }
             }
         } else {
-            if (m_pendingInputScopeProbeContext == context) {
+            if (m_inputScopeGeneration == probeGen && m_pendingInputScopeProbeContext == context) {
                 setPendingInputScopeProbeContext(nullptr);
             }
         }
@@ -2388,6 +2419,10 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LP
     if (!m_session || !m_isProfileActive) {
         return S_OK;
     }
+    // Live keydown delivery proves the thread has foreground keyboard focus even if
+    // msctf.dll skipped ITfThreadFocusSink::OnSetThreadFocus on window reactivation.
+    m_hasThreadFocusLoss = false;
+    m_hasExplicitFocusLoss = false;
     if (pic) {
         ensureActiveContext(pic);
     }
@@ -2503,6 +2538,8 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
     if (!m_session || !m_isProfileActive) {
         return S_OK;
     }
+    m_hasThreadFocusLoss = false;
+    m_hasExplicitFocusLoss = false;
     if (pic) {
         ensureActiveContext(pic);
     }
@@ -2678,6 +2715,8 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
     if (!m_session || !m_isProfileActive) {
         return S_OK;
     }
+    m_hasThreadFocusLoss = false;
+    m_hasExplicitFocusLoss = false;
     if (pic) {
         ensureActiveContext(pic);
     }

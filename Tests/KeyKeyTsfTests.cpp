@@ -4269,6 +4269,84 @@ int main(int argc, char* argv[]) {
             staleCtx.backend.drainOldestAsyncSession();
         }
 
+        // 13i. Dropped TF_ES_ASYNCDONTCARE input-scope probe (released by msctf.dll without calling
+        // DoEditSession) must clear m_pendingInputScopeProbeContext via RAII so the next keystroke
+        // re-probes cleanly instead of permanently wedging the context in English pass-through.
+        MockEditableTfContext droppedProbeCtx;
+        droppedProbeCtx.exposeInputScope = true;
+        droppedProbeCtx.inputScopeProp.scope = IS_DEFAULT;
+        droppedProbeCtx.backend.blockSyncAndQueueAsync = true;
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&droppedProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE && droppedProbeCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13i: Initial denied sync read queues 1 async InputScope probe");
+        for (auto* es : droppedProbeCtx.backend.queuedAsyncSessions) {
+            if (es) es->Release();
+        }
+        droppedProbeCtx.backend.queuedAsyncSessions.clear();
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&droppedProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE && droppedProbeCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13i: Dropped async InputScope probe un-wedges via RAII and allows a fresh probe");
+        while (!droppedProbeCtx.backend.queuedAsyncSessions.empty()) {
+            droppedProbeCtx.backend.drainOldestAsyncSession();
+        }
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&droppedProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == TRUE,
+               "Section 13i: Fresh async IS_DEFAULT probe restores Chinese key handling after dropped session");
+
+        // 13j. Read-only async InputScope cache survives transient OnKillThreadFocus without showing UI,
+        // live keystrokes clear stale m_hasThreadFocusLoss so CandidateWindow appears immediately even
+        // without OnSetThreadFocus, and ITfKeyEventSink::OnSetFocus(TRUE) clears m_hasThreadFocusLoss
+        // and restores wanted SymbolWindow.
+        MockEditableTfContext staleFocusCtx;
+        staleFocusCtx.exposeInputScope = true;
+        staleFocusCtx.inputScopeProp.scope = IS_DEFAULT;
+        staleFocusCtx.backend.provideActiveView = true;
+        staleFocusCtx.backend.layoutRect = RECT{220, 220, 222, 244};
+        staleFocusCtx.backend.blockSyncAndQueueAsync = true;
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&staleFocusCtx, 'N', 0, &eaten);
+        Expect(eaten == FALSE && staleFocusCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13j: Queues initial async IS_DEFAULT probe before transient OnKillThreadFocus");
+        pwdSvc->OnKillThreadFocus();
+        Expect(pwdSvc->hasThreadFocusLossForTest(),
+               "Section 13j: OnKillThreadFocus marks m_hasThreadFocusLoss=true");
+        while (!staleFocusCtx.backend.queuedAsyncSessions.empty()) {
+            staleFocusCtx.backend.drainOldestAsyncSession();
+        }
+        Expect(pwdSvc->hasThreadFocusLossForTest() && !pwdSvc->candidateWindowForTest().isVisible(),
+               "Section 13j: Draining read-only InputScope probe preserves m_hasThreadFocusLoss and shows no UI");
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&staleFocusCtx, 'N', 0, &eaten);
+        Expect(!pwdSvc->hasThreadFocusLossForTest() && eaten == TRUE,
+               "Section 13j: Live OnTestKeyDown clears stale m_hasThreadFocusLoss and reuses cached IS_DEFAULT verdict");
+        eaten = FALSE;
+        pwdSvc->OnKeyDown(&staleFocusCtx, 'N', 0, &eaten);
+        while (!staleFocusCtx.backend.queuedAsyncSessions.empty()) {
+            staleFocusCtx.backend.drainOldestAsyncSession();
+        }
+        Expect(eaten == TRUE && pwdSvc->candidateWindowForTest().isVisible(),
+               "Section 13j: Live OnKeyDown immediately displays CandidateWindow without waiting for OnSetThreadFocus");
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&staleFocusCtx, VK_ESCAPE, 0, &eaten);
+        pwdSvc->OnKeyDown(&staleFocusCtx, VK_ESCAPE, 0, &eaten);
+        while (!staleFocusCtx.backend.queuedAsyncSessions.empty()) {
+            staleFocusCtx.backend.drainOldestAsyncSession();
+        }
+        RECT symAnchor13j = {220, 220, 222, 244};
+        pwdSvc->toggleSymbolWindowForTest(&symAnchor13j, false);
+        Expect(pwdSvc->symbolWindowForTest().isVisible(),
+               "Section 13j: SymbolWindow visible before OnKillThreadFocus");
+        pwdSvc->OnKillThreadFocus();
+        Expect(pwdSvc->hasThreadFocusLossForTest() && !pwdSvc->symbolWindowForTest().isVisible(),
+               "Section 13j: OnKillThreadFocus hides SymbolWindow and sets m_hasThreadFocusLoss=true");
+        static_cast<ITfKeyEventSink*>(pwdSvc)->OnSetFocus(TRUE);
+        Expect(!pwdSvc->hasThreadFocusLossForTest() && pwdSvc->symbolWindowForTest().isVisible(),
+               "Section 13j: ITfKeyEventSink::OnSetFocus(TRUE) clears stale m_hasThreadFocusLoss and restores SymbolWindow");
+        pwdSvc->toggleSymbolWindowForTest(&symAnchor13j, false);
+
         SetKeyboardState(savedKeys);
         pwdSvc->Deactivate();
         while (!asyncScopeCtx.backend.queuedAsyncSessions.empty()) {
@@ -4277,9 +4355,16 @@ int main(int argc, char* argv[]) {
         while (!asyncPwdCtx.backend.queuedAsyncSessions.empty()) {
             asyncPwdCtx.backend.drainOldestAsyncSession();
         }
+        while (!droppedProbeCtx.backend.queuedAsyncSessions.empty()) {
+            droppedProbeCtx.backend.drainOldestAsyncSession();
+        }
+        while (!staleFocusCtx.backend.queuedAsyncSessions.empty()) {
+            staleFocusCtx.backend.drainOldestAsyncSession();
+        }
         pwdSvc->Release();
         Expect(asyncScopeCtx.refCount() == 1 && asyncPwdCtx.refCount() == 1 &&
-               emptySelCtx.refCount() == 1 && staleCtx.refCount() == 1,
+               emptySelCtx.refCount() == 1 && staleCtx.refCount() == 1 &&
+               droppedProbeCtx.refCount() == 1 && staleFocusCtx.refCount() == 1,
                "Section 13: All InputScope mock contexts release cleanly with zero COM ref leaks");
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", tempUser.wstring().c_str());
     }
