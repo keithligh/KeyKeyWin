@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.34.0")]
-[assembly: AssemblyFileVersion("1.0.34.0")]
-[assembly: AssemblyInformationalVersion("1.0.34-win11-2026")]
+[assembly: AssemblyVersion("1.0.35.0")]
+[assembly: AssemblyFileVersion("1.0.35.0")]
+[assembly: AssemblyInformationalVersion("1.0.35-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -915,6 +915,7 @@ namespace KeyKeyPreferences
                         !customForm.SetModuleEnabledForTest("TraditionalMandarin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-cj5-hk-cin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-simplex5-hk-cin", false) ||
+                        !customForm.SetModuleEnabledForTest("BlendedMixed", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-cj-cin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-simplex-cin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-stroke5-cin", false) ||
@@ -948,6 +949,7 @@ namespace KeyKeyPreferences
                         customForm.IsModuleEnabledForTest("TraditionalMandarin") ||
                         customForm.IsModuleEnabledForTest("Generic-cj5-hk-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-simplex5-hk-cin") ||
+                        customForm.IsModuleEnabledForTest("BlendedMixed") ||
                         customForm.IsModuleEnabledForTest("Generic-cj-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-simplex-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-stroke5-cin") ||
@@ -976,6 +978,18 @@ namespace KeyKeyPreferences
                     customForm.SetCantoneseAdvancedForTest(true, true);
                     customForm.SetCantoneseSpaceModeForTest(false);
                     customForm.SetHanyuPinyinOptionsForTest("234567890", "Punctuations-cj-halfwidth-cin", true, false, false, false);
+                    if (!customForm.IsEnableEnglishTranslationSyncedForTest(false))
+                        throw new Exception("EnableEnglishTranslation should default to false across General and Cangjie/Quick tabs.");
+                    customForm.SetEnableEnglishTranslationViaCangjieMirrorForTest(true);
+                    if (!customForm.IsEnableEnglishTranslationSyncedForTest(true))
+                        throw new Exception("EnableEnglishTranslation did not synchronize from Cangjie/Quick mirror to General tab.");
+                    customForm.SetBlendedMixedCangjieGenerationForTest("5");
+                    string customEnSrc = Path.Combine(isolatedDir, "custom_en_import.txt");
+                    File.WriteAllText(customEnSrc, "# comment\nbut\t點都好,但係\nmeeting=開會,會議\n", new UTF8Encoding(false));
+                    string enErr;
+                    if (!customForm.TryStageCustomEnglishTranslationFileForTest(customEnSrc, out enErr) ||
+                        customForm.GetCustomEnglishTranslationWordCountForTest() != 2)
+                        throw new Exception("TryStageCustomEnglishTranslationFileForTest failed: " + enErr);
                     customForm.SetReverseLookupForTest("ReverseLookup-Cantonese-Yale");
                     customForm.AddUserCannedSnippetForTest("\u81EA\u8A02\u7F50\u982D", false, "user@example.com");
 
@@ -1051,10 +1065,34 @@ namespace KeyKeyPreferences
                     !supArr.Contains("Generic-simplex5-hk-cin") || !supArr.Contains("Generic-cj-cin") ||
                     !supArr.Contains("Generic-simplex-cin") || !supArr.Contains("Generic-stroke5-cin") ||
                     !supArr.Contains("HanyuPinyin") ||
+                    !supArr.Contains("BlendedMixed") ||
                     supArr.Contains("Generic-HK-cin"))
                 {
                     throw new Exception("ModulesSuppressedFromUI did not match Screenshot 1 state.");
                 }
+                if (!afterCustomSave.GetBool("EnableEnglishTranslation", false))
+                    throw new Exception("EnableEnglishTranslation=true did not persist to com.keykeywin.KeyKey.plist.");
+                var blendedDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "BlendedMixed"));
+                if (blendedDocCheck.GetString("CangjieGeneration", "") != "5")
+                    throw new Exception("BlendedMixed CangjieGeneration=5 did not persist.");
+                string customEnOnDisk = PlistStore.PathForCustomEnglishTranslation(isolatedDir);
+                if (!File.Exists(customEnOnDisk) || !File.ReadAllText(customEnOnDisk, new UTF8Encoding(false)).Contains("but\t點都好,但係"))
+                    throw new Exception("CustomEnglishTranslation.txt did not persist cleanly.");
+                string enNorm;
+                int enW, enC;
+                string enParseErr;
+                if (PlistStore.TryParseCustomEnglishTranslationBytes(Encoding.UTF8.GetBytes("123\t無效\n"), out enNorm, out enW, out enC, out enParseErr))
+                    throw new Exception("TryParseCustomEnglishTranslationBytes accepted non-ASCII-alpha key.");
+                using (var enReload = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", true))
+                {
+                    if (!enReload.IsEnableEnglishTranslationSyncedForTest(true) ||
+                        enReload.GetCustomEnglishTranslationWordCountForTest() != 2)
+                        throw new Exception("Reloaded PreferencesForm did not restore EnableEnglishTranslation / CustomEnglishTranslation state.");
+                    enReload.ClearCustomEnglishTranslationForTest();
+                    enReload.SaveSettings();
+                }
+                if (File.Exists(customEnOnDisk))
+                    throw new Exception("Clearing CustomEnglishTranslation.txt did not delete the file on disk.");
 
                 var hkPlistDoc = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "Generic-HK-cin"));
                 if (hkPlistDoc.GetInt("MaximumRadicalLength", 0) != 20 ||

@@ -1140,6 +1140,7 @@ namespace KeyKeyPreferences
                 "Generic-cj-cin",
                 "Generic-simplex5-hk-cin",
                 "Generic-cj5-hk-cin",
+                "BlendedMixed",
                 "Generic-stroke5-cin",
                 "HanyuPinyin",
                 "SmartMandarin",

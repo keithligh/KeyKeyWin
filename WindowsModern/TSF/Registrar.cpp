@@ -241,6 +241,22 @@ bool IsTsfProfileKeyPresentInRegistry(LANGID langId) {
     return false;
 }
 
+bool IsTsfTipTreeAbsentInRegistry(HKEY root) {
+    const std::wstring tipClsidPath = L"SOFTWARE\\Microsoft\\CTF\\TIP\\" + GuidToStringW(CLSID_KeyKeyTextService);
+    for (REGSAM view : {static_cast<REGSAM>(KEY_WOW64_64KEY), static_cast<REGSAM>(KEY_WOW64_32KEY)}) {
+        HKEY hKey = nullptr;
+        LONG rc = RegOpenKeyExW(root, tipClsidPath.c_str(), 0, KEY_READ | view, &hKey);
+        if (rc == ERROR_SUCCESS) {
+            RegCloseKey(hKey);
+            return false;
+        }
+        if (rc != ERROR_FILE_NOT_FOUND && rc != ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+    }
+    return true;
+}
+
 HRESULT OpenMachineClassesRoot(REGSAM samDesired, HKEY& outKey) {
     outKey = nullptr;
     // Open HKLM\SOFTWARE\Classes explicitly (never merged HKEY_CLASSES_ROOT) so a stale
@@ -463,10 +479,15 @@ HRESULT UnregisterTsfProfileAndCategories() {
         const std::vector<GUID> existingCats = QueryRegisteredCategories(catMgr);
         for (const GUID* cat : kRegisteredCategories) {
             const bool wasPresent = ContainsGuid(existingCats, *cat);
+            if (!wasPresent && IsTsfTipTreeAbsentInRegistry(HKEY_LOCAL_MACHINE)) {
+                continue;
+            }
             HRESULT catHr = catMgr->UnregisterCategory(CLSID_KeyKeyTextService, *cat, CLSID_KeyKeyTextService);
             if (FAILED(catHr) && !IsAbsentRegistrationHr(catHr) &&
                 !(!wasPresent && (catHr == E_INVALIDARG || catHr == E_FAIL))) {
-                RecordFirstFailure(firstError, catHr);
+                if (catHr == E_ACCESSDENIED || !IsTsfTipTreeAbsentInRegistry(HKEY_LOCAL_MACHINE)) {
+                    RecordFirstFailure(firstError, catHr);
+                }
             }
         }
         for (const GUID* legacyCat : kRetiredLegacyCategories) {
@@ -496,9 +517,15 @@ HRESULT UnregisterTsfProfileAndCategories() {
                 IsTsfProfileKeyPresentInRegistry(langId);
 
             HRESULT profHr = profileMgr->UnregisterProfile(CLSID_KeyKeyTextService, langId, GUID_KeyKeyProfile, 0);
-            if (FAILED(profHr) && !IsAbsentRegistrationHr(profHr) &&
-                !(!profilePresent && (profHr == E_INVALIDARG || profHr == E_FAIL))) {
-                RecordFirstFailure(firstError, profHr);
+            if (FAILED(profHr) && !IsAbsentRegistrationHr(profHr)) {
+                // On consecutive 64-bit -> 32-bit regsvr32 /u, msctf's GetProfile cache can briefly report
+                // the just-deleted TIP before UnregisterProfile returns E_FAIL/E_INVALIDARG; confirm actual
+                // HKLM registry presence before failing unless the error is E_ACCESSDENIED.
+                const bool stillPresentAfter = IsTsfProfileKeyPresentInRegistry(langId);
+                if (profHr == E_ACCESSDENIED || stillPresentAfter ||
+                    (profilePresent && profHr != E_INVALIDARG && profHr != E_FAIL)) {
+                    RecordFirstFailure(firstError, profHr);
+                }
             }
         };
         for (LANGID langId : kKeyKeyRegisteredLangIds) {
@@ -623,6 +650,11 @@ HRESULT UnregisterTextServiceServer() {
     (void)UnregisterTsfTipTreeAtRoot(HKEY_CURRENT_USER);
     if (SUCCEEDED(hrTsf)) {
         hrTsf = hrTip;
+    } else if (hrTsf != E_ACCESSDENIED && SUCCEEDED(hrTip) && IsTsfTipTreeAbsentInRegistry(HKEY_LOCAL_MACHINE)) {
+        // Consecutive 64-bit -> 32-bit unregistration can see transient msctf.dll errors after the 64-bit
+        // pass already removed HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}. When direct HKLM cleanup succeeded
+        // and both 64/32 views confirm the TIP subtree is absent, reconcile to S_OK while preserving hrCom.
+        hrTsf = S_OK;
     }
     HKEY hMachineClasses = nullptr;
     HRESULT hrCom = OpenMachineClassesRoot(KEY_READ, hMachineClasses);

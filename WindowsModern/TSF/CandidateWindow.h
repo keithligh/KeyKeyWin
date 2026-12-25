@@ -31,6 +31,7 @@ struct CandidateWindowData {
     std::string backgroundColor;
     std::string textColor;
     std::wstring headerText;
+    std::vector<std::wstring> candidateAnnotations;
 };
 
 class CandidateWindow {

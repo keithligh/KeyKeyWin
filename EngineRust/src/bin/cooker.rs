@@ -13,13 +13,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod english_lexicon;
+
 use keykey_engine::cantonese::{
     jyutping_bases_to_onset_code, split_jyutping_syllable, CANTONESE_ANCHOR_PREFIX,
     CANTONESE_KEY_PREFIX, CANTONESE_PHRASE_TONES_PREFIX, CANTONESE_REV_PREFIX,
     CANTONESE_TONED_PREFIX,
 };
 use keykey_engine::cin::CinTable;
-use keykey_engine::klm::{write_klm_file, KlmBuildInput, LexiconStore};
+use keykey_engine::klm::{write_klm_file, KlmBuildInput, LexiconStore, ENGLISH_KEY_PREFIX};
 use keykey_engine::mandarin::{
     is_single_syllable_key, is_special_lexicon_key, parse_validated_reading_qstring,
     BopomofoSyllable, KeyboardLayout,
@@ -113,7 +115,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let version = positional
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "1.0.34-win11-2026".to_string());
+        .unwrap_or_else(|| "1.0.35-win11-2026".to_string());
     let klm_out = klm_out.unwrap_or_else(|| {
         output_db
             .parent()
@@ -4835,6 +4837,14 @@ fn run() -> Result<(), String> {
         &mut unigrams,
     )?;
 
+    // Clean-room MIT Hong Kong English -> Cantonese & Traditional Chinese index (`@E:`).
+    // Built strictly AFTER all existing IME tables so prior namespaces remain 100% invariant.
+    build_english_to_hk_lexicon(
+        args.unihan_dir.as_deref(),
+        args.opencc_dir.as_deref(),
+        &mut unigrams,
+    )?;
+
     // Synthesize pure-MIT trilingual Unicode Symbol Picker categories (17 built-in + User Defined = 18)
     let canned_messages_xml = build_mit_canned_messages_xml();
 
@@ -5028,6 +5038,255 @@ fn run() -> Result<(), String> {
         verify_store.unigram_count(),
         verify_store.bigram_count(),
         verify_store.version()
+    );
+    Ok(())
+}
+
+fn strip_parenthetical_glosses(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_english_gloss_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "a" | "an"
+            | "the"
+            | "of"
+            | "in"
+            | "on"
+            | "at"
+            | "by"
+            | "to"
+            | "as"
+            | "is"
+            | "it"
+            | "be"
+            | "or"
+            | "etc"
+            | "one"
+            | "used"
+            | "same"
+            | "form"
+            | "kind"
+            | "type"
+            | "name"
+    )
+}
+
+fn build_english_to_hk_lexicon(
+    unihan_dir: Option<&Path>,
+    opencc_dir: Option<&Path>,
+    unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
+) -> Result<(), String> {
+    let mut curated_groups = 0usize;
+    let mut curated_rows = 0usize;
+    let mut curated_keys: HashSet<String> = HashSet::new();
+
+    // 1. Authoritative clean-room MIT Hong Kong English -> Cantonese & Traditional Chinese table.
+    //    Scored strictly higher (-1.10..-2.80) than single-char Unihan fallback glosses.
+    for &(raw_en, cands) in english_lexicon::curated_english_to_hk_entries() {
+        let key_en = raw_en.trim().to_ascii_lowercase();
+        if key_en.is_empty() || !key_en.bytes().all(|b| b.is_ascii_lowercase()) {
+            continue;
+        }
+        let q = format!("{ENGLISH_KEY_PREFIX}{key_en}");
+        let bucket = unigrams.entry(q).or_default();
+        if curated_keys.insert(key_en) {
+            curated_groups += 1;
+        }
+        for (idx, &cand) in cands.iter().enumerate() {
+            if cand.is_empty() {
+                continue;
+            }
+            let prob = (-1.10f32 - (idx as f32) * 0.09f32).max(-2.80f32);
+            let entry = bucket.entry(cand.to_string()).or_insert((prob, 0.0));
+            if prob > entry.0 {
+                entry.0 = prob;
+            }
+            curated_rows += 1;
+        }
+    }
+
+    // 2. Strictly filtered Unihan_Readings.txt `kDefinition` (Unicode-3.0, already pinned),
+    //    normalized to Hong Kong standard glyphs via OpenCC HKVariants (Apache-2.0).
+    //    Noise floor: common BMP chars (U+4E00..=U+9FFF) present in Cantonese `@C:` with prob >= -5.60,
+    //    stripping parentheticals & archaic/onomatopoeia/toponym clauses, single clean ASCII words only.
+    let mut common_char_prob: HashMap<char, f32> = HashMap::new();
+    for (q, vals) in unigrams.iter() {
+        if !q.starts_with(CANTONESE_KEY_PREFIX) {
+            continue;
+        }
+        for (cur, &(p, _)) in vals {
+            let mut it = cur.chars();
+            if let (Some(ch), None) = (it.next(), it.next()) {
+                let u = ch as u32;
+                if (0x4E00..=0x9FFF).contains(&u) && p >= -5.60 {
+                    let e = common_char_prob.entry(ch).or_insert(p);
+                    if p > *e {
+                        *e = p;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hk_char_map: HashMap<char, char> = HashMap::new();
+    if let Some(occ_dir) = opencc_dir {
+        let hk_var_path = occ_dir.join("HKVariants.txt");
+        if hk_var_path.is_file() {
+            if let Ok(txt) = fs::read_to_string(&hk_var_path) {
+                for line in txt.lines() {
+                    let mut cols = line.split('\t');
+                    let (Some(src), Some(dsts)) = (cols.next(), cols.next()) else {
+                        continue;
+                    };
+                    let mut sit = src.chars();
+                    let Some(sc) = sit.next() else { continue };
+                    if sit.next().is_some() {
+                        continue;
+                    }
+                    if let Some(first_dst) = dsts.split_whitespace().next() {
+                        let mut dit = first_dst.chars();
+                        if let (Some(dc), None) = (dit.next(), dit.next()) {
+                            hk_char_map.insert(sc, dc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Preserve explicit HK EDB standard glyph overrides consistent with `build_edb_hanyu_pinyin_corpus`.
+    hk_char_map.insert('裡', '裏');
+    hk_char_map.insert('衛', '衞');
+    hk_char_map.insert('麵', '麪');
+
+    let mut unihan_cands: HashMap<String, Vec<(String, f32)>> = HashMap::new();
+    if let Some(udir) = unihan_dir {
+        let readings_path = udir.join("Unihan_Readings.txt");
+        if readings_path.is_file() {
+            let text = fs::read_to_string(&readings_path)
+                .map_err(|e| format!("read Unihan_Readings.txt for @E: {e}"))?;
+            for line in text.lines() {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let mut cols = line.split('\t');
+                let (Some(cp_s), Some(field), Some(val)) = (cols.next(), cols.next(), cols.next())
+                else {
+                    continue;
+                };
+                if field != "kDefinition" {
+                    continue;
+                }
+                let Some(raw_ch) = parse_unihan_codepoint(cp_s) else {
+                    continue;
+                };
+                let hk_ch = hk_char_map.get(&raw_ch).copied().unwrap_or(raw_ch);
+                let Some(&c_prob) = common_char_prob
+                    .get(&hk_ch)
+                    .or_else(|| common_char_prob.get(&raw_ch))
+                else {
+                    continue;
+                };
+                let cleaned = strip_parenthetical_glosses(val);
+                let mut seen_words: HashSet<String> = HashSet::new();
+                for (clause_idx, raw_clause) in cleaned.split(&[';', ','][..]).enumerate() {
+                    let lc = raw_clause.trim().to_ascii_lowercase();
+                    if lc.is_empty() {
+                        continue;
+                    }
+                    if lc.contains("sound of")
+                        || lc.contains("used in")
+                        || lc.contains("surname")
+                        || lc.contains("name of")
+                        || lc.contains("county in")
+                        || lc.contains("river in")
+                        || lc.contains("mountain in")
+                        || lc.contains("state in")
+                        || lc.contains("ancient")
+                        || lc.contains("archaic")
+                        || lc.contains("variant")
+                        || lc.contains("radical")
+                        || lc.contains("dialect")
+                        || lc.contains("classical")
+                        || lc.contains("dynasty")
+                        || lc.contains("see u+")
+                    {
+                        continue;
+                    }
+                    let stripped = lc
+                        .strip_prefix("to ")
+                        .or_else(|| lc.strip_prefix("a "))
+                        .or_else(|| lc.strip_prefix("an "))
+                        .or_else(|| lc.strip_prefix("the "))
+                        .unwrap_or(&lc)
+                        .trim();
+                    if stripped.len() < 2
+                        || stripped.len() > 20
+                        || !stripped.bytes().all(|b| b.is_ascii_lowercase())
+                        || is_english_gloss_stopword(stripped)
+                    {
+                        continue;
+                    }
+                    if !seen_words.insert(stripped.to_string()) {
+                        continue;
+                    }
+                    let score = -3.40f32
+                        + (c_prob.clamp(-5.60, -1.00) * 0.25f32)
+                        - ((clause_idx.min(4) as f32) * 0.12f32);
+                    unihan_cands
+                        .entry(stripped.to_string())
+                        .or_default()
+                        .push((hk_ch.to_string(), score));
+                }
+            }
+        }
+    }
+
+    let mut unihan_groups = 0usize;
+    let mut unihan_rows = 0usize;
+    for (en_word, mut items) in unihan_cands {
+        items.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let q = format!("{ENGLISH_KEY_PREFIX}{en_word}");
+        let is_new_group = !unigrams.contains_key(&q);
+        let bucket = unigrams.entry(q).or_default();
+        let mut added = 0usize;
+        for (ch_str, score) in items {
+            if added >= 12 {
+                break;
+            }
+            if !bucket.contains_key(&ch_str) {
+                bucket.insert(ch_str, (score, 0.0));
+                added += 1;
+                unihan_rows += 1;
+            }
+        }
+        if is_new_group && added > 0 {
+            unihan_groups += 1;
+        }
+    }
+
+    println!(
+        "[KeyKeyDbCooker] Built clean-room MIT HK English->Cantonese/TC index (@E:): curated={} keys ({} rows), unihan_extra={} keys ({} rows), total_keys={}",
+        curated_groups,
+        curated_rows,
+        unihan_groups,
+        unihan_rows,
+        curated_groups + unihan_groups
     );
     Ok(())
 }

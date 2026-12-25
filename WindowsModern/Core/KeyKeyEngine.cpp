@@ -159,6 +159,15 @@ KeyKeyStepResult DecodeStepSnapshot(KkBytes raw) {
         res.candidateInControl = inCtrl;
     }
     r.readWide(res.candidateHeader);
+    uint32_t annCount = 0;
+    if (r.readU32(annCount)) {
+        res.candidateAnnotations.reserve(annCount);
+        for (uint32_t i = 0; i < annCount; ++i) {
+            std::wstring ann;
+            if (!r.readWide(ann)) break;
+            res.candidateAnnotations.push_back(std::move(ann));
+        }
+    }
     return res;
 }
 

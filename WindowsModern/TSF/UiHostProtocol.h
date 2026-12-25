@@ -165,6 +165,17 @@ public:
         writeWString(data.headerText);
     }
 
+    // Optional trailing UpdateCandidate tail (written after useInputBufferAnchor)
+    // preserving bi-directional wire compatibility with pre-reboot v2 TSF/UIHost peers.
+    void writeCandidateAnnotationsTail(const CandidateWindowData& data) {
+        const uint32_t annCount = static_cast<uint32_t>(
+            (std::min)(data.candidateAnnotations.size(), static_cast<size_t>(kUiHostMaxListItems)));
+        writeU32(annCount);
+        for (uint32_t i = 0; i < annCount; ++i) {
+            writeWString(data.candidateAnnotations[i]);
+        }
+    }
+
     void writeFloatingBarState(const FloatingBarState& st) {
         writeWString(st.imDisplayName);
         writeWString(st.badgeGlyph);
@@ -368,6 +379,26 @@ public:
         out.pageCount = pageCnt;
         out.fontSizePt = fontPt;
         out.maxWorkWidthPx = maxWork;
+        return true;
+    }
+
+    // Optional trailing UpdateCandidate tail (read after useInputBufferAnchor)
+    // preserving bi-directional wire compatibility with pre-reboot v2 TSF/UIHost peers.
+    bool readCandidateAnnotationsTail(CandidateWindowData& out) {
+        out.candidateAnnotations.clear();
+        if (remaining() == 0) {
+            return true;
+        }
+        uint32_t annCount = 0;
+        if (!readU32(annCount) || annCount > kUiHostMaxListItems) {
+            return false;
+        }
+        out.candidateAnnotations.resize(annCount);
+        for (uint32_t i = 0; i < annCount; ++i) {
+            if (!readWString(out.candidateAnnotations[i])) {
+                return false;
+            }
+        }
         return true;
     }
 

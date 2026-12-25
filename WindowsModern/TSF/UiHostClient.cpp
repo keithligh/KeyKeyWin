@@ -262,6 +262,7 @@ bool UiHostClient::sendUpdateCandidate(const CandidateWindowData& data,
     w.writeCandidateData(data);
     w.writeRect(caretRect);
     w.writeBool(useInputBufferAnchor);
+    w.writeCandidateAnnotationsTail(data);
     return sendPacket(w);
 }
 

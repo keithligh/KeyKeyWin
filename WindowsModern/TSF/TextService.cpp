@@ -4320,6 +4320,7 @@ void KeyKeyTextService::updateCandidatePresentation(const KeyKeyStepResult& resu
     data.horizontal = result.candidateHorizontal;
     data.inControl = result.candidateInControl;
     data.headerText = result.candidateHeader;
+    data.candidateAnnotations = result.candidateAnnotations;
     if (m_runtime) {
         auto appearance = m_runtime->appearanceSettings();
         data.fontSizePt = appearance.candidateFontSize;
@@ -4626,6 +4627,9 @@ std::wstring KeyKeyTextService::currentModeBadgeGlyph() const {
     std::string im = m_runtime->primaryInputMethod();
     if (im == "SmartCantonese") {
         return L"\u7CB5";
+    }
+    if (im == "BlendedMixed") {
+        return L"\u6DF7";
     }
     if (im == "Generic-Relaxhk-cin") {
         return L"\u9B06";

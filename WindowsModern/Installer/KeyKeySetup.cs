@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.34.0")]
-[assembly: AssemblyFileVersion("1.0.34.0")]
-[assembly: AssemblyInformationalVersion("1.0.34-win11-2026")]
+[assembly: AssemblyVersion("1.0.35.0")]
+[assembly: AssemblyFileVersion("1.0.35.0")]
+[assembly: AssemblyInformationalVersion("1.0.35-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.0.34";
+        public const string ReleaseVersion = "1.0.35";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -1912,6 +1912,21 @@ namespace KeyKeyInstaller
                         throw new Exception("Upgrade SetupWizardForm did not preserve HanyuPinyin PrimaryInputMethod: im=" + pIm);
                 }
 
+                // Verify upgrade preserves existing BlendedMixed selection cleanly
+                string upgMixAppData = Path.Combine(isolatedDir, "upgrade_blended_appdata");
+                string upgMixKeyKey = Path.Combine(upgMixAppData, "KeyKey");
+                Directory.CreateDirectory(upgMixKeyKey);
+                var upgMixGen = new PlistDocument();
+                upgMixGen.SetString("PrimaryInputMethod", "BlendedMixed");
+                PlistStore.SaveAtomic(PlistStore.PathForModule(upgMixKeyKey), upgMixGen);
+                using (var upgMixWiz = new SetupWizardForm(isolatedDir, "S-1-5-21-0", upgMixAppData, "zh-HK", 1.0f))
+                {
+                    string mIm, mScheme, mTheme;
+                    upgMixWiz.GetResolvedPersonalizationForTest(out mIm, out mScheme, out mTheme);
+                    if (mIm != "BlendedMixed")
+                        throw new Exception("Upgrade SetupWizardForm did not preserve BlendedMixed PrimaryInputMethod: im=" + mIm);
+                }
+
                 // 7. Verify SanitizeInstalledVersion and upgrade-mode 1-click Step 0 state
                 if (SanitizeInstalledVersion("v1.0.2") != "1.0.2" ||
                     SanitizeInstalledVersion(" 1.0.3 ") != "1.0.3" ||
@@ -2703,6 +2718,7 @@ namespace KeyKeyInstaller
             private RadioButton _rbCj5;
             private RadioButton _rbQuick3;
             private RadioButton _rbCj3;
+            private RadioButton _rbBlendedMixed;
             private RadioButton _rbStroke5;
             private RadioButton _rbBpmf;
             private RadioButton _rbHanyuPinyin;
@@ -2865,6 +2881,7 @@ namespace KeyKeyInstaller
                         _rbCj3.Checked = false;
                         _rbQuick5.Checked = false;
                         _rbCj5.Checked = false;
+                        _rbBlendedMixed.Checked = false;
                         _rbStroke5.Checked = false;
                         _rbBpmf.Checked = false;
                         _rbHanyuPinyin.Checked = false;
@@ -2903,6 +2920,8 @@ namespace KeyKeyInstaller
                             _rbQuick5.Checked = true;
                         else if (string.Equals(existingIm, "Generic-cj5-hk-cin", StringComparison.Ordinal))
                             _rbCj5.Checked = true;
+                        else if (string.Equals(existingIm, "BlendedMixed", StringComparison.Ordinal))
+                            _rbBlendedMixed.Checked = true;
                         else if (string.Equals(existingIm, "Generic-stroke5-cin", StringComparison.Ordinal))
                             _rbStroke5.Checked = true;
                         else if (string.Equals(existingIm, "HanyuPinyin", StringComparison.Ordinal))
@@ -2973,6 +2992,7 @@ namespace KeyKeyInstaller
                     else if (_rbCj3.Checked) { primaryIm = "Generic-cj-cin"; cantoScheme = ""; }
                     else if (_rbQuick5.Checked) { primaryIm = "Generic-simplex5-hk-cin"; cantoScheme = ""; }
                     else if (_rbCj5.Checked) { primaryIm = "Generic-cj5-hk-cin"; cantoScheme = ""; }
+                    else if (_rbBlendedMixed.Checked) { primaryIm = "BlendedMixed"; cantoScheme = ""; }
                     else if (_rbStroke5.Checked) { primaryIm = "Generic-stroke5-cin"; cantoScheme = ""; }
                     else if (_rbHanyuPinyin.Checked) { primaryIm = "HanyuPinyin"; cantoScheme = ""; }
                     else if (_rbBpmf.Checked) { primaryIm = "SmartMandarin"; cantoScheme = ""; }
@@ -3005,12 +3025,11 @@ namespace KeyKeyInstaller
             internal bool IsHanyuPinyinAheadOfJyutpingForTest()
             {
                 var grid = _rbHanyuPinyin != null ? (_rbHanyuPinyin.Parent as TableLayoutPanel) : null;
-                return grid != null &&
-                       _rbJyutping != null &&
-                       grid.GetRow(_rbHanyuPinyin) == 5 &&
-                       grid.GetColumn(_rbHanyuPinyin) == 0 &&
-                       grid.GetRow(_rbJyutping) == 5 &&
-                       grid.GetColumn(_rbJyutping) == 1;
+                if (grid == null || _rbJyutping == null || _rbBlendedMixed == null) return false;
+                int pyOrder = grid.GetRow(_rbHanyuPinyin) * 2 + grid.GetColumn(_rbHanyuPinyin);
+                int jpOrder = grid.GetRow(_rbJyutping) * 2 + grid.GetColumn(_rbJyutping);
+                int mixOrder = grid.GetRow(_rbBlendedMixed) * 2 + grid.GetColumn(_rbBlendedMixed);
+                return mixOrder < jpOrder && pyOrder < jpOrder && jpOrder == 12;
             }
 
             private string T(string hk, string cn, string en)
@@ -3061,7 +3080,7 @@ namespace KeyKeyInstaller
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MaximizeBox = false;
                 StartPosition = FormStartPosition.CenterScreen;
-                ClientSize = WinFormsDpiHelper.ClampClientSizeToWorkingArea(this, SSize(700, 568), _scale, _testDpiScale.HasValue);
+                ClientSize = WinFormsDpiHelper.ClampClientSizeToWorkingArea(this, SSize(728, 604), _scale, _testDpiScale.HasValue);
                 BackColor = Color.FromArgb(248, 250, 252);
 
                 _appIcon = WinFormsDpiHelper.LoadAppIcon(typeof(WinFormsDpiHelper).Assembly);
@@ -3287,9 +3306,10 @@ namespace KeyKeyInstaller
                 pStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
                 _grpIm = new WinFormsDpiHelper.WidthAwareGroupBox { Dock = DockStyle.Top, AutoSize = true, Padding = SPad(12, 8, 12, 10), Margin = SPad(0, 0, 0, 10) };
-                var imGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 6 };
+                var imGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 7 };
                 imGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
                 imGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+                imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -3304,6 +3324,7 @@ namespace KeyKeyInstaller
                 _rbCj5 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbQuick3 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbCj3 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
+                _rbBlendedMixed = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbStroke5 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbBpmf = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbHanyuPinyin = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
@@ -3316,7 +3337,7 @@ namespace KeyKeyInstaller
                         _userChangedIm = true;
                     }
                 };
-                foreach (var rb in new[] { _rbNewYale, _rbNewYaleCin, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
+                foreach (var rb in new[] { _rbNewYale, _rbNewYaleCin, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbBlendedMixed, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
                 {
                     rb.CheckedChanged += onImRadioChanged;
                 }
@@ -3328,10 +3349,11 @@ namespace KeyKeyInstaller
                 imGrid.Controls.Add(_rbCj3, 1, 2);
                 imGrid.Controls.Add(_rbQuick5, 0, 3);
                 imGrid.Controls.Add(_rbCj5, 1, 3);
-                imGrid.Controls.Add(_rbStroke5, 0, 4);
-                imGrid.Controls.Add(_rbBpmf, 1, 4);
-                imGrid.Controls.Add(_rbHanyuPinyin, 0, 5);
-                imGrid.Controls.Add(_rbJyutping, 1, 5);
+                imGrid.Controls.Add(_rbBlendedMixed, 0, 4);
+                imGrid.Controls.Add(_rbStroke5, 1, 4);
+                imGrid.Controls.Add(_rbBpmf, 0, 5);
+                imGrid.Controls.Add(_rbHanyuPinyin, 1, 5);
+                imGrid.Controls.Add(_rbJyutping, 0, 6);
                 _grpIm.Controls.Add(imGrid);
                 pStack.Controls.Add(_grpIm, 0, 0);
 
@@ -3548,6 +3570,7 @@ namespace KeyKeyInstaller
                 _rbCj3.Text = T("倉頡三代（經典 KeyKey）", "仓颉三代（经典 KeyKey）", "Cangjie 3 (Classic KeyKey)");
                 _rbQuick5.Text = T("速成五代（香港，預設常用字置頂）", "速成五代（香港，默认常用字置顶）", "Quick 5 (HK, MRU enabled)");
                 _rbCj5.Text = T("倉頡五代（香港字形）", "仓颉五代（香港字形）", "Cangjie 5 (HK glyphs)");
+                _rbBlendedMixed.Text = T("混合輸入（倉頡＋粵語＋英譯）", "混合输入（仓颉＋粤语＋英译）", "Mixed (Cangjie + Cantonese + EN)");
                 _rbStroke5.Text = T("五筆畫（hspnz / wsadz / jkluio）", "五笔画（hspnz / wsadz / jkluio）", "5-Stroke (hspnz / wsadz / jkluio)");
                 _rbBpmf.Text = T("好打注音 (Smart Phonetic)", "好打注音 (Smart Phonetic)", "Smart Bopomofo Phonetic");
                 _rbHanyuPinyin.Text = T("漢語拼音（普通話繁體）", "汉语拼音（普通话繁体）", "Hanyu Pinyin (Traditional)");

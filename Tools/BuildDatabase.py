@@ -658,6 +658,33 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
         ).fetchone()[0]
         if lu_has_green != 0:
             raise RuntimeError("EDB HanyuPinyin @P:lu must NOT contain '綠' (strict ü=v rule)")
+        en_count = cur.execute(
+            "SELECT COUNT(DISTINCT qstring) FROM unigrams WHERE qstring LIKE '@E:%'"
+        ).fetchone()[0]
+        min_en_keys = 350 if from_source_only else 2000
+        if en_count < min_en_keys:
+            raise RuntimeError(
+                f"Cooked lexicon missing @E: English->HK index: got {en_count} keys (expected >= {min_en_keys})"
+            )
+        for en_q, expected_top in (
+            ("@E:but", "但係"),
+            ("@E:sometimes", "有時"),
+            ("@E:forget", "唔記得"),
+            ("@E:remember", "記得"),
+            ("@E:english", "英文"),
+            ("@E:help", "幫"),
+            ("@E:bread", "麪包"),
+            ("@E:estate", "屋邨"),
+            ("@E:lift", "𨋢"),
+        ):
+            top = cur.execute(
+                "SELECT current FROM unigrams WHERE qstring = ? ORDER BY probability DESC LIMIT 1",
+                (en_q,),
+            ).fetchone()
+            if not top or top[0] != expected_top:
+                raise RuntimeError(
+                    f"English->HK {en_q} #1 must be {expected_top!r}, got {top}"
+                )
         ver = cur.execute("SELECT value FROM cooked_information WHERE key = 'version'").fetchone()
         if not ver or not ver[0]:
             raise RuntimeError("Missing version in cooked_information")
@@ -700,7 +727,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Output path for KeyKey.db")
     parser.add_argument("--klm-output", default=None, help="Output path for KeyKeyLexicon.klm")
     parser.add_argument("--cache-dir", default=None, help="Cache directory for pinned corpus artifacts")
-    parser.add_argument("--version", default="1.0.34-win11-2026", help="Cooked lexicon version string")
+    parser.add_argument("--version", default="1.0.35-win11-2026", help="Cooked lexicon version string")
     parser.add_argument("--from-source-only", action="store_true", help="Skip network corpus; cook strictly from built-in MIT fallback tables")
     args = parser.parse_args()
 

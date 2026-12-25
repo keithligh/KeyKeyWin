@@ -6476,6 +6476,48 @@ namespace KeyKeyWinNative
             }
         }
 
+        internal static bool ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(
+            int exitCode,
+            bool bitnessComClsidExists,
+            bool tipTreeExists64,
+            bool tipTreeExists32)
+        {
+            return exitCode == 5 && !bitnessComClsidExists && !tipTreeExists64 && !tipTreeExists32;
+        }
+
+        private static bool IsTsfBitnessAlreadyUnregisteredInRegistry(RegistryView view, string clsidStr)
+        {
+            try
+            {
+                bool comExists = false;
+                using (RegistryKey hklmView = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+                using (RegistryKey clsidKey = hklmView.OpenSubKey(@"SOFTWARE\Classes\CLSID\" + clsidStr, false))
+                {
+                    comExists = (clsidKey != null);
+                }
+
+                bool tip64Exists = false;
+                using (RegistryKey hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (RegistryKey tipKey = hklm64.OpenSubKey(@"SOFTWARE\Microsoft\CTF\TIP\" + clsidStr, false))
+                {
+                    tip64Exists = (tipKey != null);
+                }
+
+                bool tip32Exists = false;
+                using (RegistryKey hklm32 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
+                using (RegistryKey tipKey = hklm32.OpenSubKey(@"SOFTWARE\Microsoft\CTF\TIP\" + clsidStr, false))
+                {
+                    tip32Exists = (tipKey != null);
+                }
+
+                return ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(5, comExists, tip64Exists, tip32Exists);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static UninstallMachineResult UninstallMachinePackageCore(
             string installDir,
             bool explicitInstallDir,
@@ -6538,7 +6580,7 @@ namespace KeyKeyWinNative
                 {
                     string regOut;
                     int rc = RunSystemTool(regsvr64, "/s /u " + QuoteCommandLineArg(dll64List[i]), out regOut);
-                    if (rc != 0)
+                    if (rc != 0 && !(rc == 5 && IsTsfBitnessAlreadyUnregisteredInRegistry(RegistryView.Registry64, TipClsidStr)))
                     {
                         throw new InvalidOperationException(
                             "Failed to unregister 64-bit TSF DLL '" + dll64List[i] +
@@ -6558,7 +6600,7 @@ namespace KeyKeyWinNative
                     }
                     string regOut;
                     int rc = RunSystemTool(regsvr32, "/s /u " + QuoteCommandLineArg(dll32List[i]), out regOut);
-                    if (rc != 0)
+                    if (rc != 0 && !(rc == 5 && IsTsfBitnessAlreadyUnregisteredInRegistry(RegistryView.Registry32, TipClsidStr)))
                     {
                         throw new InvalidOperationException(
                             "Failed to unregister 32-bit TSF DLL '" + dll32List[i] +

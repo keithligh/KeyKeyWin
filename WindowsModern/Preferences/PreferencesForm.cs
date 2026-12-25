@@ -24,6 +24,7 @@ namespace KeyKeyPreferences
 
         private PlistDocument _generalDoc;
         private PlistDocument _cantoneseDoc;
+        private PlistDocument _blendedMixedDoc;
         private PlistDocument _pinyinDoc;
         private PlistDocument _smartDoc;
         private PlistDocument _tradDoc;
@@ -84,6 +85,16 @@ namespace KeyKeyPreferences
         private bool _customAssocHasFileOnDisk;
         private bool _customAssocDirty;
         private bool _syncingAssociatedPhrase;
+        private CheckBox _chkEnableEnglishTranslation;
+        private Button _btnImportCustomEnglish;
+        private Button _btnClearCustomEnglish;
+        private Label _lblCustomEnglishStatus;
+        private string _pendingCustomEnglishText = string.Empty;
+        private int _pendingCustomEnglishWordCount;
+        private int _pendingCustomEnglishCandCount;
+        private bool _customEnglishHasFileOnDisk;
+        private bool _customEnglishDirty;
+        private bool _syncingEnglishTranslation;
         private bool _populatingModules;
 
         // Cantonese controls
@@ -147,6 +158,8 @@ namespace KeyKeyPreferences
         private Button _btnCjImportCustomAssoc;
         private Button _btnCjClearCustomAssoc;
         private Label _lblCjCustomAssocStatus;
+        private ComboBox _cmbBlendedCjGen;
+        private CheckBox _chkCjSimplexEnableEnglishTranslation;
         private bool _loadingCjSimplex;
 
         // Generic tab controls (Screenshot 2)
@@ -618,6 +631,7 @@ namespace KeyKeyPreferences
         {
             _generalDoc = PlistStore.Load(PlistStore.PathForModule(_userDir));
             _cantoneseDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "SmartCantonese"));
+            _blendedMixedDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "BlendedMixed"));
             _pinyinDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "HanyuPinyin"));
             _smartDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "SmartMandarin"));
             _tradDoc = PlistStore.Load(PlistStore.PathForModule(_userDir, "TraditionalMandarin"));
@@ -1624,6 +1638,7 @@ namespace KeyKeyPreferences
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexPunctStyle, _dpiScale, 260, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexCharSet, _dpiScale, 280, 480, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCjSimplexAssociatedPhraseMode, _dpiScale, 220, 420, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbBlendedCjGen, _dpiScale, 220, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbGenPunctStyle, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCandOrientation, _dpiScale, 240, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbTheme, _dpiScale, 240, 420, Font, g);
@@ -1917,6 +1932,38 @@ namespace KeyKeyPreferences
                 basicGrid,
                 T("自訂聯想詞表：", "自定义联想词表：", "Custom Phrase Table:"),
                 BuildCustomAssociatedPhraseRow(out _btnImportCustomAssoc, out _btnClearCustomAssoc, out _lblCustomAssocStatus));
+
+            _chkEnableEnglishTranslation = new CheckBox
+            {
+                Text = T(
+                    "啟用英譯中／粵候選（所有英文字母輸入法適用，不含注音）",
+                    "启用英译中／粤候选（所有英文字母输入法适用，不含注音）",
+                    "Enable English-to-Cantonese/Chinese translation (Latin-key IMEs; excludes Bopomofo)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            _chkEnableEnglishTranslation.CheckedChanged += (s, e) =>
+            {
+                if (_syncingEnglishTranslation) return;
+                _syncingEnglishTranslation = true;
+                try
+                {
+                    if (_chkCjSimplexEnableEnglishTranslation != null &&
+                        _chkCjSimplexEnableEnglishTranslation.Checked != _chkEnableEnglishTranslation.Checked)
+                    {
+                        _chkCjSimplexEnableEnglishTranslation.Checked = _chkEnableEnglishTranslation.Checked;
+                    }
+                }
+                finally
+                {
+                    _syncingEnglishTranslation = false;
+                }
+            };
+            AddRow(basicGrid, null, _chkEnableEnglishTranslation);
+            AddRow(
+                basicGrid,
+                T("自訂英譯詞表：", "自定义英译词表：", "Custom English Table:"),
+                BuildCustomEnglishTranslationRow(out _btnImportCustomEnglish, out _btnClearCustomEnglish, out _lblCustomEnglishStatus));
 
             grpBasic.Controls.Add(basicGrid);
             stack.Controls.Add(grpBasic, 0, 1);
@@ -2343,9 +2390,10 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 5
+                RowCount = 6
             });
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2612,6 +2660,55 @@ namespace KeyKeyPreferences
             _grpSimplex.Controls.Add(simGrid);
             stack.Controls.Add(_grpSimplex, 0, 3);
 
+            var grpBlended = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            {
+                Text = T("混合輸入（倉頡＋粵語＋英譯）與英譯選項", "混合输入（仓颉＋粤语＋英译）与英译选项", "Mixed Input (Cangjie + Cantonese + EN) && English Translation"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Padding = SPad(10, 6, 10, 10),
+                Margin = SPad(2, 0, 2, 10)
+            });
+            var blendedGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
+            blendedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            blendedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            _cmbBlendedCjGen = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(260) };
+            _cmbBlendedCjGen.Items.AddRange(new object[]
+            {
+                new KeyValuePair<string, string>("3", T("倉頡三代（預設，經典字碼）", "仓颉三代（默认，经典字码）", "Cangjie 3 (Default, Classic)")),
+                new KeyValuePair<string, string>("5", T("倉頡五代（香港字形）", "仓颉五代（香港字形）", "Cangjie 5 (Hong Kong)"))
+            });
+            _cmbBlendedCjGen.DisplayMember = "Value";
+            AddRow(blendedGrid, T("混合輸入倉頡字碼：", "混合输入仓颉字码：", "Mixed Cangjie Table:"), _cmbBlendedCjGen);
+
+            _chkCjSimplexEnableEnglishTranslation = new CheckBox
+            {
+                Text = T("啟用英譯中／粵候選（所有英文字母輸入法適用，不含注音）", "启用英译中／粤候选（所有英文字母输入法适用，不含注音）", "Enable English-to-Cantonese/Chinese translation (Latin-key IMEs)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            _chkCjSimplexEnableEnglishTranslation.CheckedChanged += (s, e) =>
+            {
+                if (_syncingEnglishTranslation) return;
+                _syncingEnglishTranslation = true;
+                try
+                {
+                    if (_chkEnableEnglishTranslation != null &&
+                        _chkEnableEnglishTranslation.Checked != _chkCjSimplexEnableEnglishTranslation.Checked)
+                    {
+                        _chkEnableEnglishTranslation.Checked = _chkCjSimplexEnableEnglishTranslation.Checked;
+                    }
+                }
+                finally
+                {
+                    _syncingEnglishTranslation = false;
+                }
+            };
+            AddRow(blendedGrid, null, _chkCjSimplexEnableEnglishTranslation);
+
+            grpBlended.Controls.Add(blendedGrid);
+            stack.Controls.Add(grpBlended, 0, 4);
+
             var lnkGeneric = new LinkLabel
             {
                 Text = T("在「通用」分頁管理五筆畫與自訂 .cin 表格 →", "在“通用”分页管理五笔画与自定义 .cin 码表 →", "Configure 5-Stroke & custom .cin tables in Generic →"),
@@ -2621,7 +2718,7 @@ namespace KeyKeyPreferences
                 Margin = SPad(4, 2, 4, 4)
             };
             lnkGeneric.LinkClicked += (s, e) => SelectPage(_tabGeneric);
-            stack.Controls.Add(lnkGeneric, 0, 4);
+            stack.Controls.Add(lnkGeneric, 0, 5);
 
             page.Controls.Add(stack);
             return page;
@@ -2811,6 +2908,175 @@ namespace KeyKeyPreferences
             _customAssocHasFileOnDisk = false;
             _customAssocDirty = true;
             RefreshAssociatedPhraseControlsState();
+            MarkDirty();
+        }
+
+        private FlowLayoutPanel BuildCustomEnglishTranslationRow(out Button btnImport, out Button btnClear, out Label lblStatus)
+        {
+            var flow = SuspendBox(new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+
+            btnImport = new Button
+            {
+                Text = T("匯入詞表...", "导入词表...", "Import..."),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = SSize(72, 26),
+                Padding = SPad(6, 1, 6, 1),
+                UseMnemonic = false,
+                Margin = SPad(0, 1, 6, 1)
+            };
+            btnImport.Click += (s, e) => ImportCustomEnglishTranslationInteractive();
+
+            btnClear = new Button
+            {
+                Text = T("重設", "重置", "Reset"),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = SSize(60, 26),
+                Padding = SPad(6, 1, 6, 1),
+                UseMnemonic = false,
+                Margin = SPad(0, 1, 6, 1)
+            };
+            btnClear.Click += (s, e) => ClearCustomEnglishTranslationInteractive();
+
+            lblStatus = new Label
+            {
+                Text = T("未設定（使用內建英譯詞庫）", "未设置（使用内置英译词库）", "None (built-in English lexicon)"),
+                AutoSize = true,
+                UseMnemonic = false,
+                ForeColor = SystemColors.GrayText,
+                Margin = SPad(2, 5, 2, 2)
+            };
+
+            flow.Controls.Add(btnImport);
+            flow.Controls.Add(btnClear);
+            flow.Controls.Add(lblStatus);
+            return flow;
+        }
+
+        private void RefreshCustomEnglishTranslationControlsState()
+        {
+            bool hasCustom = _pendingCustomEnglishWordCount > 0 && !string.IsNullOrEmpty(_pendingCustomEnglishText);
+            bool canClear = hasCustom || _customEnglishHasFileOnDisk;
+
+            if (_btnImportCustomEnglish != null) _btnImportCustomEnglish.Enabled = true;
+            if (_btnClearCustomEnglish != null) _btnClearCustomEnglish.Enabled = canClear;
+
+            string statusText;
+            if (hasCustom)
+            {
+                statusText = T(
+                    "已載入 " + _pendingCustomEnglishWordCount + " 個英文詞（" + _pendingCustomEnglishCandCount + " 組譯詞，優先套用）",
+                    "已加载 " + _pendingCustomEnglishWordCount + " 个英文词（" + _pendingCustomEnglishCandCount + " 组译词，优先套用）",
+                    _pendingCustomEnglishWordCount + " words (" + _pendingCustomEnglishCandCount + " entries, top priority)");
+            }
+            else if (_customEnglishHasFileOnDisk)
+            {
+                statusText = T(
+                    "偵測到格式無效的自訂檔（可重設）",
+                    "检测到格式无效的自定义文件（可重置）",
+                    "Invalid custom file on disk (can reset)");
+            }
+            else
+            {
+                statusText = T("未設定（使用內建英譯詞庫）", "未设置（使用内置英译词库）", "None (built-in English lexicon)");
+            }
+
+            if (_lblCustomEnglishStatus != null) _lblCustomEnglishStatus.Text = statusText;
+        }
+
+        private bool TryStageCustomEnglishTranslationFromFile(string sourcePath, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            {
+                error = T("找不到指定的自訂英譯詞表檔案。", "找不到指定的自定义英译词表文件。", "Selected custom English translation file was not found.");
+                return false;
+            }
+            byte[] bytes;
+            try
+            {
+                FileInfo fi = new FileInfo(sourcePath);
+                if (fi.Length > PlistStore.CustomEnglishTranslationMaxBytes)
+                {
+                    error = T("檔案超過 4 MiB 上限。", "文件超过 4 MiB 上限。", "File exceeds the 4 MiB size limit.");
+                    return false;
+                }
+                bytes = File.ReadAllBytes(sourcePath);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+
+            string normalized;
+            int words;
+            int cands;
+            if (!PlistStore.TryParseCustomEnglishTranslationBytes(bytes, out normalized, out words, out cands, out error))
+            {
+                return false;
+            }
+
+            _pendingCustomEnglishText = normalized;
+            _pendingCustomEnglishWordCount = words;
+            _pendingCustomEnglishCandCount = cands;
+            _customEnglishDirty = true;
+            RefreshCustomEnglishTranslationControlsState();
+            MarkDirty();
+            return true;
+        }
+
+        private void ImportCustomEnglishTranslationInteractive()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = T("匯入自訂英譯詞表", "导入自定义英译词表", "Import Custom English Translation Table");
+                ofd.Filter = T(
+                    "文字檔案 (*.txt;*.tsv;*.csv)|*.txt;*.tsv;*.csv|所有檔案 (*.*)|*.*",
+                    "文本文件 (*.txt;*.tsv;*.csv)|*.txt;*.tsv;*.csv|所有文件 (*.*)|*.*",
+                    "Text Files (*.txt;*.tsv;*.csv)|*.txt;*.tsv;*.csv|All Files (*.*)|*.*");
+                ofd.CheckFileExists = true;
+                if (ofd.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+                string err;
+                if (!TryStageCustomEnglishTranslationFromFile(ofd.FileName, out err))
+                {
+                    MessageBox.Show(
+                        this,
+                        T("無法匯入自訂英譯詞表：", "无法导入自定义英译词表：", "Could not import custom English translation table: ") + err,
+                        T("匯入失敗", "导入失败", "Import Failed"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void ClearCustomEnglishTranslationInteractive()
+        {
+            if (_pendingCustomEnglishWordCount == 0 &&
+                string.IsNullOrEmpty(_pendingCustomEnglishText) &&
+                !_customEnglishHasFileOnDisk)
+            {
+                return;
+            }
+            _pendingCustomEnglishText = string.Empty;
+            _pendingCustomEnglishWordCount = 0;
+            _pendingCustomEnglishCandCount = 0;
+            _customEnglishHasFileOnDisk = false;
+            _customEnglishDirty = true;
+            RefreshCustomEnglishTranslationControlsState();
             MarkDirty();
         }
 
@@ -3783,9 +4049,9 @@ namespace KeyKeyPreferences
             _lblPhraseScopeNote = new Label
             {
                 Text = T(
-                    "適用於「智慧粵語」及「好打注音」整句詞庫（單字碼表如新耶魯、鬆馳耶魯、倉頡、速成及五筆畫於開啟常用度排序時會自動記憶字序）。",
-                    "适用于“智慧粤语”及“好打注音”整句词库（单字码表如新耶鲁、松驰耶鲁、仓颉、速成及五笔画于开启常用度排序时会自动记忆字序）。",
-                    "Applies to Smart Cantonese & Smart Phonetic phrase decoding (.cin tables such as NewYale, RelaxHK, Cangjie, Quick & 5-Stroke learn character order when dynamic frequency is enabled)."),
+                    "適用於「智慧粵語」、「漢語拼音」及「好打注音」整句詞庫（單字碼表如新耶魯、鬆馳耶魯、倉頡、速成及五筆畫於開啟常用度排序時會自動記憶字序）。",
+                    "适用于“智慧粤语”、“汉语拼音”及“好打注音”整句词库（单字码表如新耶鲁、松驰耶鲁、仓颉、速成及五笔画于开启常用度排序时会自动记忆字序）。",
+                    "Applies to Smart Cantonese, Hanyu Pinyin & Smart Phonetic phrase decoding (.cin tables such as NewYale, RelaxHK, Cangjie, Quick & 5-Stroke learn character order when dynamic frequency is enabled)."),
                 ForeColor = SystemColors.GrayText,
                 AutoSize = true,
                 UseMnemonic = false,
@@ -4786,7 +5052,7 @@ namespace KeyKeyPreferences
             };
             grid.RowTemplate.Height = Math.Max(24, S(28));
             grid.Columns.Add("Phrase", T("已排斥詞彙", "已排斥词汇", "Excluded Phrase"));
-            grid.Columns.Add("Reading", T("讀音（粵語／注音）", "读音（粤语／注音）", "Reading (Cantonese / Bopomofo)"));
+            grid.Columns.Add("Reading", T("讀音（粵語／拼音／注音）", "读音（粤语／拼音／注音）", "Reading (Cantonese / Pinyin / Bopomofo)"));
             EnableDoubleBuffering(grid);
             layout.Controls.Add(grid, 0, 1);
 
@@ -4882,7 +5148,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.34",
+                Text = "KeyKey  1.0.35",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -5043,23 +5309,23 @@ namespace KeyKeyPreferences
             {
                 Text = T(
                     "內建智慧粵語（新耶魯預設、耶魯、劉錫祥、教院、粵拼）、鬆馳耶魯 (RelaxHK，Keith Li 基於耶魯個人修訂的 .cin，具備寬鬆廣東話懶音拼法容錯)、" +
-                    "新耶魯 (NewYale，跨習慣單字香港粵語 .cin)、倉頡五代（香港）、速成五代（香港）、倉頡三代、速成三代、五筆畫與注音，並支援匯入自訂 .cin 表格、常用字置頂與繁簡轉換。\n\n" +
+                    "新耶魯 (NewYale，跨習慣單字香港粵語 .cin)、混合輸入（倉頡＋粵語＋英譯）、倉頡五代（香港）、速成五代（香港）、倉頡三代、速成三代、五筆畫、漢語拼音與注音，並支援全域英譯開關、匯入自訂 .cin 表格、常用字置頂與繁簡轉換。\n\n" +
                     "開放原始碼詞庫致謝（MIT License，詳見 THIRD_PARTY_NOTICES.md）：\n" +
                     "• RelaxHK 鬆馳耶魯 (Keith Li, MIT)  • NewYale 新耶魯 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
                     "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
-                    "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
+                    "• Unicode 16.0.0 Unihan (Unicode-3.0)  • McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
                     "内置智慧粤语（新耶鲁默认、耶鲁、刘锡祥、教院、粤拼）、松驰耶鲁 (RelaxHK，Keith Li 基于耶鲁个人修订的 .cin，具备宽松广东话懒音拼法容错)、" +
-                    "新耶鲁 (NewYale，跨习惯单字香港粤语 .cin)、仓颉五代（香港）、速成五代（香港）、仓颉三代、速成三代、五笔画与注音，并支持导入自定义 .cin 码表、常用字置顶与繁简转换。\n\n" +
+                    "新耶鲁 (NewYale，跨习惯单字香港粤语 .cin)、混合输入（仓颉＋粤语＋英译）、仓颉五代（香港）、速成五代（香港）、仓颉三代、速成三代、五笔画、汉语拼音与注音，并支持全局英译开关、导入自定义 .cin 码表、常用字置顶与繁简转换。\n\n" +
                     "开源词库致谢（MIT License，详见 THIRD_PARTY_NOTICES.md）：\n" +
                     "• RelaxHK 松驰耶鲁 (Keith Li, MIT)  • NewYale 新耶鲁 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
                     "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
-                    "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
+                    "• Unicode 16.0.0 Unihan (Unicode-3.0)  • McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
                     "Includes Smart Cantonese (NewYale default, Yale, Sidney Lau, EduHK, Jyutping), RelaxHK Cantonese (Keith Li's personal Yale-derived Cantonese .cin " +
-                    "with relaxed lazy-sound tolerance), NewYale Cantonese (multi-habit HK Cantonese .cin), Cangjie 5 (HK), Quick 5 (HK), Cangjie 3, Quick 3, 5-Stroke, and Phonetic.\n\n" +
+                    "with relaxed lazy-sound tolerance), NewYale Cantonese (multi-habit HK Cantonese .cin), Mixed (Cangjie + Cantonese + EN), Cangjie 5 (HK), Quick 5 (HK), Cangjie 3, Quick 3, 5-Stroke, Hanyu Pinyin, and Phonetic, plus global English translation toggle and custom .cin support.\n\n" +
                     "Open-Source Lexicon Attributions (MIT License, see THIRD_PARTY_NOTICES.md):\n" +
                     "• RelaxHK .cin (Keith Li, MIT)  • NewYale .cin (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
                     "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
-                    "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)"),
+                    "• Unicode 16.0.0 Unihan (Unicode-3.0)  • McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)"),
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
@@ -5746,6 +6012,7 @@ namespace KeyKeyPreferences
             add("Generic-cj-cin", T("倉頡三代", "仓颉三代", "Cangjie 3"));
             add("Generic-simplex5-hk-cin", T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)"));
             add("Generic-cj5-hk-cin", T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)"));
+            add("BlendedMixed", T("混合輸入（倉頡＋粵語＋英譯）", "混合输入（仓颉＋粤语＋英译）", "Mixed (Cangjie + Cantonese + EN)"));
             add("Generic-stroke5-cin", T("五筆畫", "五笔画", "5-Stroke"));
             add("HanyuPinyin", T("漢語拼音", "汉语拼音", "Hanyu Pinyin"));
             add("SmartMandarin", T("好打注音", "好打注音", "Smart Phonetic"));
@@ -6350,6 +6617,30 @@ namespace KeyKeyPreferences
                 _syncingAssociatedPhrase = false;
             }
             RefreshAssociatedPhraseControlsState();
+            _syncingEnglishTranslation = true;
+            try
+            {
+                bool enTrans = _generalDoc.GetBool("EnableEnglishTranslation", false);
+                if (_chkEnableEnglishTranslation != null) _chkEnableEnglishTranslation.Checked = enTrans;
+                if (_chkCjSimplexEnableEnglishTranslation != null) _chkCjSimplexEnableEnglishTranslation.Checked = enTrans;
+                PlistStore.LoadCustomEnglishTranslationState(
+                    _userDir,
+                    out _pendingCustomEnglishText,
+                    out _pendingCustomEnglishWordCount,
+                    out _pendingCustomEnglishCandCount,
+                    out _customEnglishHasFileOnDisk);
+                _customEnglishDirty = false;
+            }
+            finally
+            {
+                _syncingEnglishTranslation = false;
+            }
+            RefreshCustomEnglishTranslationControlsState();
+            if (_cmbBlendedCjGen != null && _blendedMixedDoc != null)
+            {
+                string blendedGen = string.Equals(_blendedMixedDoc.GetString("CangjieGeneration", "3").Trim(), "5", StringComparison.Ordinal) ? "5" : "3";
+                SelectComboByKey(_cmbBlendedCjGen, blendedGen);
+            }
             _chkBopomofoCorrection.Checked = aroundFilters.Contains("BopomofoCorrection");
             _chkShowNotify.Checked = _generalDoc.GetBool("ShouldUseNotifyWindow", false);
             if (_cmbPhraseReadingMode != null)
@@ -6573,6 +6864,15 @@ namespace KeyKeyPreferences
             _generalDoc.SetString(
                 "AssociatedPhraseMode",
                 PlistStore.NormalizeAssociatedPhraseMode(SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese")));
+            if (_chkEnableEnglishTranslation != null)
+            {
+                _generalDoc.SetBool("EnableEnglishTranslation", _chkEnableEnglishTranslation.Checked);
+            }
+            if (_blendedMixedDoc != null && _cmbBlendedCjGen != null)
+            {
+                string blendedGen = string.Equals(SelectedComboKey(_cmbBlendedCjGen, "3"), "5", StringComparison.Ordinal) ? "5" : "3";
+                _blendedMixedDoc.SetString("CangjieGeneration", blendedGen);
+            }
 
             string cantoSel = _cmbCantoSelKeys.SelectedItem != null ? _cmbCantoSelKeys.SelectedItem.ToString() : "1234567890";
             _cantoneseDoc.SetString("RomanizationScheme", SelectedComboKey(_cmbCantoScheme, "NewYale"));
@@ -6616,6 +6916,10 @@ namespace KeyKeyPreferences
 
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir), _generalDoc);
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "SmartCantonese"), _cantoneseDoc);
+            if (_blendedMixedDoc != null)
+            {
+                PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "BlendedMixed"), _blendedMixedDoc);
+            }
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "HanyuPinyin"), _pinyinDoc);
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "SmartMandarin"), _smartDoc);
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir, "TraditionalMandarin"), _tradDoc);
@@ -6639,6 +6943,13 @@ namespace KeyKeyPreferences
                 PlistStore.SaveCustomAssociatedPhrasesAtomic(_userDir, _pendingCustomAssocText);
                 _customAssocHasFileOnDisk = !string.IsNullOrWhiteSpace(_pendingCustomAssocText);
                 _customAssocDirty = false;
+            }
+
+            if (_customEnglishDirty)
+            {
+                PlistStore.SaveCustomEnglishTranslationAtomic(_userDir, _pendingCustomEnglishText);
+                _customEnglishHasFileOnDisk = !string.IsNullOrWhiteSpace(_pendingCustomEnglishText);
+                _customEnglishDirty = false;
             }
 
             PlistStore.SignalConfigReload(_userDir);
@@ -8059,6 +8370,45 @@ namespace KeyKeyPreferences
         public int GetCustomAssociatedPhraseHeadCountForTest()
         {
             return _pendingCustomAssocHeadCount;
+        }
+
+        public void SetEnableEnglishTranslationViaCangjieMirrorForTest(bool enabled)
+        {
+            if (_chkCjSimplexEnableEnglishTranslation != null)
+            {
+                _chkCjSimplexEnableEnglishTranslation.Checked = enabled;
+            }
+        }
+
+        public bool IsEnableEnglishTranslationSyncedForTest(bool expected)
+        {
+            return _chkEnableEnglishTranslation != null &&
+                   _chkCjSimplexEnableEnglishTranslation != null &&
+                   _chkEnableEnglishTranslation.Checked == expected &&
+                   _chkCjSimplexEnableEnglishTranslation.Checked == expected;
+        }
+
+        public void SetBlendedMixedCangjieGenerationForTest(string gen)
+        {
+            if (_cmbBlendedCjGen != null)
+            {
+                SelectComboByKey(_cmbBlendedCjGen, gen);
+            }
+        }
+
+        public bool TryStageCustomEnglishTranslationFileForTest(string sourcePath, out string error)
+        {
+            return TryStageCustomEnglishTranslationFromFile(sourcePath, out error);
+        }
+
+        public void ClearCustomEnglishTranslationForTest()
+        {
+            ClearCustomEnglishTranslationInteractive();
+        }
+
+        public int GetCustomEnglishTranslationWordCountForTest()
+        {
+            return _pendingCustomEnglishWordCount;
         }
 
         public bool TestKeyKeySoulAndHkFidelityUiForTest()

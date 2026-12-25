@@ -112,6 +112,7 @@ struct KeyKeyStepResult {
     std::pair<size_t, size_t> readingRangeUtf16 = {0, 0};
     bool candidateInControl = true;
     std::wstring candidateHeader;
+    std::vector<std::wstring> candidateAnnotations;
 
     bool openSymbolWindow = false;
     bool openPunctuationKeyboard = false;

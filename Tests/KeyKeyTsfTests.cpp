@@ -1480,6 +1480,30 @@ void DumpNativeTsfUiAuditPngs(const std::filesystem::path& auditDir,
         d.themeMode = "Light";
         renderCand(d, 144, "cand_vert_150_light_hk.png");
     }
+    // 1b. v1.0.35 BlendedMixed annotated CandidateWindow PNGs (Vertical Light/Dark + Horizontal Light)
+    {
+        CandidateWindowData d;
+        d.headerText = L"tlw";
+        d.candidates = {L"\u5718", L"\u9285\u947C\u7063", L"\u4F46\u4FC2", L"\u5514\u8A18\u5F97", L"meeting"};
+        d.candidateAnnotations = {L"tlw \u00B7 \u5009", L"tlw \u00B7 \u7CB5", L"but \u00B7 \u82F1\u8B6F", L"forget \u00B7 \u82F1\u8B6F", L"EN"};
+        d.selectionKeys = {L'1', L'2', L'3', L'4', L'5'};
+        d.highlightedIndex = 0;
+        d.currentPage = 0;
+        d.pageCount = 2;
+        d.horizontal = false;
+        d.fontSizePt = 14;
+        d.themeMode = "Light";
+        renderCand(d, 144, "cand_blended_vert_150_light.png");
+
+        d.themeMode = "Dark";
+        d.highlightedIndex = 1;
+        renderCand(d, 144, "cand_blended_vert_150_dark.png");
+
+        d.themeMode = "Light";
+        d.horizontal = true;
+        d.highlightedIndex = 0;
+        renderCand(d, 144, "cand_blended_horiz_150_light.png");
+    }
     {
         CandidateWindowData d;
         d.candidates = {L"\u9999", L"\u6E2F", L"\u7CB5", L"\u8A9E", L"\u5009", L"\u9821", L"\u901F", L"\u6210", L"\u7B46"};
@@ -3865,6 +3889,7 @@ int main(int argc, char* argv[]) {
                 << "    <string>Generic-simplex5-hk-cin</string>\n"
                 << "    <string>Generic-cj-cin</string>\n"
                 << "    <string>Generic-simplex-cin</string>\n"
+                << "    <string>BlendedMixed</string>\n"
                 << "    <string>Generic-stroke5-cin</string>\n"
                 << "    <string>HanyuPinyin</string>\n"
                 << "  </array>\n"
@@ -9992,6 +10017,101 @@ int main(int argc, char* argv[]) {
         svc28->Deactivate();
         svc28->Release();
         SetKeyboardState(savedKeys28);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+    }
+
+    // 29. v1.0.35 UiHostProtocol v2 optional candidateAnnotations tail + BlendedMixed badge `混`
+    {
+        CandidateWindowData src;
+        src.headerText = L"tlw";
+        src.candidates = {L"\u5718", L"\u9285\u947C\u7063", L"tlw"};
+        src.candidateAnnotations = {L"tlw \u00B7 \u5009", L"tlw \u00B7 \u7CB5", L"EN"};
+        src.selectionKeys = {L'1', L'2', L'3'};
+        src.highlightedIndex = 0;
+        src.currentPage = 0;
+        src.pageCount = 1;
+        src.horizontal = false;
+        src.fontSizePt = 14;
+        src.themeMode = "Light";
+        RECT caretSrc = {100, 120, 102, 142};
+
+        // 29a. Round-trip with trailing candidateAnnotations tail
+        UiHostWireWriter wFull(UiHostCommand::UpdateCandidate);
+        wFull.writeCandidateData(src);
+        wFull.writeRect(caretSrc);
+        wFull.writeBool(true);
+        wFull.writeCandidateAnnotationsTail(src);
+        Expect(wFull.ok(), "Section 29a: UiHostWireWriter encodes UpdateCandidate with annotations tail");
+
+        UiHostWireReader rFull(wFull.bytes().data(), wFull.bytes().size());
+        UiHostCommand cmd = UiHostCommand::HideAll;
+        CandidateWindowData dst;
+        RECT caretDst = {};
+        bool useBuf = false;
+        Expect(rFull.readHeader(cmd) && cmd == UiHostCommand::UpdateCandidate &&
+               rFull.readCandidateData(dst) && rFull.readRect(caretDst) && rFull.readBool(useBuf) &&
+               rFull.readCandidateAnnotationsTail(dst) &&
+               dst.candidateAnnotations == src.candidateAnnotations &&
+               dst.headerText == L"tlw" && useBuf,
+               "Section 29a: UiHostWireReader round-trips optional candidateAnnotations tail cleanly");
+
+        // 29b. Backward compatibility: pre-v1.0.35 packet without trailing tail decodes cleanly with empty annotations
+        UiHostWireWriter wLegacy(UiHostCommand::UpdateCandidate);
+        wLegacy.writeCandidateData(src);
+        wLegacy.writeRect(caretSrc);
+        wLegacy.writeBool(false);
+        UiHostWireReader rLegacy(wLegacy.bytes().data(), wLegacy.bytes().size());
+        UiHostCommand legCmd = UiHostCommand::HideAll;
+        CandidateWindowData legDst;
+        RECT legCaret = {};
+        bool legBuf = true;
+        Expect(rLegacy.readHeader(legCmd) && legCmd == UiHostCommand::UpdateCandidate &&
+               rLegacy.readCandidateData(legDst) && rLegacy.readRect(legCaret) && rLegacy.readBool(legBuf) &&
+               rLegacy.readCandidateAnnotationsTail(legDst) &&
+               legDst.candidateAnnotations.empty() && !legBuf,
+               "Section 29b: Pre-v1.0.35 UpdateCandidate packet without annotations tail remains 100% compatible");
+
+        // 29c. Annotated CandidateWindow layout width grows cleanly in both Vertical & Horizontal modes
+        CandidateWindow cwAudit;
+        int wNoAnn = 0, hNoAnn = 0, wAnn = 0, hAnn = 0;
+        CandidateWindowData plainVert = src;
+        plainVert.candidateAnnotations.clear();
+        cwAudit.configureForRenderAudit(plainVert, 96, 1200, wNoAnn, hNoAnn);
+        cwAudit.configureForRenderAudit(src, 96, 1200, wAnn, hAnn);
+        Expect(wAnn > wNoAnn && hAnn == hNoAnn,
+               "Section 29c: Annotated vertical CandidateWindow widens for right-aligned annotations without inflating height");
+
+        CandidateWindowData plainHoriz = plainVert;
+        plainHoriz.horizontal = true;
+        CandidateWindowData annHoriz = src;
+        annHoriz.horizontal = true;
+        int hwNoAnn = 0, hhNoAnn = 0, hwAnn = 0, hhAnn = 0;
+        cwAudit.configureForRenderAudit(plainHoriz, 96, 1200, hwNoAnn, hhNoAnn);
+        cwAudit.configureForRenderAudit(annHoriz, 96, 1200, hwAnn, hhAnn);
+        Expect(hwAnn > hwNoAnn && hhAnn == hhNoAnn,
+               "Section 29c: Annotated horizontal CandidateWindow allocates compact tag width cleanly");
+
+        // 29d. KeyKeyTextService BlendedMixed badge glyph is `混` (\u6DF7)
+        std::filesystem::path u29 = tempUser / "v1035_blended_badge_tsf";
+        std::filesystem::create_directories(u29, ec);
+        {
+            std::ofstream p29(u29 / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            p29 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>BlendedMixed</string>\n"
+                << "</dict></plist>\n";
+        }
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", u29.wstring().c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+        MockThreadMgr tm29;
+        auto* svc29 = new KeyKeyTextService();
+        Expect(SUCCEEDED(svc29->ActivateEx(&tm29, 129, 0)), "Section 29d: ActivateEx succeeds for BlendedMixed badge check");
+        Expect(svc29->currentModeBadgeGlyph() == L"\u6DF7",
+               "Section 29d: BlendedMixed LangBar/FloatingBar badge glyph is 混");
+        svc29->Deactivate();
+        svc29->Release();
         SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
     }

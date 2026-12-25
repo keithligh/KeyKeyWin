@@ -142,6 +142,10 @@ fn encode_snapshot(s: &StepSnapshot) -> Vec<u8> {
     push_u32(&mut b, s.reading_range_utf16.1 as u32);
     push_u8(&mut b, s.candidate_in_control as u8);
     push_str(&mut b, &s.candidate_header);
+    push_u32(&mut b, s.candidate_annotations.len() as u32);
+    for a in &s.candidate_annotations {
+        push_str(&mut b, a);
+    }
     b
 }
 

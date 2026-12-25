@@ -893,6 +893,296 @@ namespace KeyKeyPreferences
             }
         }
 
+        public const string CustomEnglishTranslationFileName = "CustomEnglishTranslation.txt";
+        public const int CustomEnglishTranslationMaxCandidatesPerWord = 24;
+        public const int CustomEnglishTranslationMaxBytes = 4 * 1024 * 1024;
+
+        public static string PathForCustomEnglishTranslation(string userDir)
+        {
+            return Path.Combine(userDir, CustomEnglishTranslationFileName);
+        }
+
+        private static bool IsCustomEnglishWordChar(char ch)
+        {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+        }
+
+        private static bool IsCustomEnglishKeyDelimiter(char ch)
+        {
+            return ch == '\t' || ch == '=' || ch == ':' || ch == '\uFF1A' || ch == ' ' || ch == '\u3000';
+        }
+
+        private static readonly char[] CustomEnglishCandidateSeparators = new[] { ',', '\uFF0C', '\u3001', ';', '\uFF1B', '\t', '/', '|' };
+
+        public static bool TryParseCustomEnglishTranslationBytes(
+            byte[] bytes,
+            out string normalizedUtf8,
+            out int wordCount,
+            out int candidateCount,
+            out string error)
+        {
+            normalizedUtf8 = string.Empty;
+            wordCount = 0;
+            candidateCount = 0;
+            error = null;
+
+            if (bytes == null || bytes.Length == 0)
+            {
+                error = "The custom English translation file is empty.";
+                return false;
+            }
+            if (bytes.Length > CustomEnglishTranslationMaxBytes)
+            {
+                error = "The custom English translation file exceeds the 4 MiB size limit.";
+                return false;
+            }
+
+            string decoded;
+            if (!CinHelper.TryDecodeTraditionalTextBytes(bytes, out decoded, out error))
+            {
+                return false;
+            }
+
+            var wordOrder = new List<string>();
+            var wordMap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var wordSeen = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+            int lineNum = 0;
+            using (var reader = new StringReader(decoded))
+            {
+                string rawLine;
+                while ((rawLine = reader.ReadLine()) != null)
+                {
+                    ++lineNum;
+                    string line = lineNum == 1 ? rawLine.TrimStart('\uFEFF') : rawLine;
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0 ||
+                        trimmed.StartsWith("#", StringComparison.Ordinal) ||
+                        trimmed.StartsWith(";", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("//", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    int delimPos = -1;
+                    for (int i = 0; i < trimmed.Length; ++i)
+                    {
+                        if (IsCustomEnglishKeyDelimiter(trimmed[i]))
+                        {
+                            delimPos = i;
+                            break;
+                        }
+                    }
+                    if (delimPos <= 0 || delimPos > 24)
+                    {
+                        error = "Line " + lineNum + " must start with a 1-24 letter English word followed by TAB, '=', or space.";
+                        return false;
+                    }
+
+                    string rawKey = trimmed.Substring(0, delimPos);
+                    for (int i = 0; i < rawKey.Length; ++i)
+                    {
+                        if (!IsCustomEnglishWordChar(rawKey[i]))
+                        {
+                            error = "Line " + lineNum + " English key must contain only ASCII letters A-Z.";
+                            return false;
+                        }
+                    }
+                    string key = rawKey.ToLowerInvariant();
+
+                    int valPos = delimPos;
+                    while (valPos < trimmed.Length && IsCustomEnglishKeyDelimiter(trimmed[valPos])) ++valPos;
+                    if (valPos >= trimmed.Length)
+                    {
+                        error = "Line " + lineNum + " has no translations after the English word.";
+                        return false;
+                    }
+                    string rest = trimmed.Substring(valPos);
+                    string[] parts = rest.Split(CustomEnglishCandidateSeparators, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 0)
+                    {
+                        error = "Line " + lineNum + " has no valid translation candidates.";
+                        return false;
+                    }
+
+                    List<string> cands;
+                    HashSet<string> seen;
+                    if (!wordMap.TryGetValue(key, out cands))
+                    {
+                        cands = new List<string>();
+                        seen = new HashSet<string>(StringComparer.Ordinal);
+                        wordOrder.Add(key);
+                        wordMap[key] = cands;
+                        wordSeen[key] = seen;
+                    }
+                    else
+                    {
+                        seen = wordSeen[key];
+                    }
+
+                    for (int i = 0; i < parts.Length; ++i)
+                    {
+                        string tok = parts[i].Trim();
+                        int scalars = CountUnicodeScalarsStrict(tok);
+                        if (scalars <= 0 || scalars > 24)
+                        {
+                            error = "Line " + lineNum + " contains an invalid or overly long translation (>24 characters).";
+                            return false;
+                        }
+                        if (cands.Count < CustomEnglishTranslationMaxCandidatesPerWord && seen.Add(tok))
+                        {
+                            cands.Add(tok);
+                        }
+                    }
+                }
+            }
+
+            var sb = new StringBuilder();
+            int totalWords = 0;
+            int totalCands = 0;
+            for (int i = 0; i < wordOrder.Count; ++i)
+            {
+                string w = wordOrder[i];
+                List<string> list = wordMap[w];
+                if (list.Count == 0) continue;
+                ++totalWords;
+                totalCands += list.Count;
+                sb.Append(w);
+                sb.Append('\t');
+                sb.Append(string.Join(",", list.ToArray()));
+                sb.Append('\n');
+            }
+
+            if (totalWords == 0 || totalCands == 0)
+            {
+                error = "No valid English translation entries were found in the file.";
+                return false;
+            }
+
+            string candidateUtf8 = sb.ToString();
+            if (Encoding.UTF8.GetByteCount(candidateUtf8) > CustomEnglishTranslationMaxBytes)
+            {
+                error = "The custom English translation file exceeds the 4 MiB normalized UTF-8 size limit.";
+                return false;
+            }
+
+            normalizedUtf8 = candidateUtf8;
+            wordCount = totalWords;
+            candidateCount = totalCands;
+            return true;
+        }
+
+        public static void LoadCustomEnglishTranslationState(
+            string userDir,
+            out string normalizedUtf8,
+            out int wordCount,
+            out int candidateCount,
+            out bool fileExistsOnDisk)
+        {
+            normalizedUtf8 = string.Empty;
+            wordCount = 0;
+            candidateCount = 0;
+            string path = PathForCustomEnglishTranslation(userDir);
+            fileExistsOnDisk = File.Exists(path);
+            if (!fileExistsOnDisk)
+                return;
+            try
+            {
+                byte[] raw = File.ReadAllBytes(path);
+                string err;
+                if (!TryParseCustomEnglishTranslationBytes(raw, out normalizedUtf8, out wordCount, out candidateCount, out err))
+                {
+                    normalizedUtf8 = string.Empty;
+                    wordCount = 0;
+                    candidateCount = 0;
+                }
+            }
+            catch
+            {
+                normalizedUtf8 = string.Empty;
+                wordCount = 0;
+                candidateCount = 0;
+            }
+        }
+
+        public static void SaveCustomEnglishTranslationAtomic(string userDir, string normalizedUtf8)
+        {
+            string path = PathForCustomEnglishTranslation(userDir);
+            if (string.IsNullOrWhiteSpace(normalizedUtf8))
+            {
+                for (int attempt = 0; attempt <= 10; ++attempt)
+                {
+                    try
+                    {
+                        if (!File.Exists(path))
+                            return;
+                        File.Delete(path);
+                        return;
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        return;
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                        return;
+                    }
+                    catch (IOException)
+                    {
+                        if (!File.Exists(path))
+                            return;
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (!File.Exists(path))
+                            return;
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                }
+                return;
+            }
+
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            string tmp = path + "." + Process.GetCurrentProcess().Id + "." + Environment.TickCount + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, normalizedUtf8, new UTF8Encoding(false));
+                for (int attempt = 0; attempt <= 10; ++attempt)
+                {
+                    try
+                    {
+                        ReplaceOrMoveFileAtomic(tmp, path);
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
+
         public static void SignalConfigReload(string optionalUserDir = null)
         {
             try

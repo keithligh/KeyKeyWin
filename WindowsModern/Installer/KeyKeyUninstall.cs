@@ -33,9 +33,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.34.0")]
-[assembly: AssemblyFileVersion("1.0.34.0")]
-[assembly: AssemblyInformationalVersion("1.0.34-win11-2026")]
+[assembly: AssemblyVersion("1.0.35.0")]
+[assembly: AssemblyFileVersion("1.0.35.0")]
+[assembly: AssemblyInformationalVersion("1.0.35-win11-2026")]
 
 namespace KeyKeyInstaller
 {
@@ -2195,6 +2195,16 @@ namespace KeyKeyInstaller
                     finally
                     {
                         try { if (Directory.Exists(ownerDir)) Directory.Delete(ownerDir, true); } catch { }
+                    }
+
+                    // 8b. Verify v1.0.35 consecutive 64-bit -> 32-bit regsvr32 exit-5 idempotency predicate
+                    if (!TsfHotSwapInterop.ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(5, false, false, false) ||
+                        TsfHotSwapInterop.ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(5, true, false, false) ||
+                        TsfHotSwapInterop.ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(5, false, true, false) ||
+                        TsfHotSwapInterop.ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(5, false, false, true) ||
+                        TsfHotSwapInterop.ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered(3, false, false, false))
+                    {
+                        throw new Exception("ShouldAcceptRegsvr32Exit5AsAlreadyUnregistered failed strict residual-key guard assertions.");
                     }
 
                     // 8. Verify PE header checksums on KeyKeyPhraseHelper.dll, KeyKeyUninstall.exe, and present sibling shipping binaries

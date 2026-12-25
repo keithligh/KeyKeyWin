@@ -587,7 +587,8 @@ private:
                 CandidateWindowData data;
                 RECT caretRect = {};
                 bool useInputBufAnchor = false;
-                if (!r.readCandidateData(data) || !r.readRect(caretRect) || !r.readBool(useInputBufAnchor)) {
+                if (!r.readCandidateData(data) || !r.readRect(caretRect) || !r.readBool(useInputBufAnchor) ||
+                    !r.readCandidateAnnotationsTail(data)) {
                     return 0;
                 }
                 bindActiveClient(senderHwnd, senderPid);

@@ -1338,6 +1338,7 @@ int main(int argc, char* argv[]) {
                 << "    <string>Generic-simplex5-hk-cin</string>\n"
                 << "    <string>Generic-cj-cin</string>\n"
                 << "    <string>Generic-simplex-cin</string>\n"
+                << "    <string>BlendedMixed</string>\n"
                 << "    <string>Generic-stroke5-cin</string>\n"
                 << "    <string>HanyuPinyin</string>\n"
                 << "    <string>Generic-Big5Test-cin</string>\n"
@@ -6197,6 +6198,198 @@ int main(int argc, char* argv[]) {
         }
 
         sPy->deactivate();
+    }
+
+    // 44. v1.0.35 BlendedMixed IME (倉頡＋粵語＋英譯) & Global EnableEnglishTranslation Mode
+    {
+        std::filesystem::path mixUser = tempUser / "v1035_blended_mixed_user";
+        std::filesystem::create_directories(mixUser, ec);
+
+        KeyKeyEngineRuntime rtMix(dataDir, mixUser.wstring(), "zh_HK", false);
+        Expect(rtMix.isInitialized(), "Section 44: Runtime initialized for v1.0.35 BlendedMixed tests");
+        Expect(rtMix.primaryInputMethod() == "SmartCantonese",
+               "Section 44: Fresh user default remains SmartCantonese");
+
+        std::wstring mixNameHk, mixNameCn, mixNameEn;
+        for (const auto& m : rtMix.availableInputMethods()) {
+            if (m.identifier == "BlendedMixed") mixNameHk = m.localizedName;
+        }
+        {
+            KeyKeyEngineRuntime rtCn(dataDir, mixUser.wstring(), "zh_CN", false);
+            for (const auto& m : rtCn.availableInputMethods()) {
+                if (m.identifier == "BlendedMixed") mixNameCn = m.localizedName;
+            }
+            KeyKeyEngineRuntime rtEn(dataDir, mixUser.wstring(), "en", false);
+            for (const auto& m : rtEn.availableInputMethods()) {
+                if (m.identifier == "BlendedMixed") mixNameEn = m.localizedName;
+            }
+        }
+        Expect(mixNameHk == L"\u6DF7\u5408\u8F38\u5165\uFF08\u5009\u9821\uFF0B\u7CB5\u8A9E\uFF0B\u82F1\u8B6F\uFF09" &&
+               mixNameCn == L"\u6DF7\u5408\u8F93\u5165\uFF08\u4ED3\u9889\uFF0B\u7CA4\u8BED\uFF0B\u82F1\u8BD1\uFF09" &&
+               mixNameEn == L"Mixed (Cangjie + Cantonese + EN)",
+               "Section 44: BlendedMixed trilingual localized names match");
+
+        Expect(rtMix.setPrimaryInputMethod("BlendedMixed"), "Section 44: Select BlendedMixed");
+        auto sMix = rtMix.createSession();
+        sMix->activate();
+
+        // 44a. `oi` -> exact CJ3 `伐` #1 locked (`oi · 倉`), Cantonese `愛` (`oi · 粵`), dual preedit;
+        //      `tlw` -> Cantonese `@CI:tlw` acronym `銅鑼灣` (`tlw · 粵`) surfaced on Page 1.
+        {
+            sMix->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "oi", committed, res);
+            bool hasCantoOi = false;
+            for (size_t i = 0; i < res.candidates.size(); ++i) {
+                if (res.candidates[i] == L"\u611B" &&
+                    i < res.candidateAnnotations.size() &&
+                    res.candidateAnnotations[i].find(L"\u7CB5") != std::wstring::npos) {
+                    hasCantoOi = true;
+                }
+            }
+            Expect(res.composingText == L"\u4EBA\u6208" &&
+                   res.candidateHeader == L"oi" &&
+                   res.candidateVisible && !res.candidates.empty() &&
+                   res.candidates[0] == L"\u4F10" &&
+                   !res.candidateAnnotations.empty() &&
+                   res.candidateAnnotations[0] == L"oi \u00B7 \u5009" &&
+                   hasCantoOi,
+                   "Section 44a: BlendedMixed 'oi' locks CJ3 伐 #1 with annotations and surfaces Cantonese 愛");
+            KeyKeyStepResult sp = sMix->handleOVKey(OVKeyCode::Space, 0);
+            Expect(sp.committedText == L"\u4F10", "Section 44a: Space commits #1 Cangjie 伐 blindly");
+
+            sMix->clearComposition();
+            KeyKeyStepResult tlwRes;
+            TypeKeys(*sMix, "tlw", committed, tlwRes);
+            bool hasCantoTlw = false;
+            for (size_t i = 0; i < tlwRes.candidates.size(); ++i) {
+                if (tlwRes.candidates[i] == L"\u9285\u947C\u7063" &&
+                    i < tlwRes.candidateAnnotations.size() &&
+                    tlwRes.candidateAnnotations[i].find(L"\u7CB5") != std::wstring::npos) {
+                    hasCantoTlw = true;
+                }
+            }
+            Expect(tlwRes.composingText == L"\u5EFF\u4E2D\u7530" &&
+                   tlwRes.candidateHeader == L"tlw" &&
+                   tlwRes.candidateVisible && hasCantoTlw,
+                   "Section 44a: BlendedMixed 'tlw' surfaces Cantonese acronym 銅鑼灣 with dual preedit");
+            sMix->clearComposition();
+        }
+
+        // 44b. Real cooked `@E:` English -> Cantonese/HK benchmarks + Enter literal English
+        auto expectBlendedEnglish = [&](const std::string& word, const std::wstring& expectedCand, const char* label) {
+            sMix->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, word, committed, res);
+            bool found = false;
+            for (size_t i = 0; i < res.candidates.size(); ++i) {
+                if (res.candidates[i] == expectedCand &&
+                    i < res.candidateAnnotations.size() &&
+                    res.candidateAnnotations[i].find(L"\u82F1\u8B6F") != std::wstring::npos) {
+                    found = true;
+                    break;
+                }
+            }
+            Expect(res.candidateVisible && found, std::string("Section 44b: BlendedMixed ") + label);
+            sMix->clearComposition();
+        };
+        expectBlendedEnglish("but", L"\u4F46\u4FC2", "'but' -> 但係");
+        expectBlendedEnglish("sometimes", L"\u6709\u6642", "'sometimes' -> 有時");
+        expectBlendedEnglish("forget", L"\u5514\u8A18\u5F97", "'forget' -> 唔記得");
+        expectBlendedEnglish("remember", L"\u8A18\u5F97", "'remember' -> 記得");
+        expectBlendedEnglish("bread", L"\u9EAA\u5305", "'bread' -> 麪包 (HK glyph)");
+        expectBlendedEnglish("lift", L"\U000282E2", "'lift' -> 𨋢 (HKSCS Plane-2 glyph)");
+
+        {
+            sMix->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "meeting", committed, res);
+            KeyKeyStepResult ent = sMix->handleOVKey(OVKeyCode::Return, 0);
+            Expect(ent.committedText == L"meeting", "Section 44b: Enter commits literal English 'meeting'");
+        }
+
+        // 44c. BlendedMixed OnTestKeyDown == OnKeyDown.handled bijection sweep
+        {
+            BYTE plain[256] = {};
+            bool bijectionOk = true;
+            for (int phase = 0; phase < 2 && bijectionOk; ++phase) {
+                for (UINT vk = 'A'; vk <= 'Z'; ++vk) {
+                    sMix->clearComposition();
+                    if (phase == 1) {
+                        sMix->handleVirtualKey('T', 0, plain, false, false);
+                        sMix->handleVirtualKey('L', 0, plain, false, false);
+                    }
+                    bool pred = sMix->handleVirtualKey(vk, 0, plain, false, true).handled;
+                    KeyKeyStepResult act = sMix->handleVirtualKey(vk, 0, plain, false, false);
+                    if (pred != act.handled) {
+                        bijectionOk = false;
+                        break;
+                    }
+                }
+            }
+            Expect(bijectionOk, "Section 44c: BlendedMixed testVirtualKey == handleVirtualKey.handled bijection");
+            sMix->clearComposition();
+        }
+
+        // 44d. Mode 2: Global EnableEnglishTranslation=true across Quick 3, Stroke5, SmartCantonese, HanyuPinyin
+        {
+            std::ofstream pl(mixUser / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               << "<plist version=\"1.0\"><dict>\n"
+               << "  <key>PrimaryInputMethod</key><string>Generic-simplex-cin</string>\n"
+               << "  <key>EnableEnglishTranslation</key><string>true</string>\n"
+               << "</dict></plist>\n";
+        }
+        rtMix.checkAndReloadConfigIfNeeded(true);
+        sMix->activate();
+        {
+            // Quick 3 (`Generic-simplex-cin`) 3rd-letter extension: `b-u-t` -> `但係`
+            sMix->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "but", committed, res);
+            Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u4F46\u4FC2",
+                   "Section 44d: Quick 3 + EnableEnglishTranslation 'but' extends past 2 radicals to 但係");
+            sMix->clearComposition();
+        }
+        {
+            // Stroke5 (`Generic-stroke5-cin`) non-stroke word: `forget` -> `唔記得`
+            Expect(rtMix.setPrimaryInputMethod("Generic-stroke5-cin"), "Section 44d: Switch to Stroke5");
+            sMix->activate();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "forget", committed, res);
+            Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u5514\u8A18\u5F97",
+                   "Section 44d: Stroke5 + EnableEnglishTranslation 'forget' -> 唔記得");
+            sMix->clearComposition();
+        }
+        {
+            // SmartCantonese: `forget` -> `唔記得`
+            Expect(rtMix.setPrimaryInputMethod("SmartCantonese"), "Section 44d: Switch to SmartCantonese");
+            sMix->activate();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "forget", committed, res);
+            Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u5514\u8A18\u5F97",
+                   "Section 44d: SmartCantonese + EnableEnglishTranslation 'forget' -> 唔記得");
+            sMix->clearComposition();
+        }
+        {
+            // HanyuPinyin: `forget` -> `唔記得`
+            Expect(rtMix.setPrimaryInputMethod("HanyuPinyin"), "Section 44d: Switch to HanyuPinyin");
+            sMix->activate();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "forget", committed, res);
+            Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u5514\u8A18\u5F97",
+                   "Section 44d: HanyuPinyin + EnableEnglishTranslation 'forget' -> 唔記得");
+            sMix->clearComposition();
+        }
+
+        sMix->deactivate();
     }
 
     std::filesystem::remove_all(tempUser, ec);

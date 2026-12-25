@@ -1,34 +1,48 @@
-## KeyKey for Windows 11 v1.0.34
+## KeyKey for Windows 11 v1.0.35
 
 本版本以繁體中文與英文雙語發佈版本說明。
 KeyKey for Windows 11 publishes bilingual Traditional Chinese and English release notes.
 
 ### 繁體中文
 
-- **全新獨立正統「漢語拼音」（`HanyuPinyin`，圖示「拼」），支援香港教育標準：**
-  - 保留 KeyKey 預設 **智慧粵語（新耶魯 `NewYale`）** 不變，同時新增獨立一級繁體中文 **漢語拼音** 輸入法，以開源社群力量為香港學校、師生與日常 Windows 11 用戶提供完全離線、忠實對齊香港教育課程參考標準的正統普通話繁體輸入選擇（KeyKeyWin 為獨立開源專案，與香港教育局及 Yahoo 無隸屬或合作關係）。
-  - **嚴格遵循《漢語拼音方案》與香港教育標準：** 支援標準全拼單字及 2 至 4 字標準詞語輸入（組字區顯示清晰分節拼音、候選窗即打即選、支援分段漸進上屏），嚴格遵守 `ü` 打 `v` 規則（`nv` 女、`lv` 綠、`nve` 虐、`lve` 略，與 `nu`/`lu` 嚴格區分；`j/q/x/y` 依規範作 `ju/qu/xu/yu`），支援隔音符號 `'`（`xi'an` 西安、`qi'e` 企鵝），並提供預設 `1–9` 選字加 `Tab` 即時切換聲調，以及可選的「以數字鍵 1–5 輸入聲調」正音練習模式（涵蓋課本「一」「不」變調）。不設簡拼或模糊音捷徑，忠實配合普通話聲韻母與繁體字形辨識教學。
-  - **香港教育局普通話讀音與字形規範：** 採用嚴格寬鬆授權開源語料（新增 SHA-256 校驗的 Unicode 16.0.0 `Unihan.zip` `Unicode-3.0` 及 `OpenCC` `HKVariants` `Apache-2.0`），以《通用規範漢字字典》（`kTGHZ2013`）與《普通話異讀詞審音表》為普通話讀音基準（如 `laji` 垃圾、`xingqi` 星期、`qi'e` 企鵝、`weifeng` 微風、`woniu` 蝸牛、`baokuo` 包括、`yeti` 液體），並依 `kHKGlyph` 香港《常用字字形表》與《香港小學學習字詞表》優先輸出香港教育規範字形（如 `衞生`、`麪包`、`裏面`、`温暖`、`路線`、`着火`/`着急`/`着手`/`跟着` 與 `著名` 分用、香港地名 `邨`/`埗`/`鰂` 及社區詞 `八達通`/`課室`）與香港書面引號「」「『』」。
-  - **全面銜接反查、一點通、詞庫與偏好設定：** 升級「反查漢語拼音」直接輸出帶完整一至四聲與輕聲標調的普通話讀音（修正舊版漏標第一聲及採用台灣國語讀音的問題）；「一點通」新增 `` `p<拼音> `` 反查；「偏好設定」第 5 分頁整合為 **「拼音／注音」** 並新增漢語拼音選項，「詞庫」新增 **「漢語拼音」** 讀音自動填入與自訂詞彙管理，安裝精靈亦新增漢語拼音選項（維持智慧粵語預設及粵拼排最後）。
-- **升級後立即啟用與 TSF 焦點穩定性強化：** 修正互動式安裝／升級完成後若桌面原本停留在英文鍵盤時未自動切換至 KeyKey（`0x0404`）的情況，並在 TSF 接收前景鍵盤焦點或即時按鍵時主動清除殘留的執行緒失焦旗標，同時為非同步 `InputScope` 讀取加入 RAII 釋放保護，避免升級或視窗切換後出現短暫無法彈出候選字窗或維持英文直出的情況。
-- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.34.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表與偏好設定）。
+- **全新內建「混合輸入（倉頡＋粵語＋英譯）」（`BlendedMixed`，圖示「混」）：**
+  - 無須切換中英文模式即可一次混合輸入倉頡、粵語及英文，同時保留 **智慧粵語（新耶魯 `NewYale`）** 為 KeyKey 預設輸入法不變。
+  - **倉頡零干擾鎖定第 1 位 + 字根補全：** 完整倉頡碼（預設倉頡三代，可在 **偏好設定 -> 倉頡／速成** 切換為香港倉頡五代）一律鎖定候選第 1 位，按 `Space` 即可盲打直出，不破壞原有倉頡肌肉記憶；同時提供未打完倉頡字根的前綴補全候選（例如打 `dllm` 提示 `蠶` `dllmi · 倉`）。
+  - **粵語音節與聲母縮寫並行候選：** 同組按鍵即時並行列出目前智慧粵語方案（新耶魯／耶魯／劉錫祥／教院／粵拼）的粵語候選及常用港式聲母縮寫詞（例如 `tlw` 同時顯示 `1 團 (tlw · 倉)` 及 `2 銅鑼灣 (tlw · 粵)`，`szl` 顯示 `寫字樓`，`djs` 顯示 `大嶼山`，`jlc` 顯示 `遊樂場`），組字區保留清晰倉頡字根，候選窗頂列同步顯示原始拉丁按鍵。
+  - **純離線英譯粵／繁中 + 直接英文上屏：** 直接輸入英文單字即可即時顯示香港粵語與繁體中文譯詞（例如 `but` -> `但係`/`不過`、`sometimes` -> `有時`/`間唔中`、`forget` -> `唔記得`/`忘記`、`remember` -> `記得`、`bread` -> `麪包`、`lift` -> `𨋢`），按 `Enter` 則可直接送出原始英文單字（如 `meeting`、`email`），免切模式流暢中英夾雜。
+- **全新全域選用開關「啟用英譯中／粵候選」（`EnableEnglishTranslation`，預設關閉）：**
+  - 於 **偏好設定 -> 一般**（及 **倉頡／速成** 分頁同步鏡像）新增可選開關，開啟後即可於 **所有拉丁字母鍵盤輸入法**（智慧粵語、鬆馳耶魯、新耶魯、倉頡三代／五代、速成三代／五代、五筆畫、漢語拼音與自訂 `.cin` 表格；注音輸入法不套用）即時享有英譯粵／繁中候選。
+  - 速成三代／五代開啟全域英譯後，輸入第 3 個英文字母若符合英文詞庫前綴即無縫切換為英譯候選（例如 `b-u` 顯示速成候選，續按 `t` 即刻轉為 `but` -> `但係`/`不過`）；五筆畫支援輸入非筆畫英文字母即時查詢英譯；智慧粵語與漢語拼音則於 3 字以上英文字母組字或超出拼音音節時平滑銜接英譯候選。
+  - **純寬鬆授權離線詞庫 + 自訂英譯詞表匯入：** 內建逾 2,000 組精選香港粵語／繁體中文常用英譯詞與 Unicode 16.0.0 Unihan（`Unicode-3.0`）配合 OpenCC 香港字形規範（`Apache-2.0`）構建之純離線詞庫（100% 符合 MIT 專案授權），並支援於偏好設定匯入自訂 `CustomEnglishTranslation.txt` 覆寫詞表（自動偵測 UTF-8 / UTF-16 / Big5-CP950 並即時熱重載）。
+- **候選視窗右對齊來源標註與偏好設定文案更新：**
+  - 候選視窗新增右對齊淺色來源標註（直排顯示 `<按鍵> · 倉 / 粵 / 英譯 / EN`，橫排顯示精簡 `倉 / 粵 / 譯 / EN` 標記，深淺色及高對比反白列皆清晰易讀），並透過向後相容的 `UiHostProtocol` v2 選用尾端欄位傳遞至獨立 UI 進程，避免升級未重開機前的跨版本相容問題。
+  - 同步更新偏好設定「關於」說明、個人詞庫適用範圍提示及已排斥詞彙欄位標題，補齊漢語拼音、混合輸入與 Unicode 16.0.0 Unihan 資訊。
+- **修正解除安裝 32 位元 TSF 元件偶發 `regsvr32` 錯誤碼 5：** 解除安裝依序取消註冊 64 位元與 32 位元 TSF 元件時，若 64 位元已清除共用 `CTF\TIP` 登錄樹，32 位元階段不再因 `msctf` 暫態回傳值而誤判失敗中斷，同時仍嚴格確認雙位元 `CLSID` 與 `CTF\TIP` 皆已移除。
+- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.35.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表、自訂英譯詞表與偏好設定）。
 
 ### English
 
-- **New Standalone Orthodox `Hanyu Pinyin` (`漢語拼音`, badge `拼`) Aligned with Hong Kong Education Standards:**
-  - Keeps **Smart Cantonese (`NewYale`)** untouched as KeyKey's default while bundling a first-class, standalone Traditional Chinese **Hanyu Pinyin** input method (`HanyuPinyin`), offered humbly as an offline community open-source option for Hong Kong students, teachers, schools, and everyday Windows 11 users who wish to input Hong Kong Traditional Chinese with orthodox Putonghua Hanyu Pinyin (KeyKeyWin is an independent open-source project and is not affiliated with the Hong Kong EDB or Yahoo).
-  - **Strict `Scheme of Hanyu Pinyin` (`《漢語拼音方案》`) Orthodoxy:** Full-syllable input (`全拼`) for both single characters and 2 to 4 syllable dictionary vocabulary with clean segmented Pinyin preedit, live candidate selection, and progressive prefix commit. Enforces strict `v` for `ü` (`nv` 女, `lv` 綠, `nve` 虐, `lve` 略, distinct from `nu`/`lu`, while `j/q/x/y` use standard `ju/qu/xu/yu`), supports `'` syllable separator (`xi'an` 西安, `qi'e` 企鵝), offers direct `1-9` / `Space` selection plus `Tab` live tone cycling by default alongside an opt-in `1-5` numeric tone-drill mode (including EDB textbook `一`/`不` tone sandhi), and deliberately omits initial-only shortcuts or fuzzy-accent crutches so typing reinforces standard initials, finals, tones, and Traditional character recognition.
-  - **Putonghua Readings & HK EDB Glyph Fidelity (Strict Permissive Clean-Room Sources):** Adds SHA-256-verified Unicode 16.0.0 `Unihan.zip` (`Unicode-3.0`: `kTGHZ2013`, `kMandarin`, `kHanyuPinlu`, and `kHKGlyph`) and `OpenCC` `HKVariants*` (`Apache-2.0`) to cook disjoint `@P:` / `@PT:` / `@PR:` Putonghua tables with heteronym-safe Taiwan-to-Putonghua disambiguation (`laji` 垃圾, `xingqi` 星期, `qi'e` 企鵝, `weifeng` 微風, `woniu` 蝸牛, `baokuo` 包括, `yeti` 液體), HK EDB standard Traditional forms (`衞生`, `麪包`, `裏面`, `温暖`, `路線` keeping `線`, reading-split `着` vs `著`, plus HK community vocabulary `邨`/`埗`/`鰂`/`八達通`/`課室`), and Hong Kong corner quotation marks (`「 」` / `『 』`).
-  - **Full Ecosystem Integration:** Upgrades `ReverseLookup-Mandarin-bpmf-cin-HanyuPinyin` to emit standard Putonghua tone diacritics including Tone 1, adds One-Key `` `p<pinyin> `` lookup, retitles Preferences Tab 5 to **Pinyin / Phonetic** (`拼音／注音`) with dedicated `HanyuPinyin` settings (`com.keykeywin.KeyKey.HanyuPinyin.plist`), adds **Hanyu Pinyin** mode to the User Phrase Editor, and adds `Hanyu Pinyin` to `KeyKeySetup.exe` while keeping Smart Cantonese default and LSHK Jyutping last.
-- **Post-Upgrade Activation & TSF Focus Hardening:** Interactive GUI installation and upgrades now reliably activate KeyKey (`0x0404`) even when the desktop was on US English before setup; TSF also clears stale thread-focus-loss flags on foreground key focus and live keystrokes and protects queued async `InputScope` probes with RAII cleanup so dropped sessions cannot leave an editor stuck in English pass-through or delay the candidate window.
-- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.34.exe` directly while preserving `%APPDATA%\KeyKey` user data.
+- **New Built-In `Mixed (Cangjie + Cantonese + EN)` Input Method (`BlendedMixed`, badge `混`):**
+  - Type Cangjie, Cantonese, and English smoothly in a single mode without switching keyboards, while keeping **Smart Cantonese (`NewYale`)** untouched as KeyKey's default input method.
+  - **Cangjie #1 Lock & Prefix Completion:** Exact Cangjie matches (Cangjie 3 by default, configurable to Hong Kong Cangjie 5 under **Preferences -> Cangjie**) are always locked at candidate `#1` so blind `Space` commits never break Cangjie muscle memory, accompanied by prefix completions for longer Cangjie codes (e.g. `dllm` suggests `蠶` `dllmi · 倉`).
+  - **Parallel Cantonese Syllables & Acronym Phrases:** Simultaneously surfaces Cantonese candidates for the active Smart Cantonese scheme (NewYale / Yale / Sidney Lau / EduHK / Jyutping) plus Hong Kong initial acronyms (e.g. `tlw` shows `1 團 (tlw · 倉)` and `2 銅鑼灣 (tlw · 粵)`, `szl` -> `寫字樓`, `djs` -> `大嶼山`, `jlc` -> `遊樂場`), with Cangjie radicals in the inline preedit and the raw Latin keys shown in the candidate header.
+  - **Offline English-to-Cantonese/Traditional Chinese & Direct English Commit:** Type everyday English words to get instant Hong Kong Cantonese and Traditional Chinese translations (`but` -> `但係`/`不過`, `sometimes` -> `有時`/`間唔中`, `forget` -> `唔記得`/`忘記`, `remember` -> `記得`, `bread` -> `麪包`, `lift` -> `𨋢`), or press `Enter` while live composing to commit literal English (`meeting`, `email`) directly.
+- **New Global Opt-In `Enable English-to-Cantonese/Chinese Translation` Toggle (`EnableEnglishTranslation`, default `false`):**
+  - Available in **Preferences -> General** (and mirrored in **Preferences -> Cangjie**), enabling offline English-to-Cantonese/Traditional candidates across all Latin-key input methods (Smart Cantonese, RelaxHK, NewYale, Cangjie 3/5, Quick 3/5, 5-Stroke, Hanyu Pinyin, and custom `.cin` tables; Bopomofo IMEs are explicitly excluded).
+  - Supports seamless 3rd-letter extension in Quick 3/5 (`b-u` shows Quick candidates; typing `t` transitions cleanly to `but` -> `但係`/`不過`), non-stroke English word lookup in 5-Stroke (`forget` -> `唔記得`), and automatic fallback in Smart Cantonese and Hanyu Pinyin.
+  - **Strict Permissive Clean-Room Lexicon + Custom Override Import:** Cooks over 2,000 offline English-to-HK-Chinese entries from a clean-room curated MIT table plus filtered Unicode 16.0.0 Unihan (`Unicode-3.0`) normalized with OpenCC HK variants (`Apache-2.0`), with optional user `CustomEnglishTranslation.txt` import (UTF-8 / UTF-16 / Big5-CP950 auto-detection and instant hot-reload).
+- **Right-Aligned Candidate Source Annotations & Preferences Copy Polish:**
+  - Direct2D `CandidateWindow` renders muted right-aligned source annotations (`<key> · 倉 / 粵 / 英譯 / EN` in vertical layout; compact `倉 / 粵 / 譯 / EN` tags in horizontal layout) with AA contrast on dark highlighted pills, transported over an optional trailing `UiHostProtocol` v2 tail for zero pre-reboot upgrade friction.
+  - Updates the Preferences About summary, User Phrases scope note, and Excluded Phrases reading column header to cover Hanyu Pinyin, Mixed Input, and Unicode 16.0.0 Unihan.
+- **Fixed Consecutive 64-Bit to 32-Bit TSF Uninstaller `regsvr32` Exit Code 5:** Reconciles idempotent `msctf.dll` profile/category absence in `DllUnregisterServer` and verifies both bitness `CLSID` and `CTF\TIP` registry absence in `KeyKeyUninstall.exe` so uninstalling `KeyKeyTSF32.dll` immediately after `KeyKeyTSF64.dll` no longer aborts falsely when all keys are already cleanly removed.
+- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.35.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
 ### 下載與校驗 / Downloads & Checksums
 
-- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.0.34.exe` (Windows 11 x64 + WOW64)
-- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.0.34-win11.zip`
+- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.0.35.exe` (Windows 11 x64 + WOW64)
+- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.0.35-win11.zip`
 - **SHA-256 校驗碼 / Checksums:** `SHA256SUMS.txt`
 
 KeyKeyWin created by Keith Li, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com/). MIT License.
 
-**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.0.33...v1.0.34
+**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.0.34...v1.0.35
