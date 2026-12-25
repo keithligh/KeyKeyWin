@@ -7151,20 +7151,8 @@ namespace KeyKeyPreferences
 
             // Reconcile preserved in-memory suppression state with the updated module inventory:
             // drop removed module IDs and guarantee newly imported modules start enabled.
-            var allValidIds = new HashSet<string>(activeIds, StringComparer.OrdinalIgnoreCase)
-            {
-                "SmartCantonese",
-                "Generic-Relaxhk-cin",
-                "Generic-NewYale-cin",
-                "SmartMandarin",
-                "TraditionalMandarin",
-                "Generic-cj5-hk-cin",
-                "Generic-simplex5-hk-cin",
-                "Generic-cj-cin",
-                "Generic-simplex-cin",
-                "Generic-stroke5-cin",
-                "HanyuPinyin"
-            };
+            var allValidIds = new HashSet<string>(activeIds, StringComparer.OrdinalIgnoreCase);
+            allValidIds.UnionWith(CinHelper.BuiltInOrderedModuleIds);
             unsavedSuppressed.RemoveWhere(id => !allValidIds.Contains(id));
             if (!string.IsNullOrEmpty(focusGenericModuleId))
             {
@@ -8432,18 +8420,16 @@ namespace KeyKeyPreferences
             int modItemH = Math.Max(1, _chkModules.ItemHeight);
             if (_chkModules.IntegralHeight ||
                 _chkModules.Height < modItemH * 5 ||
-                _moduleListIds.Count < 9 ||
-                _moduleListIds[0] != "SmartCantonese" ||
-                _moduleListIds[1] != "Generic-Relaxhk-cin" ||
-                _moduleListIds[2] != "Generic-NewYale-cin" ||
-                _moduleListIds[3] != "Generic-simplex-cin" ||
-                _moduleListIds[4] != "Generic-cj-cin" ||
-                _moduleListIds[5] != "Generic-simplex5-hk-cin" ||
-                _moduleListIds[6] != "Generic-cj5-hk-cin" ||
-                _moduleListIds[7] != "Generic-stroke5-cin" ||
-                _moduleListIds[8] != "HanyuPinyin")
+                _moduleListIds.Count < CinHelper.BuiltInOrderedModuleIds.Length)
             {
                 return false;
+            }
+            for (int mi = 0; mi < CinHelper.BuiltInOrderedModuleIds.Length; ++mi)
+            {
+                if (!string.Equals(_moduleListIds[mi], CinHelper.BuiltInOrderedModuleIds[mi], StringComparison.Ordinal))
+                {
+                    return false;
+                }
             }
             string rhkModLabel = _chkModules.Items.Count > 1 && _chkModules.Items[1] != null ? _chkModules.Items[1].ToString() : string.Empty;
             if ((rhkModLabel.IndexOf("鬆馳耶魯", StringComparison.Ordinal) < 0 &&

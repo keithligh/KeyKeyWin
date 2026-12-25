@@ -310,6 +310,49 @@ try {
     Remove-Item -LiteralPath $setupSelfTestDir, $setupStdOut, $setupStdErr -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Build-time synchronous WinExe self-test gates for staged KeyKeyUninstall.exe and KeyKeyPreferences.exe
+# (matching .github/workflows/ci-release.yml; PowerShell does not wait on bare /target:winexe invocations).
+$stagedUninstExe = Join-Path $OutDir "KeyKeyUninstall.exe"
+$uninstSelfTestDir = Join-Path $env:TEMP ("KeyKeyUninstStageTest_" + [Guid]::NewGuid().ToString("N"))
+$uninstStdOut = Join-Path $env:TEMP ("KeyKeyUninstStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
+$uninstStdErr = Join-Path $env:TEMP ("KeyKeyUninstStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
+try {
+    $uProc = Start-Process -FilePath $stagedUninstExe -ArgumentList "--self-test `"$uninstSelfTestDir`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $uninstStdOut -RedirectStandardError $uninstStdErr
+    if ($uProc.ExitCode -ne 0) {
+        $uErr = "$(Get-Content -LiteralPath $uninstStdErr -Raw -ErrorAction SilentlyContinue)".Trim()
+        if (-not $uErr) {
+            $uErr = "$(Get-Content -LiteralPath $uninstStdOut -Raw -ErrorAction SilentlyContinue)".Trim()
+        }
+        throw "Staged KeyKeyUninstall self-test gate FAILED (exit $($uProc.ExitCode)): $uErr"
+    }
+} finally {
+    Remove-Item -LiteralPath $uninstSelfTestDir, $uninstStdOut, $uninstStdErr -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$stagedPrefExe = Join-Path $OutDir "KeyKeyPreferences.exe"
+$prefSelfTestDir = Join-Path $env:TEMP ("KeyKeyPrefStageTest_" + [Guid]::NewGuid().ToString("N"))
+$prefStdOut = Join-Path $env:TEMP ("KeyKeyPrefStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
+$prefStdErr = Join-Path $env:TEMP ("KeyKeyPrefStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
+$prevKeyKeyDataDir = $env:KEYKEYWIN_DATA_DIR
+try {
+    $env:KEYKEYWIN_DATA_DIR = $OutDir
+    $pProc = Start-Process -FilePath $stagedPrefExe -ArgumentList "--self-test `"$prefSelfTestDir`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $prefStdOut -RedirectStandardError $prefStdErr
+    if ($pProc.ExitCode -ne 0) {
+        $pErr = "$(Get-Content -LiteralPath $prefStdErr -Raw -ErrorAction SilentlyContinue)".Trim()
+        if (-not $pErr) {
+            $pErr = "$(Get-Content -LiteralPath $prefStdOut -Raw -ErrorAction SilentlyContinue)".Trim()
+        }
+        throw "Staged KeyKeyPreferences self-test gate FAILED (exit $($pProc.ExitCode)): $pErr"
+    }
+} finally {
+    if ($null -eq $prevKeyKeyDataDir) {
+        Remove-Item Env:\KEYKEYWIN_DATA_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:KEYKEYWIN_DATA_DIR = $prevKeyKeyDataDir
+    }
+    Remove-Item -LiteralPath $prefSelfTestDir, $prefStdOut, $prefStdErr -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # Build-time AST regression gate: keep Install-KeyKeyWin.ps1 Ensure-SmartCantonesePlistDefaults in lockstep with KeyKeySetup.cs.
 $installPs1Path = Join-Path $scriptDir "Install-KeyKeyWin.ps1"
 $parseTokens = $null

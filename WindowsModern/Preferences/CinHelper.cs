@@ -1129,23 +1129,25 @@ namespace KeyKeyPreferences
             return removedAny;
         }
 
+        public static readonly string[] BuiltInOrderedModuleIds = new[]
+        {
+            "SmartCantonese",
+            "Generic-Relaxhk-cin",
+            "Generic-NewYale-cin",
+            "Generic-simplex-cin",
+            "Generic-cj-cin",
+            "Generic-simplex5-hk-cin",
+            "Generic-cj5-hk-cin",
+            "BlendedMixed",
+            "Generic-stroke5-cin",
+            "HanyuPinyin",
+            "SmartMandarin",
+            "TraditionalMandarin"
+        };
+
         private static string PickFirstRemainingEnabledModule(string userDir, List<string> suppressed)
         {
-            var candidates = new List<string>
-            {
-                "SmartCantonese",
-                "Generic-Relaxhk-cin",
-                "Generic-NewYale-cin",
-                "Generic-simplex-cin",
-                "Generic-cj-cin",
-                "Generic-simplex5-hk-cin",
-                "Generic-cj5-hk-cin",
-                "BlendedMixed",
-                "Generic-stroke5-cin",
-                "HanyuPinyin",
-                "SmartMandarin",
-                "TraditionalMandarin"
-            };
+            var candidates = new List<string>(BuiltInOrderedModuleIds);
             List<CinTableInfo> remainingCins = DiscoverInstalledGenericCins(userDir);
             for (int i = 0; i < remainingCins.Count; ++i)
             {
