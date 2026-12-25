@@ -469,11 +469,15 @@ HRESULT UnregisterTsfProfileAndCategories() {
     }
 
     HRESULT firstError = S_OK;
+    bool sawAccessDenied = false;
 
     ITfCategoryMgr* catMgr = nullptr;
     HRESULT hrCatMgr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
                                         IID_ITfCategoryMgr, reinterpret_cast<void**>(&catMgr));
     if (FAILED(hrCatMgr) || !catMgr) {
+        if (hrCatMgr == E_ACCESSDENIED) {
+            sawAccessDenied = true;
+        }
         RecordFirstFailure(firstError, FAILED(hrCatMgr) ? hrCatMgr : E_FAIL);
     } else {
         const std::vector<GUID> existingCats = QueryRegisteredCategories(catMgr);
@@ -485,6 +489,9 @@ HRESULT UnregisterTsfProfileAndCategories() {
             HRESULT catHr = catMgr->UnregisterCategory(CLSID_KeyKeyTextService, *cat, CLSID_KeyKeyTextService);
             if (FAILED(catHr) && !IsAbsentRegistrationHr(catHr) &&
                 !(!wasPresent && (catHr == E_INVALIDARG || catHr == E_FAIL))) {
+                if (catHr == E_ACCESSDENIED) {
+                    sawAccessDenied = true;
+                }
                 if (catHr == E_ACCESSDENIED || !IsTsfTipTreeAbsentInRegistry(HKEY_LOCAL_MACHINE)) {
                     RecordFirstFailure(firstError, catHr);
                 }
@@ -502,6 +509,9 @@ HRESULT UnregisterTsfProfileAndCategories() {
     HRESULT hrProfMgr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                          IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profileMgr));
     if (FAILED(hrProfMgr) || !profileMgr) {
+        if (hrProfMgr == E_ACCESSDENIED) {
+            sawAccessDenied = true;
+        }
         RecordFirstFailure(firstError, FAILED(hrProfMgr) ? hrProfMgr : E_FAIL);
     } else {
         auto unregisterLang = [&](LANGID langId) {
@@ -521,6 +531,9 @@ HRESULT UnregisterTsfProfileAndCategories() {
                 // On consecutive 64-bit -> 32-bit regsvr32 /u, msctf's GetProfile cache can briefly report
                 // the just-deleted TIP before UnregisterProfile returns E_FAIL/E_INVALIDARG; confirm actual
                 // HKLM registry presence before failing unless the error is E_ACCESSDENIED.
+                if (profHr == E_ACCESSDENIED) {
+                    sawAccessDenied = true;
+                }
                 const bool stillPresentAfter = IsTsfProfileKeyPresentInRegistry(langId);
                 if (profHr == E_ACCESSDENIED || stillPresentAfter ||
                     (profilePresent && profHr != E_INVALIDARG && profHr != E_FAIL)) {
@@ -540,7 +553,7 @@ HRESULT UnregisterTsfProfileAndCategories() {
     if (shouldUninit) {
         CoUninitialize();
     }
-    return firstError;
+    return sawAccessDenied ? E_ACCESSDENIED : firstError;
 }
 
 } // namespace

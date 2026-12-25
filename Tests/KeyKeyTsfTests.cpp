@@ -4272,6 +4272,44 @@ int main(int argc, char* argv[]) {
         Expect(eaten == TRUE && emptySelCtx.backend.queuedAsyncSessions.empty(),
                "Section 13g: Succeeded sync InputScope read with empty selection does not block typing or queue async probes");
 
+        // 13g-async. Denied TF_ES_SYNC + empty GetSelection in async DoEditSession must cache non-password
+        // (matching sync 13g) instead of wedging permanently in pure-English pass-through, while never
+        // overwriting an already-cached IS_PASSWORD verdict.
+        MockEditableTfContext asyncEmptySelCtx;
+        asyncEmptySelCtx.exposeInputScope = true;
+        asyncEmptySelCtx.emptySelection = true;
+        asyncEmptySelCtx.backend.blockSyncAndQueueAsync = true;
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&asyncEmptySelCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE && asyncEmptySelCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13g-async: Denied TF_ES_SYNC on uncached empty-selection context queues 1 async probe");
+        while (!asyncEmptySelCtx.backend.queuedAsyncSessions.empty()) {
+            asyncEmptySelCtx.backend.drainOldestAsyncSession();
+        }
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&asyncEmptySelCtx, 'A', 0, &eaten);
+        Expect(eaten == TRUE,
+               "Section 13g-async: Drained async empty-selection read caches non-password and restores Chinese typing");
+        MockEditableTfContext asyncPwdThenEmptyCtx;
+        asyncPwdThenEmptyCtx.exposeInputScope = true;
+        asyncPwdThenEmptyCtx.inputScopeProp.scope = IS_PASSWORD;
+        asyncPwdThenEmptyCtx.backend.blockSyncAndQueueAsync = true;
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&asyncPwdThenEmptyCtx, 'A', 0, &eaten);
+        while (!asyncPwdThenEmptyCtx.backend.queuedAsyncSessions.empty()) {
+            asyncPwdThenEmptyCtx.backend.drainOldestAsyncSession();
+        }
+        asyncPwdThenEmptyCtx.emptySelection = true;
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&asyncPwdThenEmptyCtx, 'A', 0, &eaten);
+        while (!asyncPwdThenEmptyCtx.backend.queuedAsyncSessions.empty()) {
+            asyncPwdThenEmptyCtx.backend.drainOldestAsyncSession();
+        }
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&asyncPwdThenEmptyCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE,
+               "Section 13g-async: Subsequent empty selection never overwrites cached IS_PASSWORD verdict");
+
         // 13h. Stale async callback after OnPopContext is rejected (prevents ABA password-field cache poisoning)
         MockEditableTfContext staleCtx;
         staleCtx.exposeInputScope = true;

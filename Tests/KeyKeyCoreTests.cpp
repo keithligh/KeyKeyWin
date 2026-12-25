@@ -6346,44 +6346,64 @@ int main(int argc, char* argv[]) {
         rtMix.checkAndReloadConfigIfNeeded(true);
         sMix->activate();
         {
-            // Quick 3 (`Generic-simplex-cin`) 3rd-letter extension: `b-u-t` -> `但係`
+            // Quick 3 (`Generic-simplex-cin`) 3rd-letter extension: `b-u-t` -> `但係` (including testOnly=true VK probe)
             sMix->clearComposition();
-            std::wstring committed;
+            BYTE ks[256] = {};
             KeyKeyStepResult res;
-            TypeKeys(*sMix, "but", committed, res);
+            for (UINT vk : {'B', 'U', 'T'}) {
+                auto probe = sMix->handleVirtualKey(vk, 0, ks, false, true);
+                Expect(probe.handled, "Section 44d: Quick 3 + EnableEnglishTranslation testOnly=true claims key");
+                res = sMix->handleVirtualKey(vk, 0, ks, false, false);
+                Expect(res.handled, "Section 44d: Quick 3 + EnableEnglishTranslation handleVirtualKey handles key");
+            }
             Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u4F46\u4FC2",
                    "Section 44d: Quick 3 + EnableEnglishTranslation 'but' extends past 2 radicals to 但係");
             sMix->clearComposition();
         }
         {
-            // Stroke5 (`Generic-stroke5-cin`) non-stroke word: `forget` -> `唔記得`
+            // Stroke5 (`Generic-stroke5-cin`) non-stroke word: `forget` -> `唔記得` (including testOnly=true VK probe)
             Expect(rtMix.setPrimaryInputMethod("Generic-stroke5-cin"), "Section 44d: Switch to Stroke5");
             sMix->activate();
-            std::wstring committed;
+            BYTE ks[256] = {};
             KeyKeyStepResult res;
-            TypeKeys(*sMix, "forget", committed, res);
+            for (UINT vk : {'F', 'O', 'R', 'G', 'E', 'T'}) {
+                auto probe = sMix->handleVirtualKey(vk, 0, ks, false, true);
+                Expect(probe.handled, "Section 44d: Stroke5 + EnableEnglishTranslation testOnly=true claims key");
+                res = sMix->handleVirtualKey(vk, 0, ks, false, false);
+                Expect(res.handled, "Section 44d: Stroke5 + EnableEnglishTranslation handleVirtualKey handles key");
+            }
             Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u5514\u8A18\u5F97",
                    "Section 44d: Stroke5 + EnableEnglishTranslation 'forget' -> 唔記得");
             sMix->clearComposition();
         }
         {
-            // SmartCantonese: `forget` -> `唔記得`
+            // SmartCantonese: `forget` -> `唔記得` (including testOnly=true VK probe)
             Expect(rtMix.setPrimaryInputMethod("SmartCantonese"), "Section 44d: Switch to SmartCantonese");
             sMix->activate();
-            std::wstring committed;
+            BYTE ks[256] = {};
             KeyKeyStepResult res;
-            TypeKeys(*sMix, "forget", committed, res);
+            for (UINT vk : {'F', 'O', 'R', 'G', 'E', 'T'}) {
+                auto probe = sMix->handleVirtualKey(vk, 0, ks, false, true);
+                Expect(probe.handled, "Section 44d: SmartCantonese + EnableEnglishTranslation testOnly=true claims key");
+                res = sMix->handleVirtualKey(vk, 0, ks, false, false);
+                Expect(res.handled, "Section 44d: SmartCantonese + EnableEnglishTranslation handleVirtualKey handles key");
+            }
             Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u5514\u8A18\u5F97",
                    "Section 44d: SmartCantonese + EnableEnglishTranslation 'forget' -> 唔記得");
             sMix->clearComposition();
         }
         {
-            // HanyuPinyin: `forget` -> `唔記得`
+            // HanyuPinyin: `forget` -> `唔記得` (including testOnly=true VK probe)
             Expect(rtMix.setPrimaryInputMethod("HanyuPinyin"), "Section 44d: Switch to HanyuPinyin");
             sMix->activate();
-            std::wstring committed;
+            BYTE ks[256] = {};
             KeyKeyStepResult res;
-            TypeKeys(*sMix, "forget", committed, res);
+            for (UINT vk : {'F', 'O', 'R', 'G', 'E', 'T'}) {
+                auto probe = sMix->handleVirtualKey(vk, 0, ks, false, true);
+                Expect(probe.handled, "Section 44d: HanyuPinyin + EnableEnglishTranslation testOnly=true claims key");
+                res = sMix->handleVirtualKey(vk, 0, ks, false, false);
+                Expect(res.handled, "Section 44d: HanyuPinyin + EnableEnglishTranslation handleVirtualKey handles key");
+            }
             Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u5514\u8A18\u5F97",
                    "Section 44d: HanyuPinyin + EnableEnglishTranslation 'forget' -> 唔記得");
             sMix->clearComposition();

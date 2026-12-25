@@ -17,7 +17,7 @@ KeyKey for Windows 11 publishes bilingual Traditional Chinese and English releas
 - **候選視窗右對齊來源標註與偏好設定文案更新：**
   - 候選視窗新增右對齊淺色來源標註（直排顯示 `<按鍵> · 倉 / 粵 / 英譯 / EN`，橫排顯示精簡 `倉 / 粵 / 譯 / EN` 標記，深淺色及高對比反白列皆清晰易讀），並透過向後相容的 `UiHostProtocol` v2 選用尾端欄位傳遞至獨立 UI 進程，避免升級未重開機前的跨版本相容問題。
   - 同步更新偏好設定「關於」說明、個人詞庫適用範圍提示及已排斥詞彙欄位標題，補齊漢語拼音、混合輸入與 Unicode 16.0.0 Unihan 資訊。
-- **修正解除安裝 32 位元 TSF 元件偶發 `regsvr32` 錯誤碼 5：** 解除安裝依序取消註冊 64 位元與 32 位元 TSF 元件時，若 64 位元已清除共用 `CTF\TIP` 登錄樹，32 位元階段不再因 `msctf` 暫態回傳值而誤判失敗中斷，同時仍嚴格確認雙位元 `CLSID` 與 `CTF\TIP` 皆已移除。
+- **修正解除安裝 32 位元 TSF 元件偶發 `regsvr32` 錯誤碼 5 與升級後純英文鎖死問題：** 解除安裝依序取消註冊 64 位元與 32 位元 TSF 元件時不再因 `msctf` 暫態回傳值而誤判失敗中斷；同時修正非同步 `InputScope` 空選取區誤判造成純英文直通、清除安裝升級後殘留的 `InputMethodOverride=0409:00000409` 並將 KeyKey 設為 `0x0404` 預設輸入法，以及避免升級期間未重啟舊進程覆寫新版預設輸入法設定。
 - **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）或直接執行下方 `KeyKeyWin-Setup-1.0.35.exe` 升級（完整保留 `%APPDATA%\KeyKey` 內的個人詞庫、自訂 `.cin` 碼表、自訂聯想詞表、自訂英譯詞表與偏好設定）。
 
 ### English
@@ -34,7 +34,7 @@ KeyKey for Windows 11 publishes bilingual Traditional Chinese and English releas
 - **Right-Aligned Candidate Source Annotations & Preferences Copy Polish:**
   - Direct2D `CandidateWindow` renders muted right-aligned source annotations (`<key> · 倉 / 粵 / 英譯 / EN` in vertical layout; compact `倉 / 粵 / 譯 / EN` tags in horizontal layout) with AA contrast on dark highlighted pills, transported over an optional trailing `UiHostProtocol` v2 tail for zero pre-reboot upgrade friction.
   - Updates the Preferences About summary, User Phrases scope note, and Excluded Phrases reading column header to cover Hanyu Pinyin, Mixed Input, and Unicode 16.0.0 Unihan.
-- **Fixed Consecutive 64-Bit to 32-Bit TSF Uninstaller `regsvr32` Exit Code 5:** Reconciles idempotent `msctf.dll` profile/category absence in `DllUnregisterServer` and verifies both bitness `CLSID` and `CTF\TIP` registry absence in `KeyKeyUninstall.exe` so uninstalling `KeyKeyTSF32.dll` immediately after `KeyKeyTSF64.dll` no longer aborts falsely when all keys are already cleanly removed.
+- **Fixed Consecutive 64-Bit to 32-Bit TSF Uninstaller `regsvr32` Exit Code 5 & Post-Upgrade English Passthrough:** Reconciles idempotent `msctf.dll` profile/category absence in `DllUnregisterServer` while preserving `E_ACCESSDENIED` checks; fixes the async `InputScope` empty-selection deadlock in `TextService`, clears stale `0409:00000409` `InputMethodOverride` entries left by `ILOT_UNINSTALL` while setting KeyKey as the `0x0404` default profile on reactivation, and prevents un-restarted older processes from overwriting newer `PrimaryInputMethod` settings on disk.
 - **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.0.35.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
 ### 下載與校驗 / Downloads & Checksums

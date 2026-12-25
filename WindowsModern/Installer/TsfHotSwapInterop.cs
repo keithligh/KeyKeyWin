@@ -2373,6 +2373,46 @@ namespace KeyKeyWinNative
             return snap != null && snap.ActiveLangId != 0;
         }
 
+        // Reconciles HKCU\Control Panel\International\User Profile\InputMethodOverride after
+        // ReleaseActiveKeyKeyTipWithSnapshot's ILOT_UNINSTALL call, which causes Windows input.dll
+        // to synthesize "0409:00000409" and strand newly launched processes in US English.
+        public static void ReconcilePostUninstallInputMethodOverride(
+            RegistryKey userHiveRoot,
+            bool hadImoBefore,
+            string origImo,
+            bool willReactivateKeyKey)
+        {
+            if (userHiveRoot == null) return;
+            try
+            {
+                using (RegistryKey upKey = userHiveRoot.OpenSubKey(@"Control Panel\International\User Profile", true))
+                {
+                    if (upKey == null) return;
+                    string curImo = upKey.GetValue("InputMethodOverride", "") as string;
+                    if (hadImoBefore && !string.IsNullOrWhiteSpace(origImo) && ContainsKeyKeyOrExperimentalClsid(origImo))
+                    {
+                        if (!string.Equals(curImo, TipId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            upKey.SetValue("InputMethodOverride", TipId, RegistryValueKind.String);
+                        }
+                        return;
+                    }
+                    if (!hadImoBefore && !string.IsNullOrWhiteSpace(curImo) &&
+                        !ContainsKeyKeyOrExperimentalClsid(curImo))
+                    {
+                        upKey.DeleteValue("InputMethodOverride", false);
+                        return;
+                    }
+                    if (willReactivateKeyKey &&
+                        string.Equals(curImo, "0409:00000409", StringComparison.OrdinalIgnoreCase))
+                    {
+                        upKey.DeleteValue("InputMethodOverride", false);
+                    }
+                }
+            }
+            catch { }
+        }
+
         // Canonical SSOT additive TIP enablement for both current interactive user and loaded foreign SIDs.
         public static bool EnableKeyKeyTipForUser(
             string resolvedSid,
@@ -2383,6 +2423,24 @@ namespace KeyKeyWinNative
         {
             if (isCurrentUser)
             {
+                bool hadImoBefore = false;
+                string origImo = null;
+                try
+                {
+                    using (RegistryKey upBefore = Registry.CurrentUser.OpenSubKey(@"Control Panel\International\User Profile", false))
+                    {
+                        if (upBefore != null)
+                        {
+                            object rawImo = upBefore.GetValue("InputMethodOverride", null);
+                            if (rawImo is string)
+                            {
+                                hadImoBefore = true;
+                                origImo = (string)rawImo;
+                            }
+                        }
+                    }
+                }
+                catch { }
                 bool hadGenuineTwBefore = (preSnap != null && preSnap.HadGenuineTwProfile) ||
                                           HasGenuineTwProfile(Registry.CurrentUser);
                 string priorLangTag = DetectActiveTraditionalChineseLang(Registry.CurrentUser);
@@ -2436,7 +2494,10 @@ namespace KeyKeyWinNative
                 {
                     PruneSynthesizedDuplicateTwProfile(Registry.CurrentUser, hadGenuineTwBefore);
                     EnsureCanonicalTipEnabledInTsf();
-                    if (ShouldReactivateTipAfterEnable(snap, forceActivateInSession))
+                    bool shouldReactivate = ShouldReactivateTipAfterEnable(snap, forceActivateInSession);
+                    ReconcilePostUninstallInputMethodOverride(
+                        Registry.CurrentUser, hadImoBefore, origImo, shouldReactivate);
+                    if (shouldReactivate)
                     {
                         try { ReactivateKeyKeyTip(0x0404); } catch { }
                     }
@@ -2709,11 +2770,16 @@ namespace KeyKeyWinNative
                     if (comType != null)
                     {
                         rawMgr = Activator.CreateInstance(comType);
+                        Guid clsid = ClsidKeyKeyTextService;
+                        Guid guidProfile = GuidKeyKeyProfile;
+                        var profiles = rawMgr as ITfInputProcessorProfiles;
+                        if (profiles != null)
+                        {
+                            try { profiles.SetDefaultLanguageProfile(langId, ref clsid, ref guidProfile); } catch { }
+                        }
                         var profMgr = rawMgr as ITfInputProcessorProfileMgr;
                         if (profMgr != null)
                         {
-                            Guid clsid = ClsidKeyKeyTextService;
-                            Guid guidProfile = GuidKeyKeyProfile;
                             profMgr.ActivateProfile(
                                 TfProfileTypeInputProcessor,
                                 langId,

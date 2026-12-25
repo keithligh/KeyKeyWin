@@ -5,6 +5,7 @@ authors = ["Keith Li <https://keithli.com>"]
 edition = "2021"
 license = "MIT"
 description = "Memory-safe 2026 Rust linguistic engine for KeyKeyWin (Windows 11 TSF IME)"
+autobins = false
 
 [lib]
 name = "keykey_engine"

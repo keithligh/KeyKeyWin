@@ -679,6 +679,7 @@ pub struct EngineRuntime {
     custom_english: BTreeMap<String, Vec<String>>,
     last_reload_check_tick: u64,
     last_tracked_module_id: String,
+    in_memory_primary_fallback: Option<String>,
 }
 
 impl EngineRuntime {
@@ -779,6 +780,7 @@ impl EngineRuntime {
             custom_english,
             last_reload_check_tick: 0,
             last_tracked_module_id: String::new(),
+            in_memory_primary_fallback: None,
         };
 
         let _ = rt.scan_user_cins(true);
@@ -845,6 +847,11 @@ impl EngineRuntime {
     }
 
     pub fn primary_input_method(&self) -> String {
+        if let Some(ref fb) = self.in_memory_primary_fallback {
+            if !fb.is_empty() {
+                return fb.clone();
+            }
+        }
         let p = self
             .loader_plist
             .root()
@@ -980,6 +987,7 @@ impl EngineRuntime {
                 .set_string("PrimaryInputMethod", prev);
             return false;
         }
+        self.in_memory_primary_fallback = None;
         self.ensure_module_plist_loaded(&canonical_id);
         self.last_tracked_module_id = canonical_id;
         true
@@ -1438,12 +1446,23 @@ impl EngineRuntime {
         if all.is_empty() {
             return false;
         }
-        let current = self.primary_input_method();
+        let persisted = self
+            .loader_plist
+            .root()
+            .get_str("PrimaryInputMethod")
+            .unwrap_or("")
+            .to_string();
+        let current = if persisted.is_empty() {
+            DEFAULT_PRIMARY_INPUT_METHOD.to_string()
+        } else {
+            persisted.clone()
+        };
         if all
             .iter()
             .any(|im| im.identifier == current && !im.suppressed)
         {
-            return false;
+            let cleared = self.in_memory_primary_fallback.take().is_some();
+            return cleared;
         }
         let replacement = all
             .iter()
@@ -1454,15 +1473,50 @@ impl EngineRuntime {
             return false;
         };
         if next_id == current {
+            self.in_memory_primary_fallback = None;
             return false;
         }
-        self.loader_plist
-            .root_mut()
-            .set_string("PrimaryInputMethod", &next_id);
-        let _ = self.loader_plist.write();
+        let is_known_suppressed = all.iter().any(|im| im.identifier == current);
+        let is_missing_generic_cin =
+            current.starts_with("Generic-") && current.ends_with("-cin");
+        if persisted.is_empty() || is_known_suppressed || is_missing_generic_cin {
+            self.in_memory_primary_fallback = None;
+            self.loader_plist
+                .root_mut()
+                .set_string("PrimaryInputMethod", &next_id);
+            let _ = self.loader_plist.write();
+            self.ensure_module_plist_loaded(&next_id);
+            self.last_tracked_module_id = next_id;
+            return true;
+        }
+        // Unrecognized non-generic PrimaryInputMethod (e.g. a newer release's built-in IM selected
+        // while this older DLL process is still resident during a rolling upgrade): fall back
+        // strictly in-memory so this process remains usable without clobbering disk preferences.
+        let changed = self.in_memory_primary_fallback.as_deref() != Some(next_id.as_str());
+        self.in_memory_primary_fallback = Some(next_id.clone());
         self.ensure_module_plist_loaded(&next_id);
         self.last_tracked_module_id = next_id;
-        true
+        changed
+    }
+
+    fn active_im_use_encoding(&self, module_id: &str) -> String {
+        match module_id {
+            "SmartCantonese" | "SmartMandarin" | "TraditionalMandarin" => String::new(),
+            "HanyuPinyin" => self.hanyu_pinyin_config().use_encoding,
+            BLENDED_MIXED_ID => self.blended_mixed_config().use_encoding,
+            _ => self.generic_im_config(module_id).use_encoding,
+        }
+    }
+
+    fn active_im_shift_always_upper(&self, module_id: &str) -> bool {
+        match module_id {
+            "SmartCantonese" => self.smart_cantonese_config().shift_key_always_commit_uppercase,
+            "HanyuPinyin" => self.hanyu_pinyin_config().shift_key_always_commit_uppercase,
+            BLENDED_MIXED_ID => self.blended_mixed_config().shift_key_always_commit_uppercase,
+            "SmartMandarin" => self.smart_mandarin_config().shift_key_always_commit_uppercase,
+            "TraditionalMandarin" => false,
+            _ => self.generic_im_config(module_id).shift_key_always_commit_uppercase,
+        }
     }
 
     pub fn flush_user_cache(&mut self) {
@@ -5105,6 +5159,15 @@ impl EngineSession {
 
         match key_code {
             KEY_ESC => {
+                if matches!(self.candidates, CandidateState::Blended { .. })
+                    && self.active_im == BLENDED_MIXED_ID
+                    && !self.generic_keys.is_empty()
+                    && !rt.blended_mixed_config().clear_composing_text_with_esc
+                {
+                    self.beep = true;
+                    self.state_changed = true;
+                    return Some(true);
+                }
                 let is_generic = matches!(
                     self.candidates,
                     CandidateState::Generic { .. } | CandidateState::Blended { .. }
@@ -5486,7 +5549,7 @@ impl EngineSession {
                 // Always check `self.active_im` (not the popup's `module_id`) before returning
                 // `None`, because multi-entry `UseOverrideTable` popups carry `module_id != active_im`
                 // while fallthrough dispatches to `handle_generic_cin_key(rt, &self.active_im, ...)`.
-                if matches!(self.candidates, CandidateState::Blended { .. }) {
+                if let CandidateState::Blended { live_compose, .. } = self.candidates {
                     if !numlock && !shift && raw_ch == '-' {
                         self.lock_generic_live_compose_if_any();
                         self.cand_page = if self.cand_page == 0 {
@@ -5509,23 +5572,25 @@ impl EngineSession {
                         return None;
                     }
                     if !shift {
-                        if let Some(pos) = self
-                            .cand_sel_keys
-                            .iter()
-                            .position(|k| *k != ' ' && k.to_ascii_lowercase() == ch)
-                        {
-                            if pos < self.current_page_len() {
-                                let global = self.cand_page * self.per_page() + pos;
-                                return Some(self.apply_candidate_index(rt, global));
+                        let allow_selkey = !live_compose || !raw_ch.is_ascii_alphabetic();
+                        if allow_selkey {
+                            if let Some(pos) = self
+                                .cand_sel_keys
+                                .iter()
+                                .position(|k| *k != ' ' && k.to_ascii_lowercase() == ch)
+                            {
+                                if pos < self.current_page_len() {
+                                    let global = self.cand_page * self.per_page() + pos;
+                                    return Some(self.apply_candidate_index(rt, global));
+                                }
+                                self.beep = true;
+                                return Some(true);
                             }
-                            self.beep = true;
-                            return Some(true);
                         }
                     }
                     if !numlock
-                        && !shift
                         && !caps_lock
-                        && (raw_ch.is_ascii_lowercase()
+                        && ((!shift && raw_ch.is_ascii_lowercase())
                             || (self.active_im == BLENDED_MIXED_ID && matches!(raw_ch, '?' | '*')))
                     {
                         return None;
@@ -6175,7 +6240,9 @@ impl EngineSession {
             if raw.len() >= 3 && raw.bytes().all(|b| b.is_ascii_lowercase()) {
                 let existing: HashSet<&str> = choices.iter().map(|c| c.text.as_str()).collect();
                 for (text, key_en) in rt.lookup_english_translation_candidates(&raw, false, 12) {
-                    if !existing.contains(text.as_str()) {
+                    if !existing.contains(text.as_str())
+                        && EngineRuntime::matches_encoding_filter(&cfg.use_encoding, &text)
+                    {
                         extra_en.push((text, format!("{key_en} · 英譯")));
                     }
                 }
@@ -7184,21 +7251,28 @@ impl EngineSession {
                 self.finalize_commit(rt, &ov);
             }
             if let Some(raw_en) = prev_raw_for_en {
+                let segs = self.cantonese.segments();
                 let canto_failed = self.cantonese.has_incomplete_tail()
                     && self
                         .cantonese
                         .collect_candidates(&rt.lexicon, &rt.user_cache)
                         .is_empty();
-                let invalid_canto_ch = matches!(ch, 'r' | 'v' | 'x' | 'q')
-                    || (raw_en.len() >= 2
-                        && self.cantonese.has_incomplete_tail()
-                        && !cantonese::is_valid_cantonese_prefix(cfg.scheme, &raw_en)
-                        && self
-                            .cantonese
-                            .segments()
-                            .iter()
-                            .all(|s| s.text.is_ascii() || s.is_literal));
-                if (canto_failed || invalid_canto_ch) && rt.has_english_translation_prefix(&raw_en) {
+                let dead_incomplete_tail = segs.iter().any(|s| {
+                    s.is_incomplete && !cantonese::is_valid_cantonese_prefix(cfg.scheme, &s.text)
+                });
+                let has_full_span_canto_segment = segs.len() == 1
+                    && !segs[0].is_incomplete
+                    && !segs[0].is_literal
+                    && !segs[0].is_punctuation;
+                let exact_en_on_non_phrase_canto = raw_en.len() >= 4
+                    && !has_full_span_canto_segment
+                    && !rt
+                        .lookup_english_translation_candidates(&raw_en, false, 1)
+                        .is_empty();
+                if ((canto_failed || dead_incomplete_tail)
+                    && rt.has_english_translation_prefix(&raw_en))
+                    || exact_en_on_non_phrase_canto
+                {
                     self.cantonese.clear();
                     self.english_fallback_keys = raw_en;
                     self.refresh_english_fallback_candidates(rt);
@@ -8595,7 +8669,9 @@ impl EngineSession {
                 let mut seen: HashSet<String> = cands.iter().cloned().collect();
                 annotations = vec![String::new(); cands.len()];
                 for (text, key_en) in en_hits {
-                    if seen.insert(text.clone()) {
+                    if EngineRuntime::matches_encoding_filter(&cfg.use_encoding, &text)
+                        && seen.insert(text.clone())
+                    {
                         cands.push(text);
                         annotations.push(format!("{key_en} · 英譯"));
                     }
@@ -8650,12 +8726,15 @@ impl EngineSession {
             self.close_candidates();
             return;
         }
+        let use_encoding = rt.active_im_use_encoding(&self.active_im);
         let en_hits = rt.lookup_english_translation_candidates(&pat, true, 36);
         let mut items: Vec<String> = Vec::with_capacity(en_hits.len() + 1);
         let mut annotations: Vec<String> = Vec::with_capacity(en_hits.len() + 1);
         let mut seen: HashSet<String> = HashSet::new();
         for (text, key_en) in en_hits {
-            if seen.insert(text.clone()) {
+            if EngineRuntime::matches_encoding_filter(&use_encoding, &text)
+                && seen.insert(text.clone())
+            {
                 items.push(text);
                 annotations.push(format!("{key_en} · 英譯"));
             }
@@ -8688,11 +8767,14 @@ impl EngineSession {
             self.close_candidates();
             return;
         }
+        let use_encoding = rt.active_im_use_encoding(&self.active_im);
         let en_hits = rt.lookup_english_translation_candidates(&pat, true, 36);
         let mut items: Vec<BlendedCandidate> = Vec::with_capacity(en_hits.len() + 1);
         let mut seen: HashSet<String> = HashSet::new();
         for (text, key_en) in en_hits {
-            if seen.insert(text.clone()) {
+            if EngineRuntime::matches_encoding_filter(&use_encoding, &text)
+                && seen.insert(text.clone())
+            {
                 items.push(BlendedCandidate {
                     text,
                     annotation: format!("{key_en} · 英譯"),
@@ -8775,7 +8857,9 @@ impl EngineSession {
         if !numlock && (shift || caps_lock) && ch.is_ascii_alphabetic() {
             let raw = std::mem::take(&mut self.english_fallback_keys);
             self.close_candidates();
-            let out_ch = Self::resolve_direct_alpha_case(ch, shift, caps_lock, true);
+            let shift_always_upper = rt.active_im_shift_always_upper(&self.active_im);
+            let out_ch =
+                Self::resolve_direct_alpha_case(ch, shift, caps_lock, shift_always_upper);
             self.finalize_commit(rt, &format!("{raw}{out_ch}"));
             return true;
         }
@@ -8806,6 +8890,7 @@ impl EngineSession {
         let cj_cin = rt.lookup_cin_table(cj_mod_id);
         let mut cj_cfg = rt.generic_im_config(cj_mod_id);
         cj_cfg.use_encoding = bcfg.use_encoding.clone();
+        cj_cfg.use_dynamic_frequency = bcfg.use_dynamic_frequency;
 
         let has_wc = pat.contains('?') || pat.contains('*');
         let is_z_punct = pat.starts_with('z');
@@ -8925,7 +9010,9 @@ impl EngineSession {
                     &pat,
                     24,
                 ) {
-                    canto_scored.push((sc + 0.35, word, format!("{pat} · 粵")));
+                    if EngineRuntime::matches_encoding_filter(&bcfg.use_encoding, &word) {
+                        canto_scored.push((sc + 0.35, word, format!("{pat} · 粵")));
+                    }
                 }
                 if pat.len() >= 3 {
                     let ci_exact = format!("{}{pat}", cantonese::CANTONESE_ANCHOR_PREFIX);
@@ -8943,7 +9030,9 @@ impl EngineSession {
                                 .split_once('\t')
                                 .map(|(w, _)| w)
                                 .unwrap_or(top.value);
-                            if !word.is_empty() {
+                            if !word.is_empty()
+                                && EngineRuntime::matches_encoding_filter(&bcfg.use_encoding, word)
+                            {
                                 canto_scored.push((
                                     top.log_prob - 0.50,
                                     word.to_string(),
@@ -8961,7 +9050,11 @@ impl EngineSession {
             });
 
             // 3. Clean-room `@E:` English -> Cantonese/Traditional layer (`英譯`).
-            let en_hits = rt.lookup_english_translation_candidates(&pat, pat.len() >= 2, 36);
+            let en_hits: Vec<(String, String)> = rt
+                .lookup_english_translation_candidates(&pat, pat.len() >= 2, 36)
+                .into_iter()
+                .filter(|(text, _)| EngineRuntime::matches_encoding_filter(&bcfg.use_encoding, text))
+                .collect();
             let en_exact_present = en_hits.iter().any(|(_, k)| k == &pat);
 
             // When English is an exact match (e.g. `but`, `sometimes`, `use`, `forget`, `remember`,
@@ -9162,9 +9255,9 @@ impl EngineSession {
             return true;
         }
 
-        if !shift
-            && !caps_lock
-            && (ch.is_ascii_lowercase() || (!self.generic_keys.is_empty() && matches!(ch, '?' | '*')))
+        if !caps_lock
+            && ((!shift && ch.is_ascii_lowercase())
+                || (!self.generic_keys.is_empty() && matches!(ch, '?' | '*')))
         {
             if self.generic_keys.len() < BLENDED_MAX_KEY_LEN {
                 self.push_generic_key(ch, physical_ch);
@@ -9753,7 +9846,16 @@ impl EngineSession {
                 && pat.bytes().all(|b| b.is_ascii_lowercase())
                 && rt
                     .lookup_cin_table(&self.active_im)
-                    .map(|c| !c.has_key_with_prefix(&pat))
+                    .map(|c| {
+                        let norm = EngineRuntime::normalize_generic_query_key(
+                            &self.active_im,
+                            c.as_ref(),
+                            &pat,
+                            cfg.match_zero_or_more_char,
+                            cfg.use_uiojkl_stroke_keys,
+                        );
+                        !c.has_key_with_prefix(&norm)
+                    })
                     .unwrap_or(false);
             let combined = if show_latin_en {
                 pat.clone()
@@ -9836,6 +9938,8 @@ impl EngineSession {
                         && (k.is_ascii_alphabetic()
                             || (mask_pinyin_tones && ('1'..='5').contains(&k)))
                     {
+                        '\u{00B7}'
+                    } else if live_blended_unfocused && k.is_ascii_alphabetic() {
                         '\u{00B7}'
                     } else {
                         k
@@ -17833,6 +17937,240 @@ abc 乙
         rt.check_and_reload_config_if_needed(true, true);
         let restored = rt.lookup_english_translation_candidates("but", false, 8);
         assert_eq!(restored[0].0, "但係");
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1035_coderabbit_hardening_and_unknown_im_preserve() {
+        let root = std::env::temp_dir().join(format!(
+            "keykey_v1035_hardening_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert("@C:ngo".to_string(), vec![("我".to_string(), -1.2, 0.0)]);
+        unigrams.insert("@C:fo".to_string(), vec![("火".to_string(), -1.3, 0.0)]);
+        unigrams.insert("@C:ge".to_string(), vec![("嘅".to_string(), -1.3, 0.0)]);
+        unigrams.insert("@C:get".to_string(), vec![("吉".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:mi".to_string(), vec![("尾".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:ting".to_string(), vec![("停".to_string(), -1.5, 0.0)]);
+        unigrams.insert("@C:long".to_string(), vec![("浪".to_string(), -1.3, 0.0)]);
+        unigrams.insert("@C:hoeng".to_string(), vec![("香".to_string(), -1.2, 0.0)]);
+        unigrams.insert("@C:gong".to_string(), vec![("港".to_string(), -1.2, 0.0)]);
+        unigrams.insert("@C:hoeng gong".to_string(), vec![("香港".to_string(), -0.9, 0.0)]);
+        // Two `@CI:` entries: `lh` exact vs `nh` lazy l->n
+        unigrams.insert("@CI:nh".to_string(), vec![("你好\tnei5 hou2".to_string(), -2.0, 0.0)]);
+        unigrams.insert("@CI:lh".to_string(), vec![("離去\tlei4 heoi3".to_string(), -2.0, 0.0)]);
+        // Non-Big5 Plane-2 HKSCS char `𨋢` vs Big5 `電梯`
+        unigrams.insert("@CI:dt".to_string(), vec![("𨋢\tlip1".to_string(), -1.5, 0.0), ("電梯\tdin6 tai1".to_string(), -2.5, 0.0)]);
+        unigrams.insert(
+            "@E:lift".to_string(),
+            vec![("𨋢".to_string(), -1.0, 0.0), ("電梯".to_string(), -1.4, 0.0)],
+        );
+        unigrams.insert(
+            "@E:forget".to_string(),
+            vec![("唔記得".to_string(), -1.0, 0.0)],
+        );
+        unigrams.insert(
+            "@E:meeting".to_string(),
+            vec![("開會".to_string(), -1.0, 0.0)],
+        );
+        unigrams.insert(
+            "@E:long".to_string(),
+            vec![("長".to_string(), -1.0, 0.0)],
+        );
+
+        let cj_cin = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename cj\n%cname 倉頡\n%selkey 123456789\n%keyname begin\na 日\nb 月\nc 金\nd 木\nh 竹\ni 戈\nq 手\n%keyname end\n%chardef begin\nhqi 我\nhq 拆\naa 昌\n%chardef end\n",
+        )
+        .unwrap();
+        let st5_cin = CinTable::parse_str(
+            "Generic-stroke5-cin",
+            "%gen_inp\n%ename stroke5\n%cname 五筆畫\n%selkey 123456789\n%keyname begin\nh 一\ns 丨\np 丿\nn 丶\nz 乙\n%keyname end\n%chardef begin\npn 八\n%chardef end\n",
+        )
+        .unwrap();
+
+        let bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.35-hardening-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![cj_cin, st5_cin],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), bytes).unwrap();
+
+        // 1. Unknown forward-version PrimaryInputMethod falls back in-memory without overwriting disk plist
+        let loader_path = user_dir.join("com.keykeywin.KeyKey.plist");
+        fs::write(
+            &loader_path,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>PrimaryInputMethod</key><string>FutureImV1036</string>\
+             <key>EnableEnglishTranslation</key><string>true</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        let mut rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string())
+            .expect("init rt");
+        assert_eq!(rt.primary_input_method(), "SmartCantonese");
+        let on_disk = fs::read_to_string(&loader_path).unwrap();
+        assert!(
+            on_disk.contains("<string>FutureImV1036</string>"),
+            "unknown forward-version IM must not be overwritten on disk"
+        );
+
+        // 2. CodeRabbit #5: cantonese acronym onset_pen penalizes lazy onset (`lh` exact beats `nh` lazy l->n)
+        let acro = cantonese::lookup_cantonese_acronym_phrases(
+            CantoneseScheme::NewYale,
+            true,
+            &rt.lexicon,
+            "lh",
+            8,
+        );
+        assert!(acro.len() >= 2 && acro[0].0 == "離去" && acro[0].1 > acro[1].1);
+
+        // 3. CodeRabbit #2: SmartCantonese NewYale `or` -> `我` is not hijacked even with custom `or` EN entry
+        let custom_en_path = user_dir.join(CUSTOM_ENGLISH_FILENAME);
+        fs::write(&custom_en_path, "or\t或者\n").unwrap();
+        assert!(rt.set_primary_input_method("SmartCantonese"));
+        rt.check_and_reload_config_if_needed(true, true);
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+        for b in b"or" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let or_snap = sess.snapshot(&rt, false);
+        assert!(or_snap.candidates.iter().any(|c| c == "我"));
+        assert!(sess.english_fallback_keys.is_empty());
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        let _ = fs::remove_file(&custom_en_path);
+        rt.check_and_reload_config_if_needed(true, true);
+
+        // 4. Semantic full-span Cantonese coverage (`#2`) & `#10`:
+        //    - Colliding non-phrase NewYale `forget` (`for`+`get` = `火`+`吉`) and `meeting` (`mee`+`ting` = `尾`+`停`)
+        //      transition cleanly to English fallback (`唔記得`, `開會`).
+        //    - Single Cantonese syllable `long` (`浪`), attested phrase `heunggong` (`香港`), and explicit separator `for'get`
+        //      stay in pure SmartCantonese.
+        for (word, expected) in [("forget", "唔記得"), ("meeting", "開會")] {
+            for b in word.bytes() {
+                sess.handle_ov_key(&mut rt, b as u32, 0, "");
+            }
+            let snap = sess.snapshot(&rt, false);
+            assert_eq!(snap.composing_text, word);
+            assert_eq!(snap.candidates[0], expected);
+            sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        }
+        for (word, expected) in [("long", "浪"), ("heunggong", "香港")] {
+            for b in word.bytes() {
+                sess.handle_ov_key(&mut rt, b as u32, 0, "");
+            }
+            let snap = sess.snapshot(&rt, false);
+            assert!(sess.english_fallback_keys.is_empty());
+            assert_eq!(snap.candidates[0], expected);
+            sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        }
+        for b in b"for'get" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert!(sess.english_fallback_keys.is_empty());
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>ShiftKeyAlwaysCommitUppercaseCharacters</key><string>false</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, true);
+        for b in b"forget" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let sh_snap = sess.handle_ov_key(&mut rt, b'A' as u32, MOD_SHIFT, "");
+        assert_eq!(sh_snap.committed_text, "forgeta");
+
+        // 5. CodeRabbit #6, #7, #8, #9: BlendedMixed ESC=false, alphabetic selkey live guard, Shift+? wildcard, BIG5 filter
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.BlendedMixed.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>CangjieGeneration</key><string>3</string>\
+             <key>CandidateSelectionKeys</key><string>asdfghjkl</string>\
+             <key>ClearComposingTextWithEsc</key><string>false</string>\
+             <key>UseCharactersSupportedByEncoding</key><string>BIG-5</string>\
+             <key>UseDynamicFrequency</key><string>false</string>\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        assert!(rt.set_primary_input_method(BLENDED_MIXED_ID));
+        rt.check_and_reload_config_if_needed(true, true);
+        sess.activate(&mut rt);
+
+        // #7: live typing `a` then `a` appends (`aa` -> `昌`), does NOT fire selkey `'a'`, and masks badge to `·`
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        let live_snap = sess.snapshot(&rt, false);
+        assert!(live_snap.selection_keys.iter().all(|k| *k == '\u{00B7}'));
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        let aa_snap = sess.snapshot(&rt, false);
+        assert_eq!(aa_snap.candidates[0], "昌");
+        // #6: ClearComposingTextWithEsc=false beeps and preserves buffer
+        let esc_snap = sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        assert!(esc_snap.beep && !esc_snap.composing_text.is_empty());
+        // Locking panel via Down unmasks alphabetic selkeys and selects `昌` with `a`
+        let locked_snap = sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
+        assert_eq!(locked_snap.selection_keys[0], 'a');
+        let picked = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        assert_eq!(picked.committed_text, "昌");
+
+        // #8: physical Shift+? wildcard accepted while composing (`h` + Shift+`?` + `i` -> `我`)
+        sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'?' as u32, MOD_SHIFT, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        let wc_snap = sess.snapshot(&rt, false);
+        assert!(wc_snap.candidates.iter().any(|c| c == "我"));
+        sess.clear();
+
+        // #9: BIG5 encoding filter excludes non-Big5 `𨋢` while keeping Big5 `電梯` in both `@E:` and `@CI:`
+        for b in b"lift" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let lift_snap = sess.snapshot(&rt, false);
+        assert!(!lift_snap.candidates.iter().any(|c| c == "𨋢"));
+        assert!(lift_snap.candidates.iter().any(|c| c == "電梯"));
+        sess.clear();
+        for b in b"dt" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let dt_snap = sess.snapshot(&rt, false);
+        assert!(!dt_snap.candidates.iter().any(|c| c == "𨋢"));
+        assert!(dt_snap.candidates.iter().any(|c| c == "電梯"));
+        sess.clear();
+
+        // 6. CodeRabbit #12: Stroke5 `lu` (`l`->`p`, `u`->`n`) renders `丿丶`, NOT raw `lu`
+        assert!(rt.set_primary_input_method("Generic-stroke5-cin"));
+        sess.activate(&mut rt);
+        for b in b"lu" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let st5_snap = sess.snapshot(&rt, false);
+        assert_eq!(st5_snap.composing_text, "丿丶");
+        assert!(st5_snap.candidates.iter().any(|c| c == "八"));
 
         sess.deactivate(&mut rt);
         drop(rt);

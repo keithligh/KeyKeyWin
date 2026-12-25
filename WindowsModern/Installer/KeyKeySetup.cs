@@ -2408,6 +2408,46 @@ namespace KeyKeyInstaller
                             }
                         }
                     }
+
+                    // 8n. Post-ILOT_UNINSTALL InputMethodOverride reconciliation (v1.0.35):
+                    //     (A) no prior override + ILOT_UNINSTALL synthesized 0409:00000409 -> deleted;
+                    //     (B) prior KeyKey override replaced by 0409:00000409 -> restored to canonical TipId;
+                    //     (C) prior 0409:00000409 + interactive/active reactivation -> deleted;
+                    //     (D) prior 0409:00000409 + quiet non-reactivating install -> preserved untouched.
+                    using (RegistryKey h14 = Registry.CurrentUser.CreateSubKey(hiveTestRoot + @"\CaseN_ReconcilePostUninstallImo"))
+                    {
+                        using (RegistryKey up = h14.CreateSubKey(@"Control Panel\International\User Profile"))
+                        {
+                            up.SetValue("InputMethodOverride", "0409:00000409", RegistryValueKind.String);
+                        }
+                        TsfHotSwapInterop.ReconcilePostUninstallInputMethodOverride(h14, false, null, false);
+                        using (RegistryKey up = h14.OpenSubKey(@"Control Panel\International\User Profile", true))
+                        {
+                            if (up.GetValue("InputMethodOverride", null) != null)
+                                throw new Exception("CaseN-A failed to delete ILOT_UNINSTALL-synthesized 0409:00000409.");
+                            up.SetValue("InputMethodOverride", "0409:00000409", RegistryValueKind.String);
+                        }
+                        TsfHotSwapInterop.ReconcilePostUninstallInputMethodOverride(h14, true, TsfHotSwapInterop.TipId, true);
+                        using (RegistryKey up = h14.OpenSubKey(@"Control Panel\International\User Profile", true))
+                        {
+                            if (!string.Equals(up.GetValue("InputMethodOverride", "") as string, TsfHotSwapInterop.TipId, StringComparison.OrdinalIgnoreCase))
+                                throw new Exception("CaseN-B failed to restore prior KeyKey InputMethodOverride.");
+                            up.SetValue("InputMethodOverride", "0409:00000409", RegistryValueKind.String);
+                        }
+                        TsfHotSwapInterop.ReconcilePostUninstallInputMethodOverride(h14, true, "0409:00000409", true);
+                        using (RegistryKey up = h14.OpenSubKey(@"Control Panel\International\User Profile", true))
+                        {
+                            if (up.GetValue("InputMethodOverride", null) != null)
+                                throw new Exception("CaseN-C failed to clear 0409:00000409 when reactivating KeyKey.");
+                            up.SetValue("InputMethodOverride", "0409:00000409", RegistryValueKind.String);
+                        }
+                        TsfHotSwapInterop.ReconcilePostUninstallInputMethodOverride(h14, true, "0409:00000409", false);
+                        using (RegistryKey up = h14.OpenSubKey(@"Control Panel\International\User Profile", false))
+                        {
+                            if (!string.Equals(up.GetValue("InputMethodOverride", "") as string, "0409:00000409", StringComparison.OrdinalIgnoreCase))
+                                throw new Exception("CaseN-D unexpectedly altered deliberate quiet-install 0409:00000409 override.");
+                        }
+                    }
                 }
                 finally
                 {

@@ -4236,7 +4236,7 @@ pub fn lookup_cantonese_acronym_phrases(
             if word.is_empty() {
                 continue;
             }
-            let score = hit.log_prob - onset_pen;
+            let score = hit.log_prob + onset_pen;
             best.entry(word.to_string())
                 .and_modify(|cur| {
                     if (cur.1 && !is_jp_last) || (cur.1 == is_jp_last && score > cur.0) {

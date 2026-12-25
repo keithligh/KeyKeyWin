@@ -2381,6 +2381,12 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
             bool asyncPwd = false;
             if (probeScope(ec, ctxHolder.get(), propHolder.get(), asyncPwd)) {
                 selfHolder->setCachedInputScopeContext(ctxHolder.get(), asyncPwd);
+            } else if (selfHolder->m_cachedInputScopeContext != ctxHolder.get()) {
+                // Async read ran cleanly with a valid edit cookie, but the context had no active
+                // selection range yet (matching sync-path empty-selection handling above). Cache
+                // non-password without clobbering any previously verified IS_PASSWORD verdict so
+                // hosts that deny TF_ES_SYNC cannot wedge permanently in pure-English pass-through.
+                selfHolder->setCachedInputScopeContext(ctxHolder.get(), false);
             }
             return S_OK;
         });
