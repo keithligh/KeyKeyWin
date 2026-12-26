@@ -1046,9 +1046,7 @@ impl SmartMandarinComposer {
             user_cache
                 .overrides
                 .insert(choice.qstring.clone(), choice.text.clone());
-            user_cache
-                .dirty_overrides
-                .push((choice.qstring.clone(), choice.text.clone()));
+            user_cache.push_dirty_override(choice.qstring.clone(), choice.text.clone());
         }
 
         self.redecode(lexicon, user_cache);
@@ -1067,9 +1065,7 @@ impl SmartMandarinComposer {
                 );
                 let learned_prob = -0.15f32;
                 user_cache.bigrams.insert(key.clone(), learned_prob);
-                user_cache
-                    .dirty_bigrams
-                    .push((key.0, key.1, key.2, learned_prob));
+                user_cache.push_dirty_bigram(key.0, key.1, key.2, learned_prob);
             }
         }
 

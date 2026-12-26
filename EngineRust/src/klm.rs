@@ -472,7 +472,7 @@ impl LexiconStore {
             }
         }
 
-        let mut version = String::from("1.0.35-win11");
+        let mut version = String::from("1.0.36-win11");
         if db.has_table("cooked_information")? {
             if let Ok(mut st) = db.prepare("SELECT value FROM cooked_information WHERE key = 'version' LIMIT 1") {
                 if let Ok(StepResult::Row) = st.step() {
@@ -1959,7 +1959,7 @@ mod tests {
         unigrams.insert("@E:cat".to_string(), vec![("貓".to_string(), -1.2, 0.0)]);
 
         let bytes = build_klm_bytes(&KlmBuildInput {
-            version: "1.0.35-win11-test".to_string(),
+            version: "1.0.36-win11-test".to_string(),
             unigrams,
             bigrams: Vec::new(),
             bpmf_fwd: BTreeMap::new(),

@@ -98,6 +98,44 @@ pub struct UserLearningCache {
 }
 
 const USER_DB_SCHEMA_VERSION: i64 = 3;
+const HOT_KEYSTROKE_BUSY_TIMEOUT_MS: i32 = 25;
+const MAX_DIRTY_QUEUE_ENTRIES: usize = 512;
+
+fn push_bounded_dirty<T>(queue: &mut Vec<T>, item: T) {
+    if queue.len() >= MAX_DIRTY_QUEUE_ENTRIES {
+        let drop_n = queue.len() - MAX_DIRTY_QUEUE_ENTRIES + 1;
+        queue.drain(0..drop_n);
+    }
+    queue.push(item);
+}
+
+impl UserLearningCache {
+    pub fn push_dirty_override(&mut self, qstring: String, candidate: String) {
+        push_bounded_dirty(&mut self.dirty_overrides, (qstring, candidate));
+    }
+
+    pub fn push_dirty_bigram(&mut self, prev: String, qstring: String, candidate: String, prob: f32) {
+        push_bounded_dirty(&mut self.dirty_bigrams, (prev, qstring, candidate, prob));
+    }
+}
+
+fn apply_user_db_write_pragmas(db: &SqliteDb) {
+    // `PRAGMA journal_mode = WAL` persists on disk, whereas `PRAGMA synchronous` is strictly
+    // per-connection in SQLite (defaulting to FULL = FlushFileBuffers on every commit).
+    // Always set NORMAL on write connections so interactive candidate selections never fsync
+    // synchronously on the foreground app's TSF UI thread.
+    let _ = db.execute("PRAGMA synchronous = NORMAL;");
+}
+
+fn refresh_verified_storage_after_local_commit(path: &Path, cache: &mut UserLearningCache) {
+    if read_user_db_epoch_sidecar(path)
+        == Some((cache.data_version, cache.phrase_epoch, cache.import_epoch))
+    {
+        cache.last_verified_storage = read_db_storage_stamp(path);
+    } else {
+        cache.last_verified_storage = None;
+    }
+}
 
 fn sort_generic_order_bucket(list: &mut Vec<GenericOrderEntry>) {
     list.sort_by(|a, b| {
@@ -185,12 +223,15 @@ pub fn open_or_init_user_phrase_db(path: &Path, busy_timeout_ms: i32) -> Result<
 
     // PRAGMA user_version parses page 1 (rejecting corrupt non-SQLite headers) and lets
     // already-initialized databases skip all 11 schema DDLs on hot-path writes.
+    // Still apply per-connection `PRAGMA synchronous = NORMAL` before returning!
     let schema_ver = read_pragma_user_version(&db)?;
     if schema_ver >= USER_DB_SCHEMA_VERSION {
+        apply_user_db_write_pragmas(&db);
         return Ok(db);
     }
 
     db.enable_wal_or_fallback();
+    apply_user_db_write_pragmas(&db);
     db.execute(
         "CREATE TABLE IF NOT EXISTS user_unigrams (qstring TEXT, current TEXT, probability REAL, backoff REAL);",
     )?;
@@ -627,12 +668,12 @@ fn reload_cache_preserving_dirty(
             fresh
                 .bigrams
                 .insert((prev.clone(), cq.clone(), curr.clone()), prob);
-            fresh.dirty_bigrams.push((prev, cq, curr, prob));
+            fresh.push_dirty_bigram(prev, cq, curr, prob);
         }
         for (q, curr) in dirty_overrides {
             if !fresh.candidate_freqs.contains_key(&q) {
                 fresh.overrides.insert(q.clone(), curr.clone());
-                fresh.dirty_overrides.push((q, curr));
+                fresh.push_dirty_override(q, curr);
             }
         }
     }
@@ -640,9 +681,10 @@ fn reload_cache_preserving_dirty(
         for (mid, qk, cand, gdelta, gseq) in dirty_generic_orders {
             fresh.generic_next_seq = fresh.generic_next_seq.max(gseq.saturating_add(1));
             bump_generic_order_in_memory(&mut fresh, &mid, &qk, &cand, gdelta, gseq);
-            fresh
-                .dirty_generic_orders
-                .push((mid, qk, cand, gdelta, gseq));
+            push_bounded_dirty(
+                &mut fresh.dirty_generic_orders,
+                (mid, qk, cand, gdelta, gseq),
+            );
         }
         let mut touched_freq_qs: HashSet<String> = HashSet::new();
         for (q, cand, fdelta, fseq) in dirty_candidate_freqs {
@@ -658,7 +700,7 @@ fn reload_cache_preserving_dirty(
                 entry.1 = entry.1.max(fseq);
             }
             touched_freq_qs.insert(q.clone());
-            fresh.dirty_candidate_freqs.push((q, cand, fdelta, fseq));
+            push_bounded_dirty(&mut fresh.dirty_candidate_freqs, (q, cand, fdelta, fseq));
         }
         for tq in touched_freq_qs {
             recompute_top_override_for_qstring(&mut fresh, &tq);
@@ -688,7 +730,7 @@ pub fn record_generic_candidate_choice(
     bump_generic_order_in_memory(cache, module_id, query_key, candidate, 1, seq);
 
     let persist = (|| -> Result<(i64, i64, i64, i64, i64), String> {
-        let db = open_or_init_user_phrase_db(path, 200)?;
+        let db = open_or_init_user_phrase_db(path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS)?;
         db.execute("BEGIN IMMEDIATE")?;
         let prev_disk_ver = read_data_version(&db);
         let prev_phrase_ep = read_phrase_epoch(&db);
@@ -748,26 +790,30 @@ pub fn record_generic_candidate_choice(
         Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq)) => {
             cache.dirty_generic_orders.clear();
             cache.generic_next_seq = cache.generic_next_seq.max(effective_seq.saturating_add(1));
-            cache.last_verified_storage = None;
             if prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
                 || prev_import_ep != cache.import_epoch
             {
+                cache.last_verified_storage = None;
                 // If reload fails transiently, intentionally keep old `data_version` so the next poll retries.
-                let _ = reload_cache_preserving_dirty(path, 200, cache);
+                let _ = reload_cache_preserving_dirty(path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS, cache);
                 return;
             }
             cache.data_version = new_ver;
             cache.loaded_from_disk = true;
+            refresh_verified_storage_after_local_commit(path, cache);
         }
         Err(_) => {
-            cache.dirty_generic_orders.push((
-                module_id.to_string(),
-                query_key.to_string(),
-                candidate.to_string(),
-                1,
-                seq,
-            ));
+            push_bounded_dirty(
+                &mut cache.dirty_generic_orders,
+                (
+                    module_id.to_string(),
+                    query_key.to_string(),
+                    candidate.to_string(),
+                    1,
+                    seq,
+                ),
+            );
         }
     }
 }
@@ -819,7 +865,7 @@ pub fn record_cantonese_candidate_choice(
     recompute_top_override_for_qstring(cache, qstring);
 
     let persist = (|| -> Result<(i64, i64, i64, i64, i64), String> {
-        let db = open_or_init_user_phrase_db(path, 200)?;
+        let db = open_or_init_user_phrase_db(path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS)?;
         db.execute("BEGIN IMMEDIATE")?;
         let prev_disk_ver = read_data_version(&db);
         let prev_phrase_ep = read_phrase_epoch(&db);
@@ -886,24 +932,28 @@ pub fn record_cantonese_candidate_choice(
         Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq)) => {
             cache.dirty_candidate_freqs.clear();
             cache.freq_next_seq = cache.freq_next_seq.max(effective_seq.saturating_add(1));
-            cache.last_verified_storage = None;
             if prev_disk_ver != cache.data_version
                 || prev_phrase_ep != cache.phrase_epoch
                 || prev_import_ep != cache.import_epoch
             {
-                let _ = reload_cache_preserving_dirty(path, 200, cache);
+                cache.last_verified_storage = None;
+                let _ = reload_cache_preserving_dirty(path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS, cache);
                 return;
             }
             cache.data_version = new_ver;
             cache.loaded_from_disk = true;
+            refresh_verified_storage_after_local_commit(path, cache);
         }
         Err(_) => {
-            cache.dirty_candidate_freqs.push((
-                qstring.to_string(),
-                candidate.to_string(),
-                1,
-                seq,
-            ));
+            push_bounded_dirty(
+                &mut cache.dirty_candidate_freqs,
+                (
+                    qstring.to_string(),
+                    candidate.to_string(),
+                    1,
+                    seq,
+                ),
+            );
         }
     }
 }
@@ -1123,12 +1173,13 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
             cache.dirty_overrides.clear();
             cache.dirty_generic_orders.clear();
             cache.dirty_candidate_freqs.clear();
-            cache.last_verified_storage = None;
             if disk_ver != cache.data_version {
+                cache.last_verified_storage = None;
                 let _ = reload_cache_preserving_dirty(path, 200, cache);
             } else {
                 cache.data_version = new_ver;
                 cache.loaded_from_disk = true;
+                refresh_verified_storage_after_local_commit(path, cache);
             }
             Ok(())
         }
@@ -1162,7 +1213,7 @@ pub fn check_and_reload_user_cache_if_stale(path: &Path, cache: &mut UserLearnin
     let Ok(db) = SqliteDb::open_readonly(path_str) else {
         return false;
     };
-    db.busy_timeout(200);
+    db.busy_timeout(HOT_KEYSTROKE_BUSY_TIMEOUT_MS);
     let disk_ver = read_data_version(&db);
     let disk_phrase_ep = read_phrase_epoch(&db);
     let disk_import_ep = read_import_epoch(&db);
@@ -3724,6 +3775,73 @@ mod tests {
             !check_and_reload_user_cache_if_stale(&db_path, &mut cache_a),
             "subsequent unchanged poll resumes fast-skipping even while .epoch stays at (6, 1, 0)"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v1036_sqlite_synchronous_normal_epoch_fast_path_and_dirty_cap() {
+        let dir = std::env::temp_dir().join(format!(
+            "kk_db_v1036_sync_normal_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("SmartMandarinUserData.db");
+
+        // 1. Seed DB (schema_ver == 3), close it, then reopen on the hot path (`schema_ver >= 3`)
+        //    and assert per-connection `PRAGMA synchronous == 1` (NORMAL, NOT 2 = FULL).
+        {
+            let _init = open_or_init_user_phrase_db(&db_path, 200).unwrap();
+        }
+        {
+            let hot = open_or_init_user_phrase_db(&db_path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS).unwrap();
+            let mut st = hot.prepare("PRAGMA synchronous").unwrap();
+            assert_eq!(st.step().unwrap(), StepResult::Row);
+            assert_eq!(
+                st.col_i64(0),
+                1,
+                "hot-path reopen of schema_ver>=3 DB must set PRAGMA synchronous=NORMAL (1)"
+            );
+        }
+
+        // 2. Local Generic / Cantonese / flush commits refresh `last_verified_storage` so the
+        //    zero-SQLite `.epoch` fast path stays valid instead of self-invalidating.
+        let mut cache = load_user_cache(&db_path, 200).unwrap();
+        record_generic_candidate_choice(&db_path, "Generic-Relaxhk-cin", "ngo", "我", &mut cache);
+        assert!(
+            cache.last_verified_storage.is_some(),
+            "local generic commit must preserve last_verified_storage for .epoch fast path"
+        );
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache));
+
+        record_cantonese_candidate_choice(&db_path, "@C:ngo", "我", &mut cache);
+        assert!(
+            cache.last_verified_storage.is_some(),
+            "local cantonese commit must preserve last_verified_storage for .epoch fast path"
+        );
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache));
+
+        cache.push_dirty_override("@C:nei".to_string(), "你".to_string());
+        flush_or_reload_user_cache(&db_path, &mut cache).unwrap();
+        assert!(
+            cache.last_verified_storage.is_some(),
+            "clean flush_or_reload_user_cache must preserve last_verified_storage"
+        );
+        assert!(!check_and_reload_user_cache_if_stale(&db_path, &mut cache));
+
+        // 3. Dirty retry queues stay strictly bounded at MAX_DIRTY_QUEUE_ENTRIES under persistent errors.
+        let unwritable_path = dir.clone(); // a directory path always fails open_or_init_user_phrase_db
+        for i in 0..(MAX_DIRTY_QUEUE_ENTRIES + 40) {
+            cache.push_dirty_override(format!("@C:k{i}"), format!("v{i}"));
+            cache.push_dirty_bigram("p".to_string(), format!("@C:k{i}"), format!("v{i}"), -0.15);
+            record_generic_candidate_choice(&unwritable_path, "Generic-cj-cin", "a", "日", &mut cache);
+            record_cantonese_candidate_choice(&unwritable_path, "@C:ngo", "我", &mut cache);
+        }
+        assert_eq!(cache.dirty_overrides.len(), MAX_DIRTY_QUEUE_ENTRIES);
+        assert_eq!(cache.dirty_bigrams.len(), MAX_DIRTY_QUEUE_ENTRIES);
+        assert_eq!(cache.dirty_generic_orders.len(), MAX_DIRTY_QUEUE_ENTRIES);
+        assert_eq!(cache.dirty_candidate_freqs.len(), MAX_DIRTY_QUEUE_ENTRIES);
 
         let _ = fs::remove_dir_all(&dir);
     }

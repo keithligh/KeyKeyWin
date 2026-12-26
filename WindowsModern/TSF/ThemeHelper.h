@@ -568,6 +568,30 @@ inline DWORD GetWindowBandSafe(HWND hwnd) {
     return s_getWindowBand(hwnd, &band) ? band : 0;
 }
 
+inline DWORD GetWindowCloakedStateSafe(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return 0;
+    }
+    DWORD cloaked = 0;
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+        return 0;
+    }
+    return cloaked;
+}
+
+inline bool IsPopupOwnerDegraded(HWND ownerHwnd) {
+    if (!ownerHwnd || !IsWindow(ownerHwnd)) {
+        return true;
+    }
+    if (IsIconic(ownerHwnd)) {
+        return true;
+    }
+    if (GetWindowCloakedStateSafe(ownerHwnd) != 0) {
+        return true;
+    }
+    return false;
+}
+
 // Normalizes a candidate popup owner HWND to a top-level GA_ROOT window belonging to BOTH
 // the current process AND the current thread. Returning a cross-thread owner inside the same
 // PID causes win32kfull!zzzAttachThreadInput and synchronous cross-thread window-manager
@@ -594,11 +618,13 @@ inline bool NeedsPopupOwnerOrBandRebind(HWND existingHwnd, HWND rawDesiredOwner)
     if (!existingHwnd || !IsWindow(existingHwnd)) {
         return true;
     }
+    HWND currentOwner = GetWindow(existingHwnd, GW_OWNER);
     HWND desiredOwner = NormalizePopupOwnerHwnd(rawDesiredOwner);
     if (!desiredOwner || desiredOwner == existingHwnd) {
-        return false;
+        // Rebind back to unowned if the current owner became dead, minimized, or DWM-cloaked
+        // so Windows never keeps the owned candidate popup buried or cloaked alongside it.
+        return currentOwner != nullptr && IsPopupOwnerDegraded(currentOwner);
     }
-    HWND currentOwner = GetWindow(existingHwnd, GW_OWNER);
     return currentOwner != desiredOwner;
 }
 
@@ -1039,17 +1065,6 @@ inline UINT RunKeyKeyModalPopupMenu(HINSTANCE hInst,
         }
     }
     return cmd;
-}
-
-inline DWORD GetWindowCloakedStateSafe(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) {
-        return 0;
-    }
-    DWORD cloaked = 0;
-    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
-        return 0;
-    }
-    return cloaked;
 }
 
 inline bool IsCurrentProcessAppContainer() {

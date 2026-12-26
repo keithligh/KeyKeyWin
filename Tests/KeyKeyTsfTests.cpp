@@ -628,6 +628,8 @@ public:
     MockInputScopeProperty inputScopeProp;
     MockIntCompartment disabledComp;
     bool exposeInputScope = false;
+    bool exposeInputScopeOnlyViaGetProperty = false;
+    bool failAsyncReadNonFatal = false;
     bool readOnlyDynamic = false;
     bool emptySelection = false;
     ITfTextLayoutSink* layoutSink = nullptr;
@@ -681,6 +683,10 @@ public:
         if ((dwFlags & TF_ES_SYNC) != 0 && backend.blockSyncAndQueueAsync) {
             *phrSession = TF_E_SYNCHRONOUS;
             return S_OK;
+        }
+        if ((dwFlags & TF_ES_SYNC) == 0 && failAsyncReadNonFatal && (dwFlags & TF_ES_READWRITE) == TF_ES_READ) {
+            *phrSession = E_FAIL;
+            return E_FAIL;
         }
         if ((dwFlags & TF_ES_SYNC) == 0 && backend.blockSyncAndQueueAsync) {
             pes->AddRef();
@@ -744,7 +750,7 @@ public:
             prop.AddRef();
             return S_OK;
         }
-        if (exposeInputScope && IsEqualGUID(guidProp, kGUID_PROP_INPUTSCOPE)) {
+        if ((exposeInputScope || exposeInputScopeOnlyViaGetProperty) && IsEqualGUID(guidProp, kGUID_PROP_INPUTSCOPE)) {
             *ppProp = &inputScopeProp;
             inputScopeProp.AddRef();
             return S_OK;
@@ -3665,6 +3671,23 @@ int main(int argc, char* argv[]) {
                         Expect(!liveSvc->isAlphanumericMode() &&
                                readCompI4(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, openVal) && openVal == 1,
                                "Real msctf.dll OnActivated(KeyKey, TRUE) restores OPENCLOSE=1 (Chinese mode)");
+
+                        // v1.0.36: OnChange ignores foreign-layout OPENCLOSE=0 arriving before OnActivated(FALSE)
+                        // when active keyboard profile has already switched away from KeyKey, while honoring genuine toggles.
+                        liveSvc->setActiveProfileOverrideForTest(1);
+                        liveSvc->setActiveProfileOverrideForTest(0);
+                        Expect(SUCCEEDED(writeCompI4(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 0)) &&
+                               !liveSvc->isAlphanumericMode(),
+                               "Section 10 (v1.0.36): Real msctf.dll OnChange ignores foreign-layout OPENCLOSE=0 once active keyboard profile switched away");
+                        liveSvc->setActiveProfileOverrideForTest(1);
+                        Expect(SUCCEEDED(writeCompI4(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) &&
+                               SUCCEEDED(writeCompI4(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 0)) &&
+                               liveSvc->isAlphanumericMode(),
+                               "Section 10 (v1.0.36): Real msctf.dll OnChange still honors genuine OPENCLOSE=0 while KeyKey is active profile");
+                        Expect(SUCCEEDED(writeCompI4(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) &&
+                               !liveSvc->isAlphanumericMode(),
+                               "Section 10 (v1.0.36): Restored Chinese mode via real msctf.dll OPENCLOSE=1");
+                        liveSvc->setActiveProfileOverrideForTest(-1);
                         compMgr->Release();
                     }
 
@@ -4410,6 +4433,161 @@ int main(int argc, char* argv[]) {
                "Section 13j: ITfKeyEventSink::OnSetFocus(TRUE) clears stale m_hasThreadFocusLoss and restores SymbolWindow");
         pwdSvc->toggleSymbolWindowForTest(&symAnchor13j, false);
 
+        // 13k. v1.0.36: GetProperty()-only context (emulating real msctf.dll synthesizing empty
+        //      GUID_PROP_INPUTSCOPE on non-InputScope apps) must NOT enter sync/async read lock gates.
+        MockEditableTfContext getPropOnlyCtx;
+        getPropOnlyCtx.exposeInputScope = false;
+        getPropOnlyCtx.exposeInputScopeOnlyViaGetProperty = true;
+        getPropOnlyCtx.inputScopeProp.scope = IS_DEFAULT;
+        getPropOnlyCtx.backend.blockSyncAndQueueAsync = true;
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&getPropOnlyCtx, 'A', 0, &eaten);
+        Expect(eaten == TRUE && getPropOnlyCtx.backend.queuedAsyncSessions.empty(),
+               "Section 13k: GetProperty()-only non-AppProperty context skips InputScope lock gate and eats keys immediately");
+
+        // 13l. v1.0.36: OnSetFocus proactively pre-probes InputScope before keystroke 1, and
+        //      same-context refocus clears stale IS_PASSWORD stickiness (Chromium shared ITfContext*).
+        MockEditableTfContext focusPreProbeCtx;
+        focusPreProbeCtx.exposeInputScope = true;
+        focusPreProbeCtx.inputScopeProp.scope = IS_DEFAULT;
+        focusPreProbeCtx.backend.blockSyncAndQueueAsync = true;
+        {
+            MockSingleContextDocMgr focusPreProbeDoc(&focusPreProbeCtx);
+            pwdSvc->OnSetFocus(&focusPreProbeDoc, nullptr);
+            Expect(focusPreProbeCtx.backend.queuedAsyncSessions.size() == 1,
+                   "Section 13l: OnSetFocus proactively queues InputScope probe before keystroke 1");
+            while (!focusPreProbeCtx.backend.queuedAsyncSessions.empty()) {
+                focusPreProbeCtx.backend.drainOldestAsyncSession();
+            }
+            eaten = FALSE;
+            pwdSvc->OnTestKeyDown(&focusPreProbeCtx, 'A', 0, &eaten);
+            Expect(eaten == TRUE,
+                   "Section 13l: Pre-probed IS_DEFAULT context handles keystroke 1 immediately with zero English leak");
+            focusPreProbeCtx.backend.blockSyncAndQueueAsync = false;
+            focusPreProbeCtx.inputScopeProp.scope = IS_PASSWORD;
+            eaten = TRUE;
+            pwdSvc->OnTestKeyDown(&focusPreProbeCtx, 'A', 0, &eaten);
+            bool cachedPwd13l = false;
+            Expect(eaten == FALSE && pwdSvc->hasCachedInputScopeForTest(&focusPreProbeCtx, &cachedPwd13l) && cachedPwd13l,
+                   "Section 13l: Password field caches IS_PASSWORD=true on shared context");
+            focusPreProbeCtx.inputScopeProp.scope = IS_DEFAULT;
+            pwdSvc->OnSetFocus(&focusPreProbeDoc, &focusPreProbeDoc);
+            cachedPwd13l = true;
+            Expect(pwdSvc->hasCachedInputScopeForTest(&focusPreProbeCtx, &cachedPwd13l) && !cachedPwd13l,
+                   "Section 13l: Same-context OnSetFocus invalidates stale IS_PASSWORD and refreshes IS_DEFAULT");
+        }
+
+        // 13m. v1.0.36: Stalled uncached async InputScope probe fails open after stall threshold
+        //      while staying armed so late IS_PASSWORD still cleans up any active composition.
+        MockEditableTfContext stalledProbeCtx;
+        stalledProbeCtx.exposeInputScope = true;
+        stalledProbeCtx.inputScopeProp.scope = IS_PASSWORD;
+        stalledProbeCtx.backend.blockSyncAndQueueAsync = true;
+        pwdSvc->setInputScopeProbeStallMsForTest(1);
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE && stalledProbeCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13m: Initial denied sync read fails safe and queues 1 async probe");
+        Sleep(20);
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == TRUE && stalledProbeCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13m: Stalled uncached async probe breaks starvation loop after stall threshold");
+        eaten = FALSE;
+        pwdSvc->OnKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == TRUE && pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing(),
+               "Section 13m: Composition starts cleanly after stall escape");
+        while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+            stalledProbeCtx.backend.drainOldestAsyncSession();
+        }
+        bool latePwd13m = false;
+        Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &latePwd13m) && latePwd13m &&
+               pwdSvc->engineSessionForTest() && !pwdSvc->engineSessionForTest()->isComposing(),
+               "Section 13m: Late IS_PASSWORD async callback still caches password and cleans up active composition");
+        pwdSvc->setInputScopeProbeStallMsForTest(0);
+
+        // 13n. v1.0.36: Non-readonly async InputScope RequestEditSession E_FAIL must not wedge typing.
+        MockEditableTfContext failAsyncScopeCtx;
+        failAsyncScopeCtx.exposeInputScope = true;
+        failAsyncScopeCtx.inputScopeProp.scope = IS_DEFAULT;
+        failAsyncScopeCtx.backend.blockSyncAndQueueAsync = true;
+        failAsyncScopeCtx.failAsyncReadNonFatal = true;
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&failAsyncScopeCtx, 'A', 0, &eaten);
+        Expect(eaten == TRUE,
+               "Section 13n: Non-readonly E_FAIL on async InputScope probe fails open instead of permanently wedging English");
+
+        // 13o. v1.0.36: Transient TF_E_SYNCHRONOUS on OnTestKeyUp must not destroy active composition.
+        MockEditableTfContext keyUpResilienceCtx;
+        keyUpResilienceCtx.exposeInputScope = true;
+        keyUpResilienceCtx.inputScopeProp.scope = IS_DEFAULT;
+        keyUpResilienceCtx.backend.rejectStartCompositionNullOk = true; // forces floating input buffer
+        eaten = FALSE;
+        pwdSvc->OnTestKeyDown(&keyUpResilienceCtx, 'N', 0, &eaten);
+        pwdSvc->OnKeyDown(&keyUpResilienceCtx, 'N', 0, &eaten);
+        Expect(pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing(),
+               "Section 13o: Floating-buffer composition active before OnTestKeyUp");
+        keyUpResilienceCtx.backend.blockSyncAndQueueAsync = true;
+        eaten = FALSE;
+        pwdSvc->OnTestKeyUp(&keyUpResilienceCtx, 'N', 0, &eaten);
+        Expect(pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing(),
+               "Section 13o: Transient TF_E_SYNCHRONOUS on OnTestKeyUp preserves active floating-buffer composition");
+        pwdSvc->OnTestKeyDown(&keyUpResilienceCtx, VK_ESCAPE, 0, &eaten);
+        pwdSvc->OnKeyDown(&keyUpResilienceCtx, VK_ESCAPE, 0, &eaten);
+        while (!keyUpResilienceCtx.backend.queuedAsyncSessions.empty()) {
+            keyUpResilienceCtx.backend.drainOldestAsyncSession();
+        }
+
+        // 13p. (Verified against real Windows 11 msctf.dll ITfCompartmentMgr in Section 10 above.)
+
+        // 13q. v1.0.36: Non-editing step (!needsEdit) must NOT cancel an in-flight TF_S_ASYNC
+        //      composition/candidate edit session, and NeedsPopupOwnerOrBandRebind detects iconic owner.
+        MockEditableTfContext asyncGuardCtx;
+        asyncGuardCtx.backend.provideActiveView = true;
+        asyncGuardCtx.backend.layoutRect = RECT{220, 220, 222, 244};
+        {
+            MockSingleContextDocMgr asyncGuardDoc(&asyncGuardCtx);
+            pwdSvc->OnSetFocus(&asyncGuardDoc, nullptr);
+        }
+        asyncGuardCtx.backend.blockSyncAndQueueAsync = true;
+        KeyKeyStepResult asyncCandStep;
+        asyncCandStep.handled = true;
+        asyncCandStep.composingText = L"\u4F60";
+        asyncCandStep.candidateVisible = true;
+        asyncCandStep.candidates = {L"\u4F60", L"\u64EC"};
+        asyncCandStep.allCandidates = asyncCandStep.candidates;
+        HRESULT hr13q = pwdSvc->applyStepResultForTest(&asyncGuardCtx, asyncCandStep);
+        Expect(hr13q == TF_S_ASYNC && pwdSvc->pendingAsyncEditCountForTest() == 1,
+               "Section 13q: Queued TF_S_ASYNC composition increments pendingAsyncEditCount");
+        KeyKeyStepResult nonEditStep;
+        nonEditStep.handled = false;
+        pwdSvc->applyStepResultForTest(&asyncGuardCtx, nonEditStep);
+        Expect(pwdSvc->pendingAsyncEditCountForTest() == 1 && asyncGuardCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13q: Intervening !needsEdit step preserves pending TF_S_ASYNC session");
+        while (!asyncGuardCtx.backend.queuedAsyncSessions.empty()) {
+            asyncGuardCtx.backend.drainOldestAsyncSession();
+        }
+        Expect(pwdSvc->pendingAsyncEditCountForTest() == 0 && pwdSvc->candidateWindowForTest().isVisible(),
+               "Section 13q: Drained TF_S_ASYNC edit session still presents CandidateWindow cleanly");
+        KeyKeyStepResult clearStep13q;
+        clearStep13q.handled = true;
+        asyncGuardCtx.backend.blockSyncAndQueueAsync = false;
+        pwdSvc->applyStepResultForTest(&asyncGuardCtx, clearStep13q);
+        {
+            HWND minOwner = CreateWindowExW(
+                0, L"STATIC", L"MinOwner13q", WS_OVERLAPPED | WS_MINIMIZE,
+                0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            HWND ownedPop = minOwner ? CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"OwnedPop13q", WS_POPUP,
+                0, 0, 50, 50, minOwner, nullptr, GetModuleHandleW(nullptr), nullptr) : nullptr;
+            Expect(minOwner != nullptr && ownedPop != nullptr &&
+                       IsPopupOwnerDegraded(minOwner) &&
+                       NeedsPopupOwnerOrBandRebind(ownedPop, nullptr),
+                   "Section 13q: NeedsPopupOwnerOrBandRebind detects minimized GW_OWNER even when desiredOwner==nullptr");
+            if (ownedPop) DestroyWindow(ownedPop);
+            if (minOwner) DestroyWindow(minOwner);
+        }
+
         SetKeyboardState(savedKeys);
         pwdSvc->Deactivate();
         while (!asyncScopeCtx.backend.queuedAsyncSessions.empty()) {
@@ -4424,10 +4602,25 @@ int main(int argc, char* argv[]) {
         while (!staleFocusCtx.backend.queuedAsyncSessions.empty()) {
             staleFocusCtx.backend.drainOldestAsyncSession();
         }
+        while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+            stalledProbeCtx.backend.drainOldestAsyncSession();
+        }
+        while (!focusPreProbeCtx.backend.queuedAsyncSessions.empty()) {
+            focusPreProbeCtx.backend.drainOldestAsyncSession();
+        }
+        while (!keyUpResilienceCtx.backend.queuedAsyncSessions.empty()) {
+            keyUpResilienceCtx.backend.drainOldestAsyncSession();
+        }
+        while (!asyncGuardCtx.backend.queuedAsyncSessions.empty()) {
+            asyncGuardCtx.backend.drainOldestAsyncSession();
+        }
         pwdSvc->Release();
         Expect(asyncScopeCtx.refCount() == 1 && asyncPwdCtx.refCount() == 1 &&
                emptySelCtx.refCount() == 1 && staleCtx.refCount() == 1 &&
-               droppedProbeCtx.refCount() == 1 && staleFocusCtx.refCount() == 1,
+               droppedProbeCtx.refCount() == 1 && staleFocusCtx.refCount() == 1 &&
+               getPropOnlyCtx.refCount() == 1 && focusPreProbeCtx.refCount() == 1 &&
+               stalledProbeCtx.refCount() == 1 && failAsyncScopeCtx.refCount() == 1 &&
+               keyUpResilienceCtx.refCount() == 1 && asyncGuardCtx.refCount() == 1,
                "Section 13: All InputScope mock contexts release cleanly with zero COM ref leaks");
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", tempUser.wstring().c_str());
     }
@@ -7006,6 +7199,19 @@ int main(int argc, char* argv[]) {
                                     }
                                     Expect(hostHidCount >= 1,
                                            "Section 18e-2: Client takeover on KeyKeyUIHost delivers UiHostCallbackType::HostHidPopups to prior client");
+                                    // v1.0.36: Same-PID sibling thread sending ShowFloatingBar must NOT steal ownership
+                                    // or hide Client B's active CandidateWindow on KeyKeyUIHost.
+                                    {
+                                        FloatingBarState sibBar;
+                                        sibBar.badgeGlyph = L"\u7CB5";
+                                        KeyKeyPopupMenuSnapshot sibSnap;
+                                        clientA.sendShowFloatingBar(sibBar, 160, 160, false, sibSnap);
+                                        Sleep(30);
+                                        HWND liveCandStillVis = FindVisibleWindowByClassAndPid(
+                                            L"KeyKeyWin.TSF.CandidateWindow", hostPi.dwProcessId);
+                                        Expect(liveCandStillVis != nullptr,
+                                               "Section 18e-2: Same-PID sibling ShowFloatingBar preserves active composing client's CandidateWindow on KeyKeyUIHost");
+                                    }
                                     clientB.sendHideAll();
                                 }
                                 clientA.destroy();

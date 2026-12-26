@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <new>
 
@@ -32,6 +34,40 @@
 namespace KeyKeyWin {
 
 namespace {
+
+constexpr ULONGLONG kInputScopeProbeStallMs = 250ULL;
+
+bool IsKeyKeyTsfDiagEnabled() {
+    static const bool s_enabled = []() -> bool {
+        wchar_t buf[16] = {};
+        const DWORD len = GetEnvironmentVariableW(L"KEYKEY_TSF_DIAG", buf, ARRAYSIZE(buf));
+        return len > 0 && buf[0] != L'0';
+    }();
+    return s_enabled;
+}
+
+void KeyKeyTsfDiagLog(const wchar_t* tag, const wchar_t* fmt, ...) {
+    if (!IsKeyKeyTsfDiagEnabled() || !tag || !fmt) {
+        return;
+    }
+    wchar_t body[512] = {};
+    va_list args;
+    va_start(args, fmt);
+    _vsnwprintf_s(body, ARRAYSIZE(body), _TRUNCATE, fmt, args);
+    va_end(args);
+
+    wchar_t line[640] = {};
+    _snwprintf_s(
+        line,
+        ARRAYSIZE(line),
+        _TRUNCATE,
+        L"[KeyKeyTSF][pid=%lu][tid=%lu][%s] %s\r\n",
+        GetCurrentProcessId(),
+        GetCurrentThreadId(),
+        tag,
+        body);
+    OutputDebugStringW(line);
+}
 
 bool IsSecureMode(DWORD flags) {
     return (flags & TF_TMF_SECUREMODE) != 0;
@@ -325,6 +361,8 @@ STDMETHODIMP KeyKeyTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
     m_symbolWindowWanted = false;
     m_usingFloatingInputBuffer = false;
     m_lastInputBufferData = {};
+    m_sawSelfActiveKeyboardProfile = false;
+    m_pendingAsyncEditCount = 0;
     invalidateInputScopeCache();
     setCompositionContext(nullptr);
     m_pendingCommitText.clear();
@@ -354,6 +392,7 @@ STDMETHODIMP KeyKeyTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
     registerPreservedKeys();
     initLangBarItem();
     initCompartments();
+    refreshSelfActiveKeyboardProfileFlag();
 
     ITfDocumentMgr* focusedDoc = nullptr;
     if (SUCCEEDED(m_threadMgr->GetFocus(&focusedDoc)) && focusedDoc) {
@@ -362,6 +401,7 @@ STDMETHODIMP KeyKeyTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
         if (m_activeContext) {
             adviseTextLayoutSink(m_activeContext);
             primeCaretRectFromContext(m_activeContext);
+            primeInputScopeForContext(m_activeContext);
         }
     }
     if (isFloatingBarEnabled()) {
@@ -384,6 +424,8 @@ STDMETHODIMP KeyKeyTextService::Deactivate() {
     m_symbolWindowWanted = false;
     m_usingFloatingInputBuffer = false;
     m_lastInputBufferData = {};
+    m_sawSelfActiveKeyboardProfile = false;
+    m_pendingAsyncEditCount = 0;
     invalidateInputScopeCache();
 
     endUIElementIfNeeded();
@@ -974,10 +1016,16 @@ void KeyKeyTextService::clearCachedInputScopeContext() {
 
 void KeyKeyTextService::setPendingInputScopeProbeContext(ITfContext* context) {
     if (m_pendingInputScopeProbeContext == context) {
+        if (!context) {
+            m_pendingInputScopeProbeTick = 0;
+        }
         return;
     }
     if (context) {
         context->AddRef();
+        m_pendingInputScopeProbeTick = GetTickCount64();
+    } else {
+        m_pendingInputScopeProbeTick = 0;
     }
     if (m_pendingInputScopeProbeContext) {
         m_pendingInputScopeProbeContext->Release();
@@ -989,6 +1037,57 @@ void KeyKeyTextService::invalidateInputScopeCache() {
     ++m_inputScopeGeneration;
     clearCachedInputScopeContext();
     setPendingInputScopeProbeContext(nullptr);
+}
+
+void KeyKeyTextService::primeInputScopeForContext(ITfContext* context) {
+    if (!context || !m_threadMgr || m_hasExplicitFocusLoss) {
+        return;
+    }
+    if (m_cachedInputScopeContext == context || m_pendingInputScopeProbeContext == context) {
+        return;
+    }
+    (void)isContextDisabledOrPassword(context, false);
+}
+
+bool KeyKeyTextService::isKeyKeyActiveKeyboardProfile(bool* outQuerySucceeded) const {
+    if (outQuerySucceeded) {
+        *outQuerySucceeded = false;
+    }
+    if (m_activeProfileOverrideForTest >= 0) {
+        if (outQuerySucceeded) {
+            *outQuerySucceeded = true;
+        }
+        return m_activeProfileOverrideForTest != 0;
+    }
+    ITfInputProcessorProfileMgr* profileMgr = nullptr;
+    HRESULT hr = CoCreateInstance(
+        CLSID_TF_InputProcessorProfiles,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_ITfInputProcessorProfileMgr,
+        reinterpret_cast<void**>(&profileMgr));
+    if (FAILED(hr) || !profileMgr) {
+        return true;
+    }
+    TF_INPUTPROCESSORPROFILE prof = {};
+    HRESULT hrGet = profileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &prof);
+    profileMgr->Release();
+    if (FAILED(hrGet)) {
+        return true;
+    }
+    if (outQuerySucceeded) {
+        *outQuerySucceeded = true;
+    }
+    return prof.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR &&
+           IsEqualCLSID(prof.clsid, CLSID_KeyKeyTextService) != FALSE &&
+           IsEqualGUID(prof.guidProfile, GUID_KeyKeyProfile) != FALSE;
+}
+
+void KeyKeyTextService::refreshSelfActiveKeyboardProfileFlag() {
+    bool queried = false;
+    if (isKeyKeyActiveKeyboardProfile(&queried) && queried) {
+        m_sawSelfActiveKeyboardProfile = true;
+    }
 }
 
 void KeyKeyTextService::resetInlineCompositionCache() {
@@ -1180,6 +1279,7 @@ void KeyKeyTextService::ensureActiveContext(ITfContext* context) {
     m_hasThreadFocusLoss = false;
     adviseTextLayoutSink(m_activeContext);
     primeCaretRectFromContext(m_activeContext);
+    primeInputScopeForContext(m_activeContext);
     if (promoteFirstKey && m_activeContext && m_session && m_session->isComposing()) {
         setAdoptTrailingPreedit(m_activeContext, std::move(promotePreedit), true);
         applyStepResult(m_activeContext, m_session->snapshotState(), true);
@@ -1433,14 +1533,23 @@ bool KeyKeyTextService::isOwnPopupHwnd(HWND hwnd) const {
 }
 
 HWND KeyKeyTextService::resolveActiveOwnerHwnd(ITfContext* preferredContext) const {
-    auto tryNormalizeHost = [this](HWND raw) -> HWND {
-        HWND norm = NormalizePopupOwnerHwnd(raw);
-        if (norm && !isOwnPopupHwnd(norm)) {
-            return norm;
+    auto isPreferredHostOwner = [this](HWND norm, bool requireVisible) -> bool {
+        if (!norm || isOwnPopupHwnd(norm) || IsPopupOwnerDegraded(norm)) {
+            return false;
         }
-        return nullptr;
+        if ((GetWindowLongPtrW(norm, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) {
+            return false;
+        }
+        if (requireVisible && !IsWindowVisible(norm)) {
+            return false;
+        }
+        return true;
     };
-    auto tryContext = [&](ITfContext* ctx) -> HWND {
+    auto tryNormalizeHost = [&](HWND raw, bool requireVisible) -> HWND {
+        HWND norm = NormalizePopupOwnerHwnd(raw);
+        return isPreferredHostOwner(norm, requireVisible) ? norm : nullptr;
+    };
+    auto tryContext = [&](ITfContext* ctx, bool requireVisible) -> HWND {
         if (!ctx) {
             return nullptr;
         }
@@ -1450,41 +1559,32 @@ HWND KeyKeyTextService::resolveActiveOwnerHwnd(ITfContext* preferredContext) con
             view->GetWnd(&viewHwnd);
             view->Release();
         }
-        return tryNormalizeHost(viewHwnd);
+        return tryNormalizeHost(viewHwnd, requireVisible);
     };
 
-    if (HWND owner = tryContext(preferredContext)) {
-        return owner;
-    }
-    if (HWND owner = tryContext(m_compositionContext)) {
-        return owner;
-    }
-    if (HWND owner = tryContext(m_activeContext)) {
-        return owner;
-    }
-    if (ITfContext* focusedCtx = getFocusedContext()) {
-        HWND owner = tryContext(focusedCtx);
-        focusedCtx->Release();
-        if (owner) {
-            return owner;
+    ITfContext* focusedCtx = getFocusedContext();
+    auto releaseFocusedCtx = [&]() {
+        if (focusedCtx) {
+            focusedCtx->Release();
+            focusedCtx = nullptr;
         }
-    }
-    if (HWND owner = tryNormalizeHost(GetFocus())) {
-        return owner;
-    }
+    };
+
+    // Pass 1: Prefer a visible, non-minimized, non-cloaked, non-tool top-level host window.
+    if (HWND owner = tryContext(preferredContext, true)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryContext(m_compositionContext, true)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryContext(m_activeContext, true)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryContext(focusedCtx, true)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryNormalizeHost(GetFocus(), true)) { releaseFocusedCtx(); return owner; }
     GUITHREADINFO gti = {};
     gti.cbSize = sizeof(gti);
-    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti)) {
-        if (HWND owner = tryNormalizeHost(gti.hwndFocus)) {
-            return owner;
-        }
-        if (HWND owner = tryNormalizeHost(gti.hwndActive)) {
-            return owner;
-        }
+    const bool hasGti = GetGUIThreadInfo(GetCurrentThreadId(), &gti) != FALSE;
+    if (hasGti) {
+        if (HWND owner = tryNormalizeHost(gti.hwndFocus, true)) { releaseFocusedCtx(); return owner; }
+        if (HWND owner = tryNormalizeHost(gti.hwndActive, true)) { releaseFocusedCtx(); return owner; }
     }
-    if (HWND owner = tryNormalizeHost(GetForegroundWindow())) {
-        return owner;
-    }
+    if (HWND owner = tryNormalizeHost(GetForegroundWindow(), true)) { releaseFocusedCtx(); return owner; }
+
     struct ThreadOwnerSearch {
         const KeyKeyTextService* svc;
         HWND found;
@@ -1495,13 +1595,31 @@ HWND KeyKeyTextService::resolveActiveOwnerHwnd(ITfContext* preferredContext) con
             return TRUE;
         }
         HWND norm = NormalizePopupOwnerHwnd(hwnd);
-        if (norm && !st->svc->isOwnPopupHwnd(norm)) {
+        if (norm && !st->svc->isOwnPopupHwnd(norm) && !IsPopupOwnerDegraded(norm) &&
+            (GetWindowLongPtrW(norm, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0) {
             st->found = norm;
             return FALSE;
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
-    return search.found;
+    if (search.found) {
+        releaseFocusedCtx();
+        return search.found;
+    }
+
+    // Pass 2: Headless/off-screen fallback (no visible host window on this thread, e.g. unit tests) —
+    // still rejects minimized, DWM-cloaked, and WS_EX_TOOLWINDOW helpers.
+    if (HWND owner = tryContext(preferredContext, false)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryContext(m_compositionContext, false)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryContext(m_activeContext, false)) { releaseFocusedCtx(); return owner; }
+    if (HWND owner = tryContext(focusedCtx, false)) { releaseFocusedCtx(); return owner; }
+    releaseFocusedCtx();
+    if (HWND owner = tryNormalizeHost(GetFocus(), false)) { return owner; }
+    if (hasGti) {
+        if (HWND owner = tryNormalizeHost(gti.hwndFocus, false)) { return owner; }
+        if (HWND owner = tryNormalizeHost(gti.hwndActive, false)) { return owner; }
+    }
+    return tryNormalizeHost(GetForegroundWindow(), false);
 }
 
 bool KeyKeyTextService::ensureUiHostClient() {
@@ -1608,20 +1726,29 @@ bool KeyKeyTextService::shouldDelegateToUiHost(HWND probePopupHwnd) {
     if (m_forceRemoteUiHostForTest) {
         return ensureUiHostClient() && m_uiHostClient.isHostAvailable();
     }
-    if (!m_useRemoteUiHost) {
-        const bool restrictedPopup = probePopupHwnd &&
-            IsPopupRestrictedOrSelfCloaked(probePopupHwnd, resolveActiveOwnerHwnd());
-        const bool dwriteUnavailableInAppContainer =
-            IsCurrentProcessAppContainer() && !CanRenderDirectWriteTextInCurrentProcess();
-        if (restrictedPopup || dwriteUnavailableInAppContainer) {
-            m_useRemoteUiHost = true;
-            hideAllLocalPopups();
+    const bool needRemote = m_useRemoteUiHost ||
+        (probePopupHwnd && IsPopupRestrictedOrSelfCloaked(probePopupHwnd, resolveActiveOwnerHwnd())) ||
+        (IsCurrentProcessAppContainer() && !CanRenderDirectWriteTextInCurrentProcess());
+    if (!needRemote) {
+        return false;
+    }
+    if (!m_uiHostClient.isHostAvailable()) {
+        // Retry Medium-IL broker startup (rate-limited inside EnsureHostProcessRunning) and do NOT
+        // hide local popups or latch m_useRemoteUiHost before KeyKeyUIHost is actually reachable.
+        UiHostClient::EnsureHostProcessRunning(g_hInstance);
+        if (!m_uiHostClient.isHostAvailable()) {
+            KeyKeyTsfDiagLog(L"UIHost", L"remote broker unavailable; keeping local popup fallback");
+            return false;
         }
     }
-    if (m_useRemoteUiHost) {
-        return ensureUiHostClient() && m_uiHostClient.isHostAvailable();
+    if (!ensureUiHostClient()) {
+        return false;
     }
-    return false;
+    if (!m_useRemoteUiHost) {
+        m_useRemoteUiHost = true;
+        hideAllLocalPopups();
+    }
+    return true;
 }
 
 KeyKeyPopupMenuSnapshot KeyKeyTextService::capturePopupMenuSnapshot() const {
@@ -1963,6 +2090,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
             m_hasExplicitFocusLoss = false;
             adviseTextLayoutSink(m_activeContext);
             primeCaretRectFromContext(m_activeContext);
+            primeInputScopeForContext(m_activeContext);
         }
         if (promoteFirstKey && m_activeContext && m_session && m_session->isComposing()) {
             setAdoptTrailingPreedit(m_activeContext, std::move(promotePreedit), true);
@@ -1971,7 +2099,14 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
     } else if (nextContext) {
         nextContext->Release();
         m_hasExplicitFocusLoss = false;
+        // In single-context browsers (Chromium/Electron), moving focus from <input type="password">
+        // to a normal <textarea> reuses the same ITfContext*; invalidate cached IS_PASSWORD so the
+        // new input control is probed fresh immediately on focus arrival.
+        if (m_cachedInputScopeContext == m_activeContext && m_cachedInputScopeIsPassword) {
+            invalidateInputScopeCache();
+        }
         primeCaretRectFromContext(m_activeContext);
+        primeInputScopeForContext(m_activeContext);
     }
 
     if (!pdimFocus) {
@@ -2043,6 +2178,9 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
     }
     syncFloatingBar(true, true);
     restoreSymbolWindowIfWanted();
+    if (m_activeContext) {
+        primeInputScopeForContext(m_activeContext);
+    }
     if (hasActiveInput) {
         ITfContext* focusedCtx = getFocusedContext();
         if (focusedCtx) {
@@ -2126,6 +2264,7 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
     }
 
     m_isProfileActive = true;
+    refreshSelfActiveKeyboardProfileFlag();
     if (!m_runtime || !m_session ||
         !KeyKeyEngineRuntime::IsDataDirectoryHealthy(m_runtime->dataDirectory())) {
         const bool hadLiveSession = (m_session != nullptr);
@@ -2228,19 +2367,22 @@ void KeyKeyTextService::cleanupForDisabledContext(ITfContext* context) {
     }
 }
 
-bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
+bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool isKeyUp) {
     if (IsKeyboardDisabledCompartment(m_threadMgr)) {
+        KeyKeyTsfDiagLog(L"InputScope", L"blocked: threadMgr GUID_COMPARTMENT_KEYBOARD_DISABLED=1");
         return true;
     }
     if (!context) {
         return false;
     }
     if (IsKeyboardDisabledCompartment(context)) {
+        KeyKeyTsfDiagLog(L"InputScope", L"blocked: context GUID_COMPARTMENT_KEYBOARD_DISABLED=1");
         return true;
     }
 
     TF_STATUS status = {};
     if (SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0) {
+        KeyKeyTsfDiagLog(L"InputScope", L"blocked: TF_SD_READONLY");
         return true;
     }
 
@@ -2248,8 +2390,8 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
     // share the same ITfContext* and flip GUID_PROP_INPUTSCOPE dynamically. Moving focus into a
     // password input only triggers OnCompositionTerminated for an active inline TSF composition
     // (`m_composition != nullptr`). When `m_usingFloatingInputBuffer` is active (`m_composition == nullptr`),
-    // Chromium has no inline composition to cancel, so we MUST probe GUID_PROP_INPUTSCOPE fresh
-    // rather than short-circuiting.
+    // Chromium has no inline composition to cancel, so we probe GUID_PROP_INPUTSCOPE fresh on keydown
+    // rather than short-circuiting, while never letting transient sync-lock refusal destroy it.
     const bool ownsActiveInlineComposition =
         (m_composition != nullptr) &&
         (m_compositionContext == context);
@@ -2258,14 +2400,12 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
         return false;
     }
 
+    // Per Microsoft's TSF ITfInputScope specification, GUID_PROP_INPUTSCOPE is strictly an
+    // application property exposed via GetAppProperty(). Never fall back to GetProperty(), which
+    // synthesizes an empty ITfProperty on real msctf.dll for 100% of non-InputScope apps and
+    // forces them into the synchronous-read lock gate.
     ITfReadOnlyProperty* scopeProp = nullptr;
     if (FAILED(context->GetAppProperty(kGUID_PROP_INPUTSCOPE, &scopeProp)) || !scopeProp) {
-        ITfProperty* textProp = nullptr;
-        if (SUCCEEDED(context->GetProperty(kGUID_PROP_INPUTSCOPE, &textProp)) && textProp) {
-            scopeProp = textProp;
-        }
-    }
-    if (!scopeProp) {
         return false;
     }
 
@@ -2323,6 +2463,9 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
                 setPendingInputScopeProbeContext(nullptr);
             }
             scopeProp->Release();
+            if (isPassword) {
+                KeyKeyTsfDiagLog(L"InputScope", L"blocked: sync IS_PASSWORD");
+            }
             return isPassword;
         }
         // Synchronous read ran cleanly, but the context had no active selection range yet.
@@ -2332,7 +2475,9 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
     }
 
     // Synchronous read was denied or deferred: queue at most one in-flight async read per
-    // context to refresh the cache, and fail safe (pass-through) until the context is verified.
+    // context to refresh the cache.
+    bool asyncReqPermanentlyBlocked = false;
+    bool asyncReqFailedNonFatal = false;
     if (m_threadMgr && m_pendingInputScopeProbeContext != context) {
         const uint64_t probeGen = m_inputScopeGeneration;
         setPendingInputScopeProbeContext(context);
@@ -2381,6 +2526,10 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
             bool asyncPwd = false;
             if (probeScope(ec, ctxHolder.get(), propHolder.get(), asyncPwd)) {
                 selfHolder->setCachedInputScopeContext(ctxHolder.get(), asyncPwd);
+                if (asyncPwd) {
+                    KeyKeyTsfDiagLog(L"InputScope", L"async IS_PASSWORD detected; cleaning active composition");
+                    selfHolder->cleanupForDisabledContext(ctxHolder.get());
+                }
             } else if (selfHolder->m_cachedInputScopeContext != ctxHolder.get()) {
                 // Async read ran cleanly with a valid edit cookie, but the context had no active
                 // selection range yet (matching sync-path empty-selection handling above). Cache
@@ -2398,22 +2547,56 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context) {
                 if (m_inputScopeGeneration == probeGen && m_pendingInputScopeProbeContext == context) {
                     setPendingInputScopeProbeContext(nullptr);
                 }
+                const HRESULT hrFail = FAILED(hrReqAsync) ? hrReqAsync : hrAsync;
+                if (hrFail == TF_E_DISCONNECTED || hrFail == TF_E_READONLY) {
+                    asyncReqPermanentlyBlocked = true;
+                } else {
+                    asyncReqFailedNonFatal = true;
+                }
+                KeyKeyTsfDiagLog(L"InputScope", L"async RequestEditSession failed hr=0x%08X", static_cast<unsigned>(hrFail));
             }
         } else {
             if (m_inputScopeGeneration == probeGen && m_pendingInputScopeProbeContext == context) {
                 setPendingInputScopeProbeContext(nullptr);
             }
+            asyncReqFailedNonFatal = true;
         }
     }
     scopeProp->Release();
     if (m_cachedInputScopeContext == context) {
         return m_cachedInputScopeIsPassword;
     }
-    // Never terminate an already-active inline composition on a transient sync-lock refusal (e.g. Chromium
-    // TSFTextStore busy during async Blink IPC): a password context could not have started inline composition.
-    if (ownsActiveInlineComposition) {
+    // Never terminate an already-active inline or floating-buffer composition (or fail key-up while
+    // composing) on a transient sync-lock refusal: a confirmed password context would have been caught.
+    if (ownsActiveInlineComposition || m_usingFloatingInputBuffer ||
+        (isKeyUp && m_session && (m_session->isComposing() || m_session->isCandidateVisible()))) {
         return false;
     }
+    if (asyncReqPermanentlyBlocked) {
+        return true;
+    }
+    if (asyncReqFailedNonFatal) {
+        return false;
+    }
+    // Break multi-second / permanent English-passthrough starvation loops when a busy host holds
+    // the queued TF_ES_ASYNCDONTCARE probe beyond kInputScopeProbeStallMs (250 ms) without draining
+    // it; asyncSess remains armed above to call cleanupForDisabledContext immediately if IS_PASSWORD arrives.
+    if (m_pendingInputScopeProbeContext == context && m_pendingInputScopeProbeTick != 0) {
+        const ULONGLONG stallMs = (m_inputScopeStallOverrideMs > 0)
+            ? m_inputScopeStallOverrideMs
+            : kInputScopeProbeStallMs;
+        const ULONGLONG elapsedMs = GetTickCount64() - m_pendingInputScopeProbeTick;
+        if (elapsedMs >= stallMs) {
+            KeyKeyTsfDiagLog(
+                L"InputScope",
+                L"pending async probe stalled (%llu ms >= %llu ms); failing open while probe stays armed",
+                static_cast<unsigned long long>(elapsedMs),
+                static_cast<unsigned long long>(stallMs));
+            return false;
+        }
+    }
+    KeyKeyTsfDiagLog(L"InputScope", L"sync read denied hrReq=0x%08X hrSess=0x%08X; waiting for fresh async probe",
+                     static_cast<unsigned>(hrReq), static_cast<unsigned>(hrSession));
     return true;
 }
 
@@ -2521,7 +2704,7 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPAR
         return S_OK;
     }
     ITfContext* effCtx = pic ? pic : m_activeContext;
-    if (isContextDisabledOrPassword(effCtx)) {
+    if (isContextDisabledOrPassword(effCtx, true)) {
         cleanupForDisabledContext(effCtx);
         return S_OK;
     }
@@ -2695,7 +2878,7 @@ STDMETHODIMP KeyKeyTextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM l
         ensureActiveContext(pic);
     }
     ITfContext* effCtx = pic ? pic : m_activeContext;
-    if (isContextDisabledOrPassword(effCtx)) {
+    if (isContextDisabledOrPassword(effCtx, true)) {
         cleanupForDisabledContext(effCtx);
         return S_OK;
     }
@@ -3050,6 +3233,25 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
         return S_OK;
     }
 
+    if (wantAlpha && !m_session->isAlphanumericMode() && m_sawSelfActiveKeyboardProfile) {
+        bool queried = false;
+        if (!isKeyKeyActiveKeyboardProfile(&queried) && queried) {
+            KeyKeyTsfDiagLog(
+                L"OnChange",
+                L"ignored foreign-layout compartment flip (val=%ld, isOpenClose=%d) before OnActivated(FALSE)",
+                val,
+                isOpenClose ? 1 : 0);
+            return S_OK;
+        }
+    }
+    KeyKeyTsfDiagLog(
+        L"OnChange",
+        L"syncing external compartment (isOpenClose=%d, val=%ld -> alpha=%d, full=%d)",
+        isOpenClose ? 1 : 0,
+        val,
+        wantAlpha ? 1 : 0,
+        wantFull ? 1 : 0);
+
     if (wantAlpha && !m_session->isAlphanumericMode() &&
         (m_session->isComposing() || m_session->isCandidateVisible() || m_composition != nullptr)) {
         ITfContext* ctx = nullptr;
@@ -3283,7 +3485,7 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
          m_usingFloatingInputBuffer);
 
     if (!needsEdit) {
-        if (context) {
+        if (context && m_pendingAsyncEditCount == 0) {
             ++m_editGeneration;
         }
         updateCandidatePresentation(effectiveResult, caretRect);
@@ -3297,7 +3499,21 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
         bool asyncPhase = false;
         bool caretRectMeasured = false;
         bool compositionRejected = false;
+        bool countedAsync = false;
         RECT caretRect = {};
+        std::shared_ptr<KeyKeyTextService> selfForAsyncCount;
+        void releaseAsyncCount() {
+            if (countedAsync && selfForAsyncCount) {
+                if (selfForAsyncCount->m_pendingAsyncEditCount > 0) {
+                    --selfForAsyncCount->m_pendingAsyncEditCount;
+                }
+                countedAsync = false;
+                selfForAsyncCount.reset();
+            }
+        }
+        ~EditAttemptState() {
+            releaseAsyncCount();
+        }
     };
 
     const uint64_t stepGen = ++m_editGeneration;
@@ -3315,6 +3531,7 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
     KeyKeyStepResult resultCopy = effectiveResult;
 
     auto runCallback = [selfHolder, ctxHolder, resultCopy, state, stepGen](TfEditCookie ec) -> HRESULT {
+        state->releaseAsyncCount();
         if (!selfHolder->m_threadMgr || selfHolder->m_hasExplicitFocusLoss) {
             return TF_E_DISCONNECTED;
         }
@@ -3341,6 +3558,11 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                     if (selfHolder->m_remoteInputBufferVisible) { selfHolder->m_uiHostClient.sendHideInputBuffer(); selfHolder->m_remoteInputBufferVisible = false; }
                     if (selfHolder->m_remoteCandidateVisible) { selfHolder->m_uiHostClient.sendHideCandidate(); selfHolder->m_remoteCandidateVisible = false; }
                     selfHolder->endUIElementIfNeeded();
+                } else if (!selfHolder->m_hasThreadFocusLoss &&
+                           resultCopy.candidateVisible &&
+                           !resultCopy.candidates.empty()) {
+                    const RECT fallbackRc = selfHolder->m_hasValidCaretRect ? selfHolder->m_lastCaretRect : state->caretRect;
+                    selfHolder->updateCandidatePresentation(resultCopy, fallbackRc);
                 }
                 selfHolder->m_lastEditHr = FAILED(hr) ? hr : E_FAIL;
                 if (!selfHolder->m_hasThreadFocusLoss) {
@@ -3415,6 +3637,9 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                         m_remoteCandidateVisible = false;
                     }
                     endUIElementIfNeeded();
+                } else if (effectiveResult.candidateVisible && !effectiveResult.candidates.empty()) {
+                    const RECT displayRect = m_hasValidCaretRect ? m_lastCaretRect : caretRect;
+                    updateCandidatePresentation(effectiveResult, displayRect);
                 }
                 hrEditOutcome = hrEffective;
             } else {
@@ -3430,7 +3655,11 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
             }
         } else if (hrReq == TF_S_ASYNC || (SUCCEEDED(hrReq) && hrSession == TF_S_ASYNC)) {
             state->asyncPhase = true;
+            state->countedAsync = true;
+            state->selfForAsyncCount = selfHolder;
+            ++m_pendingAsyncEditCount;
             hrEditOutcome = TF_S_ASYNC;
+            KeyKeyTsfDiagLog(L"EditSession", L"deferred sync edit returned TF_S_ASYNC (pending=%d)", m_pendingAsyncEditCount);
         } else {
             const HRESULT hrSyncFail = FAILED(hrReq) ? hrReq : (FAILED(hrSession) ? hrSession : E_FAIL);
             const bool permanentlyUnwritable =
@@ -3446,6 +3675,7 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                 asyncState->asyncPhase = false;
                 auto* asyncSession = new (std::nothrow) KeyKeyEditSession(
                     [selfHolder, ctxHolder, resultCopy, asyncState, stepGen](TfEditCookie ec) -> HRESULT {
+                        asyncState->releaseAsyncCount();
                         if (!selfHolder->m_threadMgr || selfHolder->m_hasExplicitFocusLoss) {
                             return TF_E_DISCONNECTED;
                         }
@@ -3472,6 +3702,11 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                                 if (selfHolder->m_remoteInputBufferVisible) { selfHolder->m_uiHostClient.sendHideInputBuffer(); selfHolder->m_remoteInputBufferVisible = false; }
                                 if (selfHolder->m_remoteCandidateVisible) { selfHolder->m_uiHostClient.sendHideCandidate(); selfHolder->m_remoteCandidateVisible = false; }
                                 selfHolder->endUIElementIfNeeded();
+                            } else if (!selfHolder->m_hasThreadFocusLoss &&
+                                       resultCopy.candidateVisible &&
+                                       !resultCopy.candidates.empty()) {
+                                const RECT fallbackRc = selfHolder->m_hasValidCaretRect ? selfHolder->m_lastCaretRect : asyncState->caretRect;
+                                selfHolder->updateCandidatePresentation(resultCopy, fallbackRc);
                             }
                             selfHolder->m_lastEditHr = FAILED(hr) ? hr : E_FAIL;
                             if (asyncState->asyncPhase && !selfHolder->m_hasThreadFocusLoss) {
@@ -3503,6 +3738,9 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                 if (!asyncSession) {
                     hrEditOutcome = E_OUTOFMEMORY;
                 } else {
+                    asyncState->countedAsync = true;
+                    asyncState->selfForAsyncCount = selfHolder;
+                    ++m_pendingAsyncEditCount;
                     HRESULT hrAsync = S_OK;
                     HRESULT hrReqAsync = context->RequestEditSession(
                         m_clientId, asyncSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrAsync);
@@ -3510,12 +3748,15 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                     asyncExecuted = asyncState->executed;
 
                     if (asyncExecuted) {
+                        asyncState->releaseAsyncCount();
                         caretRect = m_hasValidCaretRect ? m_lastCaretRect : caretRect;
                         hrEditOutcome = FAILED(hrReqAsync) ? hrReqAsync : m_lastEditHr;
                     } else if (SUCCEEDED(hrReqAsync) && (hrAsync == TF_S_ASYNC || SUCCEEDED(hrAsync))) {
                         asyncState->asyncPhase = true;
                         hrEditOutcome = TF_S_ASYNC;
+                        KeyKeyTsfDiagLog(L"EditSession", L"queued TF_ES_ASYNCDONTCARE fallback (pending=%d)", m_pendingAsyncEditCount);
                     } else {
+                        asyncState->releaseAsyncCount();
                         hrEditOutcome = FAILED(hrReqAsync) ? hrReqAsync : hrAsync;
                     }
                 }
@@ -4367,6 +4608,13 @@ void KeyKeyTextService::updateCandidatePresentation(const KeyKeyStepResult& resu
                         BOOL elemShown = TRUE;
                         m_uiElement->IsShown(&elemShown);
                         m_hostWantsUiElementWindow = (showWindow != FALSE) && (elemShown != FALSE);
+                        if (!m_hostWantsUiElementWindow) {
+                            KeyKeyTsfDiagLog(
+                                L"UIElement",
+                                L"host suppressed own CandidateWindow (showWindow=%d, elemShown=%d)",
+                                showWindow != FALSE ? 1 : 0,
+                                elemShown != FALSE ? 1 : 0);
+                        }
                     }
                     uiMgr->Release();
                 }

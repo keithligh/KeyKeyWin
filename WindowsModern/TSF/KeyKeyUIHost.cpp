@@ -618,6 +618,16 @@ private:
                         st, menuSnap.punctuationKeyboardAvailable, m_punctuationKeyboardWindow.isVisible())) {
                     return 0;
                 }
+                // In multi-UI-thread processes (e.g. WinUI 3 / Electron), a non-composing sibling
+                // thread sending ShowFloatingBar must never steal active ownership and hide the
+                // composing thread's live CandidateWindow / InputBufferWindow.
+                if (m_activeClientHwnd != nullptr &&
+                    m_activeClientHwnd != senderHwnd &&
+                    m_activeClientPid == senderPid &&
+                    IsWindow(m_activeClientHwnd) &&
+                    (m_candidateWindow.isVisible() || m_inputBufferWindow.isVisible())) {
+                    return 1;
+                }
                 bindActiveClient(senderHwnd, senderPid);
                 m_menuSnapshot = std::move(menuSnap);
                 if (!ensureFloatingBarCreated()) {

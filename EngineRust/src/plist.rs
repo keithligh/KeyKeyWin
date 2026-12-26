@@ -224,18 +224,31 @@ pub struct PlistFile {
     root: PlistValue,
     dirty: bool,
     last_stamp: Option<(u64, u64)>,
+    load_failed_on_existing: bool,
 }
 
 impl PlistFile {
     pub fn open_or_new(path: PathBuf, read_if_exists: bool) -> Self {
         let mut root = PlistValue::empty_dict();
         let mut last_stamp = None;
-        if read_if_exists && path.exists() {
-            if let Ok(parsed) = load_plist_file(&path) {
-                if matches!(parsed, PlistValue::Dict(_)) {
-                    root = parsed;
-                    last_stamp = win_ffi::file_write_stamp(&path);
+        let mut load_failed_on_existing = false;
+        if read_if_exists && fs::metadata(&path).is_ok() {
+            let mut loaded = false;
+            for attempt in 0..3 {
+                if let Ok(parsed) = load_plist_file(&path) {
+                    if matches!(parsed, PlistValue::Dict(_)) {
+                        root = parsed;
+                        last_stamp = win_ffi::file_write_stamp(&path);
+                        loaded = true;
+                        break;
+                    }
                 }
+                if attempt + 1 < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            if !loaded {
+                load_failed_on_existing = true;
             }
         }
         Self {
@@ -243,7 +256,12 @@ impl PlistFile {
             root,
             dirty: false,
             last_stamp,
+            load_failed_on_existing,
         }
+    }
+
+    pub fn load_failed_on_existing(&self) -> bool {
+        self.load_failed_on_existing
     }
 
     pub fn path(&self) -> &Path {
@@ -273,6 +291,7 @@ impl PlistFile {
                 self.root = parsed;
                 self.last_stamp = cur_stamp;
                 self.dirty = false;
+                self.load_failed_on_existing = false;
                 return true;
             }
         }
@@ -602,5 +621,33 @@ mod tests {
         let serialized = serialize_plist(&parsed);
         let reparsed = parse_plist_str(&serialized).expect("reparse ok");
         assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn test_v1036_existing_unreadable_plist_sets_load_failed_and_recovers() {
+        let dir = std::env::temp_dir().join(format!("kk_plist_v1036_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("com.keykeywin.KeyKey.plist");
+        fs::write(&path, b"<plist><dict><unclosed").unwrap();
+
+        let mut pf = PlistFile::open_or_new(path.clone(), true);
+        assert!(
+            pf.load_failed_on_existing(),
+            "corrupt/unreadable existing plist must set load_failed_on_existing=true"
+        );
+        assert!(pf.root().get_str("PrimaryInputMethod").is_none());
+
+        // Once the file becomes valid again, reload_if_changed recovers and clears the failure flag.
+        let valid_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>Generic-Relaxhk-cin</string></dict></plist>";
+        fs::write(&path, valid_xml.as_bytes()).unwrap();
+        assert!(pf.reload_if_changed(false));
+        assert!(!pf.load_failed_on_existing());
+        assert_eq!(
+            pf.root().get_str("PrimaryInputMethod"),
+            Some("Generic-Relaxhk-cin")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

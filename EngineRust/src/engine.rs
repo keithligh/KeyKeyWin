@@ -720,11 +720,12 @@ impl EngineRuntime {
 
         let loader_plist_path = user_dir.join(format!("{LOADER_IDENTIFIER}.plist"));
         let mut loader_plist = PlistFile::open_or_new(loader_plist_path, true);
-        if loader_plist
-            .root()
-            .get_str("PrimaryInputMethod")
-            .unwrap_or("")
-            .is_empty()
+        if !loader_plist.load_failed_on_existing()
+            && loader_plist
+                .root()
+                .get_str("PrimaryInputMethod")
+                .unwrap_or("")
+                .is_empty()
         {
             loader_plist
                 .root_mut()
@@ -2097,12 +2098,13 @@ impl EngineRuntime {
         let mut current_stamps: BTreeMap<PathBuf, (u64, u64)> = BTreeMap::new();
         let data_gen_dir = self.data_dir.join("DataTables").join("Generic");
         let user_gen_dir = self.user_dir.join("DataTables").join("Generic");
-        let collect_dir = |dir: &Path, stamps: &mut BTreeMap<PathBuf, (u64, u64)>| -> Vec<PathBuf> {
-            let mut files = Vec::new();
-            if win_ffi::file_write_stamp(dir).is_none() {
-                return files;
-            }
-            if let Ok(entries) = fs::read_dir(dir) {
+        let collect_dir =
+            |dir: &Path, stamps: &mut BTreeMap<PathBuf, (u64, u64)>| -> Result<Vec<PathBuf>, ()> {
+                let mut files = Vec::new();
+                if win_ffi::file_write_stamp(dir).is_none() {
+                    return Ok(files);
+                }
+                let entries = fs::read_dir(dir).map_err(|_| ())?;
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if path
@@ -2116,20 +2118,25 @@ impl EngineRuntime {
                         files.push(path);
                     }
                 }
-            }
-            files.sort();
-            files
+                files.sort();
+                Ok(files)
+            };
+        let Ok(data_files) = collect_dir(&data_gen_dir, &mut current_stamps) else {
+            return false;
         };
-        let data_files = collect_dir(&data_gen_dir, &mut current_stamps);
         let user_files = if user_gen_dir == data_gen_dir {
             Vec::new()
         } else {
-            collect_dir(&user_gen_dir, &mut current_stamps)
+            match collect_dir(&user_gen_dir, &mut current_stamps) {
+                Ok(files) => files,
+                Err(()) => return false,
+            }
         };
         if !force && current_stamps == self.user_cin_stamps {
             return false;
         }
-        self.user_cins.clear();
+        let prev_cins = std::mem::take(&mut self.user_cins);
+        let mut committed_stamps = current_stamps;
         // Load `data_dir` tables FIRST and `user_dir` tables SECOND so user `.cin` tables ALWAYS
         // override same-named system/shared `data_dir` tables regardless of drive letters or casing.
         for (is_user_tier, files) in [(false, data_files), (true, user_files)] {
@@ -2138,18 +2145,38 @@ impl EngineRuntime {
                 // preserving case and replacing all dots (e.g. `Boshiamy.v2.cin` -> `Generic-Boshiamy-v2-cin`).
                 if let Some(file_name) = path.file_name().and_then(|s| s.to_str()) {
                     let id = format!("Generic-{}", file_name.replace('.', "-"));
-                    if let Ok(tbl) = CinTable::parse_file(&id, &path) {
-                        if !tbl.entries.is_empty() {
-                            if is_user_tier {
-                                self.user_cins.retain(|k, _| !k.eq_ignore_ascii_case(&id));
+                    match CinTable::parse_file(&id, &path) {
+                        Ok(tbl) => {
+                            if !tbl.entries.is_empty() {
+                                if is_user_tier {
+                                    self.user_cins.retain(|k, _| !k.eq_ignore_ascii_case(&id));
+                                }
+                                self.user_cins.insert(id, Arc::new(tbl));
                             }
-                            self.user_cins.insert(id, Arc::new(tbl));
+                        }
+                        Err(_) => {
+                            // Omit transiently unreadable file from committed stamps so the next
+                            // poll retries cleanly, and retain any previously loaded table for `id`.
+                            committed_stamps.remove(&path);
+                            if let Some((prev_key, prev_tbl)) = prev_cins
+                                .iter()
+                                .find(|(k, _)| k.eq_ignore_ascii_case(&id))
+                            {
+                                if !self
+                                    .user_cins
+                                    .keys()
+                                    .any(|k| k.eq_ignore_ascii_case(&id))
+                                {
+                                    self.user_cins
+                                        .insert(prev_key.clone(), Arc::clone(prev_tbl));
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        self.user_cin_stamps = current_stamps;
+        self.user_cin_stamps = committed_stamps;
         true
     }
 
@@ -8913,7 +8940,7 @@ impl EngineSession {
                         });
                     }
                 }
-                if !items.is_empty() || has_wc {
+                if !items.is_empty() {
                     self.candidates = CandidateState::Blended {
                         items,
                         query_key: pat,
@@ -8922,6 +8949,10 @@ impl EngineSession {
                     self.cand_sel_keys = bcfg.selection_keys;
                     self.cand_page = 0;
                     self.cand_highlight = 0;
+                    return;
+                }
+                if has_wc {
+                    self.close_candidates();
                     return;
                 }
             } else {
@@ -18171,6 +18202,115 @@ abc 乙
         let st5_snap = sess.snapshot(&rt, false);
         assert_eq!(st5_snap.composing_text, "丿丶");
         assert!(st5_snap.candidates.iter().any(|c| c == "八"));
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1036_plist_no_clobber_cin_retry_and_blended_wildcard_empty() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_engine_v1036_resilience_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(user_dir.join("DataTables").join("Generic")).unwrap();
+
+        let klm_path = data_dir.join("Databases").join("KeyKeyLexicon.klm");
+        let cj3 = crate::cin::CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie\n%cname 倉頡\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\n%chardef end\n",
+        )
+        .unwrap();
+        let system_cins = vec![cj3];
+        let input = crate::klm::KlmBuildInput {
+            version: "1.0.36-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins,
+            canned_messages_xml: String::new(),
+        };
+        crate::klm::write_klm_file(&klm_path, &input).unwrap();
+
+        // 1. Corrupt/partially-readable existing plist must NOT be clobbered on EngineRuntime::initialize.
+        let loader_plist_path = user_dir.join(format!("{LOADER_IDENTIFIER}.plist"));
+        let sentinel = b"<plist><dict><transient_corrupt_sentinel";
+        fs::write(&loader_plist_path, sentinel).unwrap();
+        {
+            let rt_corrupt = EngineRuntime::initialize(
+                data_dir.clone(),
+                user_dir.clone(),
+                "zh_HK".to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read(&loader_plist_path).unwrap(),
+                sentinel,
+                "EngineRuntime::initialize must never overwrite an existing unreadable plist on disk"
+            );
+            drop(rt_corrupt);
+        }
+
+        // Write valid plist and custom .cin, then verify scan_user_cins preserves prior table on
+        // transient parse error and retries cleanly once valid again.
+        let valid_plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>BlendedMixed</string></dict></plist>";
+        fs::write(&loader_plist_path, valid_plist.as_bytes()).unwrap();
+        let custom_cin_path = user_dir
+            .join("DataTables")
+            .join("Generic")
+            .join("TransientTest.cin");
+        let valid_cin = "%gen_inp\n%ename TransientTest\n%cname 暫態測試\n%selkey 123456789\n%keyname begin\na 日\n%keyname end\n%chardef begin\na 日\n%chardef end\n";
+        fs::write(&custom_cin_path, valid_cin.as_bytes()).unwrap();
+
+        let mut rt = EngineRuntime::initialize(
+            data_dir.clone(),
+            user_dir.clone(),
+            "zh_HK".to_string(),
+        )
+        .unwrap();
+        assert!(rt.lookup_cin_table("Generic-TransientTest-cin").is_some());
+
+        // Replace file with an unreadable directory/invalid binary UTF-16 or empty content; simulate
+        // parse failure by removing and recreating a directory with the same name briefly? Even simpler:
+        // write invalid UTF-8 bytes or check parse_file Err by replacing with a directory, then restore!
+        fs::remove_file(&custom_cin_path).unwrap();
+        fs::create_dir(&custom_cin_path).unwrap();
+        let _ = rt.scan_user_cins(true);
+        assert!(
+            rt.lookup_cin_table("Generic-TransientTest-cin").is_some(),
+            "transient CinTable::parse_file error must retain previously loaded table"
+        );
+        fs::remove_dir(&custom_cin_path).unwrap();
+        let updated_cin = "%gen_inp\n%ename TransientTest\n%cname 暫態測試\n%selkey 123456789\n%keyname begin\na 日\nb 月\n%keyname end\n%chardef begin\na 日\nb 月\n%chardef end\n";
+        fs::write(&custom_cin_path, updated_cin.as_bytes()).unwrap();
+        let _ = rt.scan_user_cins(false);
+        let reloaded = rt
+            .lookup_cin_table("Generic-TransientTest-cin")
+            .expect("reloaded custom cin after recovery");
+        assert_eq!(reloaded.lookup_exact("b"), vec!["月".to_string()]);
+
+        // 3. BlendedMixed wildcard zero-match must NOT leave an empty-visible CandidateState::Blended.
+        assert!(rt.set_primary_input_method("BlendedMixed"));
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'?' as u32, MOD_SHIFT, "");
+        sess.handle_ov_key(&mut rt, b'z' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'z' as u32, 0, "");
+        let wc_zero = sess.snapshot(&rt, false);
+        assert!(
+            !wc_zero.candidate_visible && wc_zero.candidates.is_empty(),
+            "BlendedMixed wildcard zero-match must close candidates instead of empty-visible state"
+        );
 
         sess.deactivate(&mut rt);
         drop(rt);

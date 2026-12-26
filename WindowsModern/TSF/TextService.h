@@ -157,6 +157,20 @@ public:
     bool isUsingRemoteUiHostForTest() const { return m_useRemoteUiHost || m_forceRemoteUiHostForTest; }
     void setForceRemoteUiHostForTest(bool force) { m_forceRemoteUiHostForTest = force; }
     bool hasThreadFocusLossForTest() const { return m_hasThreadFocusLoss; }
+    void setInputScopeProbeStallMsForTest(ULONGLONG ms) { m_inputScopeStallOverrideMs = ms; }
+    void setActiveProfileOverrideForTest(int state) {
+        m_activeProfileOverrideForTest = state;
+        if (state == 1) {
+            m_sawSelfActiveKeyboardProfile = true;
+        }
+    }
+    int pendingAsyncEditCountForTest() const { return m_pendingAsyncEditCount; }
+    bool hasCachedInputScopeForTest(ITfContext* ctx, bool* outIsPassword = nullptr) const {
+        if (outIsPassword) {
+            *outIsPassword = (m_cachedInputScopeContext == ctx) ? m_cachedInputScopeIsPassword : false;
+        }
+        return m_cachedInputScopeContext == ctx;
+    }
     bool hasLangBarButtonForTest() const { return m_langBarButton != nullptr; }
     bool isRemoteFloatingBarVisibleForTest() const { return m_remoteFloatingBarVisible; }
     bool isRemoteSymbolWindowVisibleForTest() const { return m_remoteSymbolWindowVisible; }
@@ -208,6 +222,9 @@ private:
     void clearCachedInputScopeContext();
     void setPendingInputScopeProbeContext(ITfContext* context);
     void invalidateInputScopeCache();
+    void primeInputScopeForContext(ITfContext* context);
+    bool isKeyKeyActiveKeyboardProfile(bool* outQuerySucceeded = nullptr) const;
+    void refreshSelfActiveKeyboardProfileFlag();
     void resetInlineCompositionCache();
     void ensureActiveContext(ITfContext* context);
     void cleanupCompositionForContextSwitch(ITfContext* oldContext);
@@ -258,7 +275,7 @@ private:
     void persistFloatingBarPosition(int x, int y);
     void showPopupMenuFromFloatingBar(HMENU hMenu, POINT screenAnchor, bool openAbove);
     UINT showPopupMenuFromSymbolWindow(HMENU hMenu, POINT screenAnchor);
-    bool isContextDisabledOrPassword(ITfContext* context);
+    bool isContextDisabledOrPassword(ITfContext* context, bool isKeyUp = false);
     void cleanupForDisabledContext(ITfContext* context);
     bool shouldShowOwnCandidatePopup() const;
     bool isOwnPopupHwnd(HWND hwnd) const;
@@ -301,8 +318,13 @@ private:
     ITfContext* m_activeContext = nullptr;
     ITfContext* m_cachedInputScopeContext = nullptr;
     ITfContext* m_pendingInputScopeProbeContext = nullptr;
+    ULONGLONG m_pendingInputScopeProbeTick = 0;
+    ULONGLONG m_inputScopeStallOverrideMs = 0;
     uint64_t m_inputScopeGeneration = 0;
     bool m_cachedInputScopeIsPassword = false;
+    bool m_sawSelfActiveKeyboardProfile = false;
+    int m_activeProfileOverrideForTest = -1;
+    int m_pendingAsyncEditCount = 0;
     bool m_hasExplicitFocusLoss = false;
     bool m_hasThreadFocusLoss = false;
     bool m_isProfileActive = true;

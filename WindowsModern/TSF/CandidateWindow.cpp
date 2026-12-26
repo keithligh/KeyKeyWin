@@ -72,7 +72,7 @@ bool RegisterCandidateClass(HINSTANCE hInst) {
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
     wc.lpszClassName = kCandidateWindowClass;
-    return RegisterClassExW(&wc) != 0;
+    return RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
 int EstimateCandidateWidthFallback(const std::wstring& s, int fontPx) {
