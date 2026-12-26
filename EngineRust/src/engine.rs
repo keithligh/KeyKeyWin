@@ -3395,14 +3395,29 @@ impl EngineSession {
             }
             CandidateState::Generic {
                 items,
+                annotations,
                 module_id,
                 query_key,
                 is_wildcard,
                 ..
             } => {
                 if let Some(ch) = items.get(global_idx) {
+                    let is_appended_en = annotations
+                        .get(global_idx)
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false);
+                    let primary_count = if annotations.is_empty() {
+                        items.len()
+                    } else {
+                        annotations
+                            .iter()
+                            .take(items.len())
+                            .filter(|a| a.is_empty())
+                            .count()
+                    };
                     if !is_wildcard
-                        && items.len() > 1
+                        && !is_appended_en
+                        && primary_count > 1
                         && rt.generic_im_config(&module_id).use_dynamic_frequency
                     {
                         let db_path = rt.user_phrase_db_path();
@@ -6869,13 +6884,17 @@ impl EngineSession {
             }
             CandidateState::Generic {
                 items,
-                annotations: _,
+                annotations,
                 live_compose,
                 module_id,
                 query_key,
                 is_wildcard,
             } => {
-                if *is_wildcard {
+                let is_appended_en = annotations
+                    .get(global_idx)
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false);
+                if *is_wildcard || is_appended_en {
                     self.beep = true;
                     self.state_changed = true;
                     return true;
@@ -6887,6 +6906,8 @@ impl EngineSession {
                 let mod_id = module_id.clone();
                 let qk = query_key.clone();
                 let live = *live_compose;
+                let prev_page = self.cand_page;
+                let prev_highlight = self.cand_highlight;
                 let db_path = rt.user_phrase_db_path();
                 let persisted = user_db::remove_generic_candidate_order(
                     &db_path,
@@ -6897,29 +6918,30 @@ impl EngineSession {
                 );
                 if let Some(cin) = rt.lookup_cin_table(&mod_id) {
                     let cfg = rt.generic_im_config(&mod_id);
-                    let pat: String = self.generic_keys.iter().collect();
-                    let limit = if live { 128 } else { 256 };
-                    let (new_items, wc) =
-                        rt.lookup_generic_candidates(&mod_id, &cin, &cfg, &pat, limit, false);
-                    if new_items.is_empty() {
-                        self.close_candidates();
+                    if !self.generic_keys.is_empty() {
+                        self.compose_generic(rt, &mod_id, &cin, &cfg, false, live);
                     } else {
-                        self.candidates = CandidateState::Generic {
-                            items: new_items,
-                            annotations: Vec::new(),
-                            live_compose: live,
-                            module_id: mod_id,
-                            query_key: qk,
-                            is_wildcard: wc,
-                        };
+                        let limit = if live { 128 } else { 256 };
+                        let (new_items, wc) =
+                            rt.lookup_generic_candidates(&mod_id, &cin, &cfg, &qk, limit, false);
+                        if new_items.is_empty() {
+                            self.close_candidates();
+                        } else {
+                            self.candidates = CandidateState::Generic {
+                                items: new_items,
+                                annotations: Vec::new(),
+                                live_compose: live,
+                                module_id: mod_id,
+                                query_key: qk,
+                                is_wildcard: wc,
+                            };
+                        }
+                    }
+                    if self.candidates.is_visible() {
                         let pc = self.page_count().max(1);
-                        if self.cand_page >= pc {
-                            self.cand_page = pc - 1;
-                        }
+                        self.cand_page = prev_page.min(pc - 1);
                         let cur_len = self.current_page_len().max(1);
-                        if self.cand_highlight >= cur_len {
-                            self.cand_highlight = cur_len - 1;
-                        }
+                        self.cand_highlight = prev_highlight.min(cur_len - 1);
                     }
                 }
                 if persisted {
@@ -8681,18 +8703,15 @@ impl EngineSession {
         let (mut cands, is_wildcard) =
             rt.lookup_generic_candidates(module_id, cin, cfg, &pat, limit, false);
         let mut annotations: Vec<String> = Vec::new();
+        let primary_empty = cands.is_empty();
+        let min_en_len = if primary_empty { 2 } else { 3 };
         if rt.is_english_translation_enabled()
             && !is_wildcard
-            && pat.len() >= 2
+            && pat.len() >= min_en_len
             && pat.bytes().all(|b| b.is_ascii_lowercase())
         {
-            let en_hits = rt.lookup_english_translation_candidates(
-                &pat,
-                cands.is_empty() || pat.len() >= 3,
-                24,
-            );
+            let en_hits = rt.lookup_english_translation_candidates(&pat, primary_empty, 24);
             if !en_hits.is_empty() {
-                let primary_empty = cands.is_empty();
                 let mut seen: HashSet<String> = cands.iter().cloned().collect();
                 annotations = vec![String::new(); cands.len()];
                 for (text, key_en) in en_hits {
@@ -8706,6 +8725,9 @@ impl EngineSession {
                 if primary_empty && seen.insert(pat.clone()) {
                     cands.push(pat.clone());
                     annotations.push("EN".to_string());
+                }
+                if annotations.iter().all(|a| a.is_empty()) {
+                    annotations.clear();
                 }
             }
         }
@@ -18310,6 +18332,202 @@ abc 乙
         assert!(
             !wc_zero.candidate_visible && wc_zero.candidates.is_empty(),
             "BlendedMixed wildcard zero-match must close candidates instead of empty-visible state"
+        );
+
+        sess.deactivate(&mut rt);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v1037_generic_en_gating_and_no_dead_sqlite_writes() {
+        let root = std::env::temp_dir().join(format!(
+            "keykey_v1037_generic_en_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert("@E:go".to_string(), vec![("去".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@E:hour".to_string(), vec![("小時".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@E:house".to_string(), vec![("屋".to_string(), -1.1, 0.0)]);
+        unigrams.insert("@E:man".to_string(), vec![("男人".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@E:manage".to_string(), vec![("管理".to_string(), -1.2, 0.0)]);
+        unigrams.insert("@E:sun".to_string(), vec![("太陽".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@E:ok".to_string(), vec![("好啦".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@E:forget".to_string(), vec![("唔記得".to_string(), -1.0, 0.0)]);
+
+        let relaxhk_cin = CinTable::parse_str(
+            "Generic-Relaxhk-cin",
+            "%gen_inp\n%ename Relaxhk\n%cname 鬆馳耶魯\n%selkey 123456789\n%keyname begin\na a\ne e\nf f\ng g\nh h\nk k\nm m\nn n\no o\nr r\ns s\nt t\nu u\n%keyname end\n%chardef begin\ngo 個\nhou 好\nman 文\nman 問\nsun 新\n%chardef end\n",
+        )
+        .unwrap();
+        let st5_cin = CinTable::parse_str(
+            "Generic-stroke5-cin",
+            "%gen_inp\n%ename stroke5\n%cname 五筆畫\n%selkey 123456789\n%keyname begin\nh 一\ns 丨\np 丿\nn 丶\nz 乙\n%keyname end\n%chardef begin\npn 八\n%chardef end\n",
+        )
+        .unwrap();
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.0.37-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![relaxhk_cin, st5_cin],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>PrimaryInputMethod</key><string>Generic-Relaxhk-cin</string>\
+             <key>EnableEnglishTranslation</key><string>true</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-Relaxhk-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>ComposeWhileTyping</key><string>true</string>\
+             <key>UseDynamicFrequency</key><string>true</string>\
+             <key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string())
+            .expect("init v1.0.37 test runtime");
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        // 1. 2-letter `.cin` match stays pure (matches SmartCantonese / HanyuPinyin `len >= 3` gate)
+        for b in b"go" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let go_snap = sess.snapshot(&rt, false);
+        assert_eq!(go_snap.candidates, vec!["個".to_string()]);
+        assert!(go_snap.candidate_annotations.is_empty());
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "個");
+
+        // 2. 3-letter `.cin` single match does NOT expand English prefixes (`hour`/`house`)
+        //    and preserves 1-candidate live `Space` commit.
+        for b in b"hou" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let hou_snap = sess.snapshot(&rt, false);
+        assert_eq!(hou_snap.candidates, vec!["好".to_string()]);
+        assert!(hou_snap.candidate_annotations.is_empty());
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "好");
+
+        // 3. 3-letter `.cin` match with exact `@E:` appends exact ONLY (excludes `@E:manage` prefix)
+        //    and selecting / Ctrl+Backspace resetting the appended `@E:` item writes zero DB rows.
+        for b in b"man" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let man_snap = sess.snapshot(&rt, false);
+        assert_eq!(man_snap.candidates, vec!["文", "問", "男人"]);
+        assert_eq!(man_snap.candidate_annotations, vec!["", "", "man · 英譯"]);
+
+        // Highlight appended `@E:` item (`男人`, index 2) and try Ctrl+Backspace -> beeps, preserves list, no DB write
+        sess.highlight_candidate_at_global_index(&mut rt, 2);
+        let del_en = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, MOD_CTRL, "");
+        assert!(del_en.beep);
+        assert_eq!(del_en.candidates, vec!["文", "問", "男人"]);
+        assert_eq!(del_en.candidate_annotations, vec!["", "", "man · 英譯"]);
+
+        // Select appended `@E:` item (`3` -> `男人`) -> commits cleanly without dead `generic_candidate_order` write
+        assert_eq!(sess.handle_ov_key(&mut rt, b'3' as u32, 0, "").committed_text, "男人");
+        assert!(
+            !rt.user_cache
+                .generic_orders
+                .contains_key(&("Generic-Relaxhk-cin".to_string(), "man".to_string())),
+            "selecting appended @E: candidate must not pollute generic_candidate_order"
+        );
+
+        // 4. Real `.cin` selection STILL records MRU order, and Ctrl+Backspace reset preserves `@E:` annotations.
+        for b in b"man" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.handle_ov_key(&mut rt, b'2' as u32, 0, "").committed_text, "問");
+        for b in b"man" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let reordered = sess.snapshot(&rt, false);
+        assert_eq!(reordered.candidates, vec!["問", "文", "男人"]);
+        assert_eq!(reordered.candidate_annotations, vec!["", "", "man · 英譯"]);
+
+        // Reset `問` via Ctrl+Backspace -> restores `文` #1 AND keeps `man · 英譯` annotation intact
+        let reset_snap = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, MOD_CTRL, "");
+        assert!(!reset_snap.beep);
+        assert_eq!(reset_snap.candidates, vec!["文", "問", "男人"]);
+        assert_eq!(reset_snap.candidate_annotations, vec!["", "", "man · 英譯"]);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 4b. Single `.cin` candidate + exact `@E:` (`sun` -> `新`, `太陽`) must NOT write a dead
+        //     1-candidate `.cin` row to `generic_candidate_order` when selecting the sole `.cin` item.
+        for b in b"sun" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let sun_snap = sess.snapshot(&rt, false);
+        assert_eq!(sun_snap.candidates, vec!["新", "太陽"]);
+        assert_eq!(sun_snap.candidate_annotations, vec!["", "sun · 英譯"]);
+        assert_eq!(sess.handle_ov_key(&mut rt, b'1' as u32, 0, "").committed_text, "新");
+        assert!(
+            !rt.user_cache
+                .generic_orders
+                .contains_key(&("Generic-Relaxhk-cin".to_string(), "sun".to_string())),
+            "selecting sole .cin candidate alongside appended @E: must not write unproductive generic_candidate_order row"
+        );
+
+        // 5. Zero-match `.cin` key still allows 2-letter exact (`ok`) and prefix (`forg` -> `forget`) + `EN`
+        for b in b"ok" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let ok_snap = sess.snapshot(&rt, false);
+        assert_eq!(ok_snap.candidates, vec!["好啦", "ok"]);
+        assert_eq!(ok_snap.candidate_annotations, vec!["ok · 英譯", "EN"]);
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        for b in b"forg" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let forg_snap = sess.snapshot(&rt, false);
+        assert_eq!(forg_snap.candidates, vec!["唔記得", "forg"]);
+        assert_eq!(forg_snap.candidate_annotations, vec!["forget · 英譯", "EN"]);
+        assert_eq!(sess.handle_ov_key(&mut rt, b'2' as u32, 0, "").committed_text, "forg");
+        assert!(
+            !rt.user_cache
+                .generic_orders
+                .contains_key(&("Generic-Relaxhk-cin".to_string(), "forg".to_string())),
+            "selecting EN fallback candidate must not pollute generic_candidate_order"
+        );
+
+        // 6. Stroke5 `compose_generic_english_only` selection writes zero rows to `generic_candidate_order`
+        assert!(rt.set_primary_input_method("Generic-stroke5-cin"));
+        sess.activate(&mut rt);
+        for b in b"forget" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_eq!(sess.handle_ov_key(&mut rt, b'1' as u32, 0, "").committed_text, "唔記得");
+        assert!(
+            !rt.user_cache
+                .generic_orders
+                .contains_key(&("Generic-stroke5-cin".to_string(), "forget".to_string())),
+            "Stroke5 English-only selection must not pollute generic_candidate_order"
         );
 
         sess.deactivate(&mut rt);

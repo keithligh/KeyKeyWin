@@ -10358,6 +10358,127 @@ int main(int argc, char* argv[]) {
         svc29->Release();
         SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
         SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+
+        // 29e. v1.0.37 CandidateWindow caches DirectWrite widths from computeLayout across matching-DPI paints,
+        //      renders byte-for-byte identical pixels compared to live measurement, and falls back cleanly at mismatched DPI.
+        {
+            IWICImagingFactory* wic29 = nullptr;
+            ID2D1Factory* d2d29 = nullptr;
+            HRESULT hrW = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                           IID_IWICImagingFactory, reinterpret_cast<void**>(&wic29));
+            HRESULT hrD = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d29);
+            Expect(SUCCEEDED(hrW) && wic29 != nullptr && SUCCEEDED(hrD) && d2d29 != nullptr,
+                   "Section 29e: WIC + D2D factories initialized for CandidateWindow cache audit");
+            if (wic29 && d2d29) {
+                auto renderOffscreen = [&](CandidateWindow& cw, int w, int h, UINT renderDpi,
+                                           std::vector<uint8_t>& outPixels) -> bool {
+                    outPixels.clear();
+                    if (w <= 0 || h <= 0) {
+                        return false;
+                    }
+                    IWICBitmap* bmp = nullptr;
+                    if (FAILED(wic29->CreateBitmap(static_cast<UINT>(w), static_cast<UINT>(h),
+                                                   GUID_WICPixelFormat32bppPBGRA,
+                                                   WICBitmapCacheOnDemand, &bmp)) || !bmp) {
+                        return false;
+                    }
+                    auto props = D2D1::RenderTargetProperties(
+                        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                        96.0f, 96.0f);
+                    ID2D1RenderTarget* rt = nullptr;
+                    bool ok = false;
+                    if (SUCCEEDED(d2d29->CreateWicBitmapRenderTarget(bmp, props, &rt)) && rt) {
+                        cw.renderToTarget(rt, static_cast<float>(w), static_cast<float>(h), renderDpi, true);
+                        rt->Release();
+                        WICRect fullRc = {0, 0, w, h};
+                        IWICBitmapLock* lock = nullptr;
+                        if (SUCCEEDED(bmp->Lock(&fullRc, WICBitmapLockRead, &lock)) && lock) {
+                            UINT stride = 0, bufSize = 0;
+                            BYTE* ptr = nullptr;
+                            const size_t rowBytes = static_cast<size_t>(w) * 4;
+                            if (SUCCEEDED(lock->GetStride(&stride)) &&
+                                SUCCEEDED(lock->GetDataPointer(&bufSize, &ptr)) &&
+                                ptr != nullptr &&
+                                stride >= rowBytes &&
+                                static_cast<size_t>(bufSize) >= static_cast<size_t>(stride) * static_cast<size_t>(h - 1) + rowBytes) {
+                                outPixels.resize(rowBytes * static_cast<size_t>(h));
+                                for (int y = 0; y < h; ++y) {
+                                    std::memcpy(outPixels.data() + static_cast<size_t>(y) * rowBytes,
+                                                ptr + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                                                rowBytes);
+                                }
+                                ok = true;
+                            }
+                            lock->Release();
+                        }
+                    }
+                    bmp->Release();
+                    return ok;
+                };
+                auto countInkPixels = [](const std::vector<uint8_t>& px) -> size_t {
+                    if (px.size() < 4) return 0;
+                    const uint8_t b0 = px[0], g0 = px[1], r0 = px[2], a0 = px[3];
+                    size_t diff = 0;
+                    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+                        if (px[i] != b0 || px[i + 1] != g0 || px[i + 2] != r0 || px[i + 3] != a0) {
+                            ++diff;
+                        }
+                    }
+                    return diff;
+                };
+
+                CandidateWindow cwCache;
+                int cwW = 0, cwH = 0;
+                std::vector<uint8_t> vertCachedPx, vertLivePx, vertMismatchPx;
+                cwCache.configureForRenderAudit(src, 96, 1200, cwW, cwH);
+                Expect(cwCache.cachedItemMetricsCountForTest() == src.candidates.size(),
+                       "Section 29e: Vertical annotated computeLayout caches metrics for every candidate");
+                Expect(renderOffscreen(cwCache, cwW, cwH, 96, vertCachedPx) &&
+                       cwCache.lastRenderLayoutAllocCountForTest() == 0 &&
+                       countInkPixels(vertCachedPx) > 100,
+                       "Section 29e: Matching-DPI vertical annotated renderToTarget allocates 0 extra TextLayouts with painted ink");
+
+                // Clear cached metrics and re-render at the exact same DPI -> live fallback must produce identical pixels.
+                cwCache.clearCachedItemMetricsForTest();
+                Expect(renderOffscreen(cwCache, cwW, cwH, 96, vertLivePx) &&
+                       cwCache.lastRenderLayoutAllocCountForTest() == 2 * src.candidates.size() &&
+                       vertCachedPx == vertLivePx,
+                       "Section 29e: Cached vertical annotated pixels match live-fallback measurement byte-for-byte");
+
+                // Restore cache and verify out-of-band mismatched DPI falls back cleanly to live CreateTextLayout measurement.
+                cwCache.configureForRenderAudit(src, 96, 1200, cwW, cwH);
+                Expect(renderOffscreen(cwCache, cwW, cwH, 144, vertMismatchPx) &&
+                       cwCache.lastRenderLayoutAllocCountForTest() == 2 * src.candidates.size() &&
+                       countInkPixels(vertMismatchPx) > 100,
+                       "Section 29e: Mismatched-DPI vertical annotated renderToTarget falls back cleanly to live measurement");
+
+                // Horizontal 144 DPI annotated cache hit must also match live-fallback pixels byte-for-byte.
+                std::vector<uint8_t> horizCachedPx, horizLivePx;
+                cwCache.configureForRenderAudit(annHoriz, 144, 1800, cwW, cwH);
+                Expect(cwCache.cachedItemMetricsCountForTest() == annHoriz.candidates.size() &&
+                       renderOffscreen(cwCache, cwW, cwH, 144, horizCachedPx) &&
+                       cwCache.lastRenderLayoutAllocCountForTest() == 0 &&
+                       countInkPixels(horizCachedPx) > 100,
+                       "Section 29e: Matching-DPI horizontal annotated renderToTarget allocates 0 extra TextLayouts with painted ink");
+                cwCache.clearCachedItemMetricsForTest();
+                Expect(renderOffscreen(cwCache, cwW, cwH, 144, horizLivePx) &&
+                       cwCache.lastRenderLayoutAllocCountForTest() == 2 * annHoriz.candidates.size() &&
+                       horizCachedPx == horizLivePx,
+                       "Section 29e: Cached horizontal annotated pixels match live-fallback measurement byte-for-byte");
+
+                // Unannotated vertical render allocates 0 extra TextLayouts and paints non-empty ink.
+                std::vector<uint8_t> plainPx;
+                cwCache.configureForRenderAudit(plainVert, 96, 1200, cwW, cwH);
+                Expect(renderOffscreen(cwCache, cwW, cwH, 96, plainPx) &&
+                       cwCache.lastRenderLayoutAllocCountForTest() == 0 &&
+                       countInkPixels(plainPx) > 100 &&
+                       plainPx != vertCachedPx,
+                       "Section 29e: Unannotated renderToTarget allocates 0 extra TextLayouts and differs from annotated render");
+            }
+            if (d2d29) d2d29->Release();
+            if (wic29) wic29->Release();
+        }
     }
 
     KeyKeyEngineRuntime::EvictSharedInstance();

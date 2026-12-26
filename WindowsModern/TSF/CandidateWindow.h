@@ -59,6 +59,9 @@ public:
     void forceRecreateTargetOnceForTest() { m_forceRecreateTargetOnceForTest = true; }
     bool hasRenderTargetForTest() const { return m_presenter.hasTarget(); }
     UINT layoutDpiForTest() const { return m_layoutDpi; }
+    size_t cachedItemMetricsCountForTest() const { return m_itemMetrics.size(); }
+    size_t lastRenderLayoutAllocCountForTest() const { return m_lastRenderLayoutAllocCount; }
+    void clearCachedItemMetricsForTest() { m_itemMetrics.clear(); }
     void configureForRenderAudit(const CandidateWindowData& data,
                                  UINT dpi,
                                  int maxWorkWidthPx,
@@ -78,10 +81,18 @@ private:
     void ensureD2DResources();
     void discardD2DResources();
 
+    struct CachedItemMetrics {
+        float candWidthPx = 0.0f;
+        float annWidthPx = 0.0f;
+        std::wstring formattedAnn;
+    };
+
     HWND m_hwnd = nullptr;
     bool m_creatingHwnd = false;
     CandidateWindowData m_data;
     std::vector<RECT> m_itemRects;
+    std::vector<CachedItemMetrics> m_itemMetrics;
+    size_t m_lastRenderLayoutAllocCount = 0;
     RECT m_prevPageRect = {};
     RECT m_nextPageRect = {};
     RECT m_headerRect = {};

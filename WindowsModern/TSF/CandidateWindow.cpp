@@ -217,9 +217,19 @@ void CandidateWindow::discardD2DResources() {
 
 void CandidateWindow::computeLayout(UINT dpi, int maxWorkWidth, int& outWidth, int& outHeight) {
     m_itemRects.clear();
+    m_itemMetrics.clear();
+    m_itemMetrics.reserve(m_data.candidates.size());
     m_headerRect = {};
     m_layoutDpi = dpi;
     ensureD2DResources();
+    bool hasAnyRawAnnotation = false;
+    const size_t annScanLen = (std::min)(m_data.candidateAnnotations.size(), m_data.candidates.size());
+    for (size_t i = 0; i < annScanLen; ++i) {
+        if (!m_data.candidateAnnotations[i].empty()) {
+            hasAnyRawAnnotation = true;
+            break;
+        }
+    }
     const float scale = static_cast<float>(dpi) / 96.0f;
     const int pad = ScaleByDpi(5, dpi);
     const int clampedPt = (std::clamp)(m_data.fontSizePt, 11, 28);
@@ -251,7 +261,8 @@ void CandidateWindow::computeLayout(UINT dpi, int maxWorkWidth, int& outWidth, i
                 lineLayout->Release();
             }
         }
-        if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+        if (hasAnyRawAnnotation &&
+            SUCCEEDED(m_dwriteFactory->CreateTextFormat(
                 L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                 annFontDip, L"zh-HK", &annMeasureFmt)) && annMeasureFmt) {
@@ -386,14 +397,23 @@ void CandidateWindow::computeLayout(UINT dpi, int maxWorkWidth, int& outWidth, i
         int curY = pad + headerBlockH;
         int maxRightSeen = (headerBlockH > 0) ? (pad + ScaleByDpi(12, dpi) + headerTextW) : pad;
         for (size_t i = 0; i < m_data.candidates.size(); ++i) {
-            int textW = measureTextWidthPx(m_data.candidates[i]) + ScaleByDpi(2, dpi);
+            int rawTextW = measureTextWidthPx(m_data.candidates[i]);
+            int textW = rawTextW + ScaleByDpi(2, dpi);
+            int rawAnnW = 0;
             int annExtraW = 0;
+            std::wstring formattedAnn;
             if (i < m_data.candidateAnnotations.size() && !m_data.candidateAnnotations[i].empty()) {
-                std::wstring ann = FormatCandidateAnnotationForMode(m_data.candidateAnnotations[i], true);
-                if (!ann.empty()) {
-                    annExtraW = annGapH + measureAnnWidthPx(ann);
+                formattedAnn = FormatCandidateAnnotationForMode(m_data.candidateAnnotations[i], true);
+                if (!formattedAnn.empty()) {
+                    rawAnnW = measureAnnWidthPx(formattedAnn);
+                    annExtraW = annGapH + rawAnnW;
                 }
             }
+            m_itemMetrics.push_back(CachedItemMetrics{
+                static_cast<float>(rawTextW),
+                static_cast<float>(rawAnnW),
+                std::move(formattedAnn),
+            });
             int itemW = (std::min)(maxSingleItemW, (std::max)(ScaleByDpi(44, dpi), keyLeadPad + keyBoxW + keyGap + textW + annExtraW + itemTrailPad));
             if (curX > pad && curX + itemW > maxContentRight) {
                 curX = pad;
@@ -428,13 +448,22 @@ void CandidateWindow::computeLayout(UINT dpi, int maxWorkWidth, int& outWidth, i
         const int annGapV = ScaleByDpi(12, dpi);
         int maxTextW = fallbackGlyphPx;
         for (size_t i = 0; i < m_data.candidates.size(); ++i) {
-            int rowW = measureTextWidthPx(m_data.candidates[i]);
+            int rawTextW = measureTextWidthPx(m_data.candidates[i]);
+            int rowW = rawTextW;
+            int rawAnnW = 0;
+            std::wstring formattedAnn;
             if (i < m_data.candidateAnnotations.size() && !m_data.candidateAnnotations[i].empty()) {
-                std::wstring ann = FormatCandidateAnnotationForMode(m_data.candidateAnnotations[i], false);
-                if (!ann.empty()) {
-                    rowW += annGapV + measureAnnWidthPx(ann);
+                formattedAnn = FormatCandidateAnnotationForMode(m_data.candidateAnnotations[i], false);
+                if (!formattedAnn.empty()) {
+                    rawAnnW = measureAnnWidthPx(formattedAnn);
+                    rowW += annGapV + rawAnnW;
                 }
             }
+            m_itemMetrics.push_back(CachedItemMetrics{
+                static_cast<float>(rawTextW),
+                static_cast<float>(rawAnnW),
+                std::move(formattedAnn),
+            });
             maxTextW = (std::max)(maxTextW, rowW);
         }
         const int minFooterVertW = ScaleByDpi(10, dpi) + footerPageIndW + ScaleByDpi(4, dpi) +
@@ -741,6 +770,7 @@ void CandidateWindow::renderToTarget(ID2D1RenderTarget* rt,
                                      UINT dpi,
                                      bool drawFallbackBorder) {
     ensureD2DResources();
+    m_lastRenderLayoutAllocCount = 0;
     if (!rt || !m_dwriteFactory) {
         return;
     }
@@ -812,14 +842,35 @@ void CandidateWindow::renderToTarget(ID2D1RenderTarget* rt,
         ? (std::max)(26.0f * scale, std::ceil(keyFontDip * 1.95f))
         : (std::max)(16.0f * scale, std::ceil(keyFontDip * 1.15f));
     const float keyGap = 5.0f * scale;
+    const bool useCachedMetrics =
+        (dpi == m_layoutDpi) && (m_itemMetrics.size() == m_data.candidates.size());
+    bool hasAnyAnnotation = false;
+    if (useCachedMetrics) {
+        for (const auto& m : m_itemMetrics) {
+            if (!m.formattedAnn.empty()) {
+                hasAnyAnnotation = true;
+                break;
+            }
+        }
+    } else {
+        const size_t annScanLen = (std::min)(m_data.candidateAnnotations.size(), m_data.candidates.size());
+        for (size_t i = 0; i < annScanLen; ++i) {
+            if (!m_data.candidateAnnotations[i].empty()) {
+                hasAnyAnnotation = true;
+                break;
+            }
+        }
+    }
     IDWriteTextFormat* candFmt = nullptr;
     IDWriteTextFormat* annFmt = nullptr;
     IDWriteTextFormat* keyFmt = nullptr;
     IDWriteTextFormat* footerFmt = nullptr;
     m_dwriteFactory->CreateTextFormat(L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, candFontDip, L"zh-HK", &candFmt);
-    m_dwriteFactory->CreateTextFormat(L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, annFontDip, L"zh-HK", &annFmt);
+    if (hasAnyAnnotation) {
+        m_dwriteFactory->CreateTextFormat(L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, annFontDip, L"zh-HK", &annFmt);
+    }
     m_dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, keyFontDip, L"en-US", &keyFmt);
     m_dwriteFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
@@ -941,37 +992,50 @@ void CandidateWindow::renderToTarget(ID2D1RenderTarget* rt,
         if (candFmt && textBrush) {
             const float textLeft = kr.right + keyGap;
             const float textRightMax = rf.right - 7.0f * scale;
-            std::wstring annText;
-            if (i < m_data.candidateAnnotations.size() && !m_data.candidateAnnotations[i].empty()) {
-                annText = FormatCandidateAnnotationForMode(m_data.candidateAnnotations[i], m_data.horizontal);
+            std::wstring fallbackAnnText;
+            const std::wstring* annTextPtr = nullptr;
+            if (useCachedMetrics) {
+                annTextPtr = &m_itemMetrics[i].formattedAnn;
+            } else if (i < m_data.candidateAnnotations.size() && !m_data.candidateAnnotations[i].empty()) {
+                fallbackAnnText = FormatCandidateAnnotationForMode(m_data.candidateAnnotations[i], m_data.horizontal);
+                annTextPtr = &fallbackAnnText;
             }
             float candRight = textRightMax;
-            if (!annText.empty() && annFmt && secondaryBrush) {
-                float annW = static_cast<float>(EstimateCandidateWidthFallback(annText, static_cast<int>(std::ceil(annFontDip))));
-                IDWriteTextLayout* annLayout = nullptr;
-                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                        annText.c_str(), static_cast<UINT32>(annText.size()), annFmt,
-                        4096.0f, 256.0f, &annLayout)) && annLayout) {
-                    DWRITE_TEXT_METRICS am = {};
-                    if (SUCCEEDED(annLayout->GetMetrics(&am)) && am.widthIncludingTrailingWhitespace > 0.0f) {
-                        annW = std::ceil(am.widthIncludingTrailingWhitespace);
+            if (annTextPtr && !annTextPtr->empty() && annFmt && secondaryBrush) {
+                float annW = 0.0f;
+                float candW = 0.0f;
+                if (useCachedMetrics) {
+                    annW = m_itemMetrics[i].annWidthPx;
+                    candW = m_itemMetrics[i].candWidthPx;
+                } else {
+                    annW = static_cast<float>(EstimateCandidateWidthFallback(*annTextPtr, static_cast<int>(std::ceil(annFontDip))));
+                    IDWriteTextLayout* annLayout = nullptr;
+                    ++m_lastRenderLayoutAllocCount;
+                    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                            annTextPtr->c_str(), static_cast<UINT32>(annTextPtr->size()), annFmt,
+                            4096.0f, 256.0f, &annLayout)) && annLayout) {
+                        DWRITE_TEXT_METRICS am = {};
+                        if (SUCCEEDED(annLayout->GetMetrics(&am)) && am.widthIncludingTrailingWhitespace > 0.0f) {
+                            annW = std::ceil(am.widthIncludingTrailingWhitespace);
+                        }
+                        annLayout->Release();
                     }
-                    annLayout->Release();
+                    candW = static_cast<float>(EstimateCandidateWidthFallback(
+                        m_data.candidates[i], static_cast<int>(std::ceil(candFontDip))));
+                    IDWriteTextLayout* candLayout = nullptr;
+                    ++m_lastRenderLayoutAllocCount;
+                    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                            m_data.candidates[i].c_str(), static_cast<UINT32>(m_data.candidates[i].size()),
+                            candFmt, 4096.0f, 256.0f, &candLayout)) && candLayout) {
+                        DWRITE_TEXT_METRICS cm = {};
+                        if (SUCCEEDED(candLayout->GetMetrics(&cm)) && cm.widthIncludingTrailingWhitespace > 0.0f) {
+                            candW = std::ceil(cm.widthIncludingTrailingWhitespace);
+                        }
+                        candLayout->Release();
+                    }
                 }
                 const float annGapPx = (m_data.horizontal ? 4.0f : 10.0f) * scale;
                 const float availW = (std::max)(0.0f, textRightMax - textLeft);
-                float candW = static_cast<float>(EstimateCandidateWidthFallback(
-                    m_data.candidates[i], static_cast<int>(std::ceil(candFontDip))));
-                IDWriteTextLayout* candLayout = nullptr;
-                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                        m_data.candidates[i].c_str(), static_cast<UINT32>(m_data.candidates[i].size()),
-                        candFmt, 4096.0f, 256.0f, &candLayout)) && candLayout) {
-                    DWRITE_TEXT_METRICS cm = {};
-                    if (SUCCEEDED(candLayout->GetMetrics(&cm)) && cm.widthIncludingTrailingWhitespace > 0.0f) {
-                        candW = std::ceil(cm.widthIncludingTrailingWhitespace);
-                    }
-                    candLayout->Release();
-                }
                 const float minCandReserve = (std::min)(candW + 2.0f * scale, availW * 0.55f);
                 const float maxAnnW = (std::max)(availW * 0.45f, availW - minCandReserve - annGapPx);
                 const float drawnAnnW = (std::min)(annW + 2.0f * scale, maxAnnW);
@@ -980,7 +1044,7 @@ void CandidateWindow::renderToTarget(ID2D1RenderTarget* rt,
                     candRight = annLeft - annGapPx;
                     D2D1_RECT_F ar = D2D1::RectF(annLeft, rf.top, textRightMax, rf.bottom);
                     ID2D1SolidColorBrush* aBr = (isHighlighted && hiAnnBrush) ? hiAnnBrush : secondaryBrush;
-                    rt->DrawTextW(annText.c_str(), static_cast<UINT32>(annText.size()), annFmt, ar, aBr);
+                    rt->DrawTextW(annTextPtr->c_str(), static_cast<UINT32>(annTextPtr->size()), annFmt, ar, aBr);
                 }
             }
             D2D1_RECT_F tr = D2D1::RectF(textLeft, rf.top, candRight, rf.bottom);
