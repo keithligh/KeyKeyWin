@@ -2102,6 +2102,7 @@ STDMETHODIMP KeyKeyTextService::OnPopContext(ITfContext* pic) {
 STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr* /*pdimPrevFocus*/) {
     if (m_session) {
         m_session->cancelPendingShiftTap();
+        m_session->resetPassThroughContext();
     }
     ITfContext* nextContext = nullptr;
     if (pdimFocus) {
@@ -2678,12 +2679,14 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LP
         // since TSF hosts skip OnKeyDown when OnTestKeyDown returns FALSE.
         if (!IsPureModifierVirtualKey(static_cast<UINT>(wParam))) {
             dismissToolTipWindow();
+            m_session->notePassThroughKey(static_cast<UINT>(wParam), keyState);
         }
         applyStepResult(effCtx, res);
     } else if (!res.handled && !IsPureModifierVirtualKey(static_cast<UINT>(wParam))) {
         // Pass-through keystroke (*pfEaten = FALSE, so TSF skips OnKeyDown): dismiss any active
-        // reverse-lookup tooltip cleanly on the next real non-modifier keystroke.
+        // reverse-lookup tooltip and observe pass-through digits for contextual half-width punctuation.
         dismissToolTipWindow();
+        m_session->notePassThroughKey(static_cast<UINT>(wParam), keyState);
     }
     syncDynamicPreservedKeys();
     *pfEaten = res.handled ? TRUE : FALSE;

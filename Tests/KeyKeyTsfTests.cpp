@@ -10684,6 +10684,100 @@ int main(int argc, char* argv[]) {
             }
             std::filesystem::remove_all(evictBase, ec);
         }
+
+        // 29g. v1.0.38 BlendedMixed horizontal dynamic remaining-radical hint (`+金·倉`, `譯·粵`)
+        //      and TSF OnTestKeyDown idle post-digit `12:30` / `3.14` half-width pass-through vs Chinese `。`.
+        {
+            CandidateWindowData hintHoriz = src;
+            hintHoriz.horizontal = true;
+            hintHoriz.candidates = {L"\u9821", L"\u4F46\u4FC2", L"gpt4"};
+            hintHoriz.candidateAnnotations = {
+                L"grmbc (+\u91D1) \u00B7 \u5009",
+                L"but \u00B7 \u82F1\u8B6F\u00B7\u7CB5",
+                L"EN"
+            };
+            CandidateWindow cwHint;
+            int hw = 0, hh = 0;
+            cwHint.configureForRenderAudit(hintHoriz, 96, 1200, hw, hh);
+            Expect(cwHint.cachedFormattedAnnotationForTest(0) == L"+\u91D1\u00B7\u5009" &&
+                   cwHint.cachedFormattedAnnotationForTest(1) == L"\u8B6F\u00B7\u7CB5" &&
+                   cwHint.cachedFormattedAnnotationForTest(2) == L"EN",
+                   "Section 29g: Horizontal CandidateWindow formats '+金·倉', '譯·粵', and 'EN' compactly");
+
+            std::filesystem::path u29g = tempUser / L"v1038_blended_passthrough_tsf";
+            std::filesystem::create_directories(u29g, ec);
+            {
+                std::ofstream p29g(u29g / L"com.keykeywin.KeyKey.plist", std::ios::binary | std::ios::trunc);
+                p29g << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                     << "<plist version=\"1.0\"><dict>\n"
+                     << "  <key>PrimaryInputMethod</key><string>BlendedMixed</string>\n"
+                     << "</dict></plist>\n";
+            }
+            BYTE savedKeys29g[256] = {};
+            GetKeyboardState(savedKeys29g);
+            BYTE plain29g[256] = {};
+            BYTE shift29g[256] = {};
+            shift29g[VK_SHIFT] = 0x80;
+            SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+            SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", u29g.wstring().c_str());
+            KeyKeyEngineRuntime::EvictSharedInstance();
+
+            MockThreadMgr tm29g;
+            MockEditableTfContext ctx29g;
+            MockSingleContextDocMgr doc29g(&ctx29g);
+            tm29g.focusedDocMgr = &doc29g;
+            auto* svc29g = new KeyKeyTextService();
+            Expect(SUCCEEDED(svc29g->ActivateEx(&tm29g, 1298, 0)),
+                   "Section 29g: ActivateEx succeeds for v1.0.38 BlendedMixed pass-through TSF check");
+            svc29g->OnSetFocus(&doc29g, nullptr);
+
+            // Typing `12:30` when idle: digits pass through (`*pfEaten == FALSE`), then `:` also passes through!
+            SetKeyboardState(plain29g);
+            BOOL eaten = TRUE;
+            svc29g->OnTestKeyDown(&ctx29g, '1', 0, &eaten);
+            Expect(eaten == FALSE, "Section 29g: Idle '1' passes through");
+            eaten = TRUE;
+            svc29g->OnTestKeyDown(&ctx29g, '2', 0, &eaten);
+            Expect(eaten == FALSE, "Section 29g: Idle '2' passes through");
+            SetKeyboardState(shift29g);
+            eaten = TRUE;
+            svc29g->OnTestKeyDown(&ctx29g, VK_OEM_1, 0, &eaten);
+            Expect(eaten == FALSE, "Section 29g: Idle ':' after '12' passes through half-width (12:30)");
+
+            // Typing `3.14` when idle: `3` passes through, then `.` passes through half-width!
+            SetKeyboardState(plain29g);
+            eaten = TRUE;
+            svc29g->OnTestKeyDown(&ctx29g, '3', 0, &eaten);
+            Expect(eaten == FALSE, "Section 29g: Idle '3' passes through");
+            eaten = TRUE;
+            svc29g->OnTestKeyDown(&ctx29g, VK_OEM_PERIOD, 0, &eaten);
+            Expect(eaten == FALSE, "Section 29g: Idle '.' after '3' passes through half-width (3.14)");
+
+            // After committing Chinese (`oi` + Space -> `伐`), `.` is eaten and commits full-width `。`!
+            ctx29g.backend.committedHistory.clear();
+            for (WPARAM vk : {WPARAM('O'), WPARAM('I'), WPARAM(VK_SPACE)}) {
+                eaten = FALSE;
+                svc29g->OnTestKeyDown(&ctx29g, vk, 0, &eaten);
+                Expect(eaten == TRUE, "Section 29g: BlendedMixed 'oi'+Space eaten");
+                svc29g->OnKeyDown(&ctx29g, vk, 0, &eaten);
+            }
+            eaten = FALSE;
+            svc29g->OnTestKeyDown(&ctx29g, VK_OEM_PERIOD, 0, &eaten);
+            Expect(eaten == TRUE, "Section 29g: Idle '.' after Chinese commit is eaten for full-width 。");
+            svc29g->OnKeyDown(&ctx29g, VK_OEM_PERIOD, 0, &eaten);
+            std::wstring joined29g;
+            for (const auto& s : ctx29g.backend.committedHistory) joined29g += s;
+            Expect(joined29g == L"\u4F10\u3002",
+                   "Section 29g: Chinese commit followed by '.' outputs 伐。");
+
+            svc29g->OnSetFocus(nullptr, &doc29g);
+            svc29g->Deactivate();
+            svc29g->Release();
+            SetKeyboardState(savedKeys29g);
+            SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+            SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+            std::filesystem::remove_all(u29g, ec);
+        }
     }
 
     KeyKeyEngineRuntime::EvictSharedInstance();

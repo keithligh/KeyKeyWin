@@ -2592,6 +2592,56 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
     return res;
 }
 
+void KeyKeyEngineSession::notePassThroughKey(UINT vk, const BYTE keyState[256]) {
+    if (!m_runtime || !m_rustSession) return;
+    std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
+
+    const bool shiftDown = keyState ? ((keyState[VK_SHIFT] & 0x80) != 0) : false;
+    const bool ctrlDown = keyState ? ((keyState[VK_CONTROL] & 0x80) != 0) : false;
+    const bool altDown = keyState ? ((keyState[VK_MENU] & 0x80) != 0) : false;
+    const bool capsLockOn = keyState ? ((keyState[VK_CAPITAL] & 0x01) != 0) : false;
+
+    unsigned int ovModifiers = 0;
+    if (shiftDown) ovModifiers |= OVKeyMask::Shift;
+    if (ctrlDown)  ovModifiers |= OVKeyMask::Ctrl;
+    if (altDown)   ovModifiers |= OVKeyMask::Alt;
+    if (capsLockOn && !m_runtime->m_appearance.capsLockAlphanumeric) ovModifiers |= OVKeyMask::CapsLock;
+    if (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) ovModifiers |= OVKeyMask::NumLock;
+
+    unsigned int ovKeyCode = 0;
+    char printable = 0;
+    switch (vk) {
+        case VK_SPACE:  ovKeyCode = OVKeyCode::Space; break;
+        case VK_RETURN: ovKeyCode = OVKeyCode::Return; break;
+        case VK_BACK:   ovKeyCode = OVKeyCode::Backspace; break;
+        case VK_ESCAPE: ovKeyCode = OVKeyCode::Esc; break;
+        case VK_TAB:    ovKeyCode = OVKeyCode::Tab; break;
+        case VK_DELETE: ovKeyCode = OVKeyCode::Delete; break;
+        case VK_HOME:   ovKeyCode = OVKeyCode::Home; break;
+        case VK_END:    ovKeyCode = OVKeyCode::End; break;
+        case VK_LEFT:   ovKeyCode = OVKeyCode::Left; break;
+        case VK_RIGHT:  ovKeyCode = OVKeyCode::Right; break;
+        case VK_UP:     ovKeyCode = OVKeyCode::Up; break;
+        case VK_DOWN:   ovKeyCode = OVKeyCode::Down; break;
+        case VK_PRIOR:  ovKeyCode = OVKeyCode::PageUp; break;
+        case VK_NEXT:   ovKeyCode = OVKeyCode::PageDown; break;
+        default:
+            if (KeyKeyEngineRuntime::PrintableAsciiFromVirtualKey(vk, shiftDown, capsLockOn, printable)) {
+                ovKeyCode = static_cast<unsigned int>(static_cast<unsigned char>(printable));
+            } else {
+                ovKeyCode = OVKeyCode::Esc;
+            }
+            break;
+    }
+    kk_session_note_passthrough_key(m_rustSession, ovKeyCode, ovModifiers);
+}
+
+void KeyKeyEngineSession::resetPassThroughContext() {
+    if (!m_runtime || !m_rustSession) return;
+    std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
+    kk_session_note_passthrough_key(m_rustSession, OVKeyCode::Esc, 0);
+}
+
 KeyKeyStepResult KeyKeyEngineSession::handleOVKey(unsigned int keyCode,
                                                   unsigned int ovModifiers,
                                                   const std::string& directText) {

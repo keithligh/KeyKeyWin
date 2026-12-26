@@ -61,6 +61,7 @@ int32_t kk_session_is_candidate_visible(const KkSession* s);
 KkBytes kk_session_residue_text(const KkSession* s, const KkRuntime* rt);
 KkBytes kk_session_shift_toggle_raw_text(const KkSession* s, const KkRuntime* rt);
 int32_t kk_session_test_key(KkSession* s, KkRuntime* rt, uint32_t key_code, uint32_t mods);
+void kk_session_note_passthrough_key(KkSession* s, uint32_t key_code, uint32_t mods);
 KkBytes kk_session_dismiss_associated_if_any(KkSession* s, const KkRuntime* rt);
 KkBytes kk_session_handle_key(KkSession* s, KkRuntime* rt, uint32_t key_code, uint32_t mods,
                               const uint8_t* direct_ptr, size_t direct_len);

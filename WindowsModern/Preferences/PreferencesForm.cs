@@ -2675,8 +2675,8 @@ namespace KeyKeyPreferences
             _cmbBlendedCjGen = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(260) };
             _cmbBlendedCjGen.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("3", T("倉頡三代（預設，經典字碼）", "仓颉三代（默认，经典字码）", "Cangjie 3 (Default, Classic)")),
-                new KeyValuePair<string, string>("5", T("倉頡五代（香港字形）", "仓颉五代（香港字形）", "Cangjie 5 (Hong Kong)"))
+                new KeyValuePair<string, string>("3", T("三代優先（預設，同時支援三代＋五代字碼）", "三代优先（默认，同时支持三代＋五代字码）", "Cangjie 3 Priority (Default, CJ3 + CJ5 Dual-Code)")),
+                new KeyValuePair<string, string>("5", T("五代優先（香港字形，同時支援五代＋三代字碼）", "五代优先（香港字形，同时支持五代＋三代字码）", "Cangjie 5 Priority (HK, CJ5 + CJ3 Dual-Code)"))
             });
             _cmbBlendedCjGen.DisplayMember = "Value";
             AddRow(blendedGrid, T("混合輸入倉頡字碼：", "混合输入仓颉字码：", "Mixed Cangjie Table:"), _cmbBlendedCjGen);
@@ -5148,7 +5148,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.0.37",
+                Text = "KeyKey  1.0.38",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,

@@ -270,6 +270,11 @@ public:
                                       bool isKeyUp,
                                       bool testOnly);
 
+    // Passive pass-through observer called by TSF OnTestKeyDown when *pfEaten==FALSE (and on focus reset)
+    // so contextual post-digit punctuation (12:30, 3.14, 1,000) works without mutating testOnly probes.
+    void notePassThroughKey(UINT vk, const BYTE keyState[256]);
+    void resetPassThroughContext();
+
     // Direct key entry point (for unit tests and programmatic control).
     KeyKeyStepResult handleOVKey(unsigned int keyCode,
                                  unsigned int ovModifiers,

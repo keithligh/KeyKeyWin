@@ -615,6 +615,20 @@ pub extern "C" fn kk_session_test_key(
 }
 
 #[no_mangle]
+pub extern "C" fn kk_session_note_passthrough_key(
+    s: *mut KkSession,
+    key_code: u32,
+    mods: u32,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if s.is_null() {
+            return;
+        }
+        unsafe { (*s).0.note_passthrough_key(key_code, mods) };
+    }));
+}
+
+#[no_mangle]
 pub extern "C" fn kk_session_dismiss_associated_if_any(
     s: *mut KkSession,
     rt: *const KkRuntime,

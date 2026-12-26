@@ -50,12 +50,26 @@ std::wstring FormatCandidateAnnotationForMode(const std::wstring& raw, bool hori
     if (!horizontal) {
         return raw;
     }
-    // Horizontal mode uses compact source tags ("倉", "粵", "譯", "EN") to keep the bar concise.
+    // Horizontal mode uses compact source tags ("倉", "粵", "譯", "譯·粵", "EN") while preserving
+    // dynamic Cangjie remaining-radical hints (e.g. "grmbc (+金) · 倉" -> "+金·倉").
     const std::wstring sep = L" \u00B7 ";
     const size_t pos = raw.rfind(sep);
     std::wstring tag = (pos != std::wstring::npos) ? raw.substr(pos + sep.size()) : raw;
     if (tag == L"\u82F1\u8B6F") { // 英譯 -> 譯
-        return L"\u8B6F";
+        tag = L"\u8B6F";
+    } else if (tag == L"\u82F1\u8B6F\u00B7\u7CB5") { // 英譯·粵 -> 譯·粵
+        tag = L"\u8B6F\u00B7\u7CB5";
+    }
+    if (pos != std::wstring::npos) {
+        const std::wstring prefix = raw.substr(0, pos);
+        const size_t hintStart = prefix.rfind(L"(+");
+        if (hintStart != std::wstring::npos) {
+            const size_t hintEnd = prefix.find(L')', hintStart + 2);
+            if (hintEnd != std::wstring::npos && hintEnd > hintStart + 2) {
+                std::wstring rem = prefix.substr(hintStart + 1, hintEnd - (hintStart + 1)); // "+金"
+                return rem + L"\u00B7" + tag;
+            }
+        }
     }
     return tag;
 }

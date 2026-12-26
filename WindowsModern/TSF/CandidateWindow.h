@@ -60,6 +60,9 @@ public:
     bool hasRenderTargetForTest() const { return m_presenter.hasTarget(); }
     UINT layoutDpiForTest() const { return m_layoutDpi; }
     size_t cachedItemMetricsCountForTest() const { return m_itemMetrics.size(); }
+    std::wstring cachedFormattedAnnotationForTest(size_t idx) const {
+        return (idx < m_itemMetrics.size()) ? m_itemMetrics[idx].formattedAnn : L"";
+    }
     size_t lastRenderLayoutAllocCountForTest() const { return m_lastRenderLayoutAllocCount; }
     void clearCachedItemMetricsForTest() { m_itemMetrics.clear(); }
     void configureForRenderAudit(const CandidateWindowData& data,

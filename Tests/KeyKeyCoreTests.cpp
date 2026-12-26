@@ -6334,6 +6334,85 @@ int main(int argc, char* argv[]) {
             sMix->clearComposition();
         }
 
+        // 44e. v1.0.38 BlendedMixed Formula Upgrade on live cooked KeyKeyLexicon.klm:
+        //      dual-code CJ3+CJ5 (`igp`/`iogp -> 應`, `dlwv`/`dllv -> 樓`), dynamic remaining-radical hints
+        //      (`grmb -> 頡 (grmbc (+金) · 倉)`), `zx*`-only z-prefix, continuous email/URL/alphanum tokens,
+        //      and idle post-digit half-width `:` / `.` / `,` pass-through (`12:30`, `3.14`).
+        {
+            auto checkTop = [&](const std::string& keys, const std::wstring& expectedCand,
+                                const std::wstring& expectedPreedit, const char* label) {
+                sMix->clearComposition();
+                std::wstring committed;
+                KeyKeyStepResult res;
+                TypeKeys(*sMix, keys, committed, res);
+                Expect(res.candidateVisible && !res.candidates.empty() &&
+                           res.candidates[0] == expectedCand &&
+                           (expectedPreedit.empty() || res.composingText == expectedPreedit),
+                       std::string("Section 44e: ") + label);
+                sMix->clearComposition();
+            };
+            checkTop("igp", L"\u61C9", L"\u6208\u571F\u5FC3", "CJ3 igp -> 應 (戈土心)");
+            checkTop("iogp", L"\u61C9", L"\u6208\u4EBA\u571F\u5FC3", "CJ5 iogp -> 應 (戈人土心) in default CJ3 mode");
+            checkTop("dlwv", L"\u6A13", L"\u6728\u4E2D\u7530\u5973", "CJ3 dlwv -> 樓 (木中田女)");
+            checkTop("dllv", L"\u6A13", L"\u6728\u4E2D\u4E2D\u5973", "CJ5 dllv -> 樓 (木中中女) in default CJ3 mode");
+
+            // Dynamic remaining-radical hint (`grmb` -> `頡` with `grmbc (+金) · 倉`)
+            {
+                sMix->clearComposition();
+                std::wstring committed;
+                KeyKeyStepResult res;
+                TypeKeys(*sMix, "grmb", committed, res);
+                bool foundHint = false;
+                for (size_t i = 0; i < res.candidates.size() && i < res.candidateAnnotations.size(); ++i) {
+                    if (res.candidates[i] == L"\u9821" &&
+                        res.candidateAnnotations[i] == L"grmbc (+\u91D1) \u00B7 \u5009") {
+                        foundHint = true;
+                        break;
+                    }
+                }
+                Expect(res.candidateVisible && foundHint,
+                       "Section 44e: BlendedMixed 'grmb' surfaces 頡 with dynamic remaining-radical hint 'grmbc (+金) · 倉'");
+                sMix->clearComposition();
+            }
+
+            // Continuous email & URL tokens (`tklau315@gmail.com`, `www.gov.hk`)
+            for (const std::string& token : {std::string("tklau315@gmail.com"), std::string("www.gov.hk")}) {
+                sMix->clearComposition();
+                std::wstring committed;
+                KeyKeyStepResult res;
+                TypeKeys(*sMix, token, committed, res);
+                KeyKeyStepResult ent = sMix->handleOVKey(OVKeyCode::Return, 0);
+                std::wstring wtok(token.begin(), token.end());
+                Expect(committed.empty() && ent.committedText == wtok,
+                       std::string("Section 44e: Continuous token '") + token + "' commits verbatim");
+            }
+
+            // Idle post-digit half-width `:` and `.` pass-through (`12:30`, `3.14`) vs Chinese `。`
+            {
+                sMix->clearComposition();
+                BYTE plain[256] = {};
+                BYTE shift[256] = {};
+                shift[VK_SHIFT] = 0x80;
+                // Simulate pass-through digit '2' -> notePassThroughKey -> ':' passes through
+                Expect(!sMix->handleVirtualKey('2', 0, plain, false, true).handled,
+                       "Section 44e: Idle digit '2' passes through");
+                sMix->notePassThroughKey('2', plain);
+                Expect(!sMix->handleVirtualKey(VK_OEM_1, 0, shift, false, true).handled &&
+                           !sMix->handleVirtualKey(VK_OEM_1, 0, shift, false, false).handled,
+                       "Section 44e: Idle ':' immediately after digit passes through half-width (12:30)");
+
+                sMix->notePassThroughKey('3', plain);
+                Expect(!sMix->handleVirtualKey(VK_OEM_PERIOD, 0, plain, false, true).handled &&
+                           !sMix->handleVirtualKey(VK_OEM_PERIOD, 0, plain, false, false).handled,
+                       "Section 44e: Idle '.' immediately after digit passes through half-width (3.14)");
+
+                sMix->resetPassThroughContext();
+                KeyKeyStepResult zhPeriod = sMix->handleVirtualKey(VK_OEM_PERIOD, 0, plain, false, false);
+                Expect(zhPeriod.handled && zhPeriod.committedText == L"\u3002",
+                       "Section 44e: Idle '.' after context reset restores full-width 。");
+            }
+        }
+
         // 44d. Mode 2: Global EnableEnglishTranslation=true across Quick 3, Stroke5, SmartCantonese, HanyuPinyin
         {
             std::ofstream pl(mixUser / "com.keykeywin.KeyKey.plist", std::ios::binary);

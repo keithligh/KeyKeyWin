@@ -472,7 +472,7 @@ impl LexiconStore {
             }
         }
 
-        let mut version = String::from("1.0.37-win11");
+        let mut version = String::from("1.0.38-win11");
         if db.has_table("cooked_information")? {
             if let Ok(mut st) = db.prepare("SELECT value FROM cooked_information WHERE key = 'version' LIMIT 1") {
                 if let Ok(StepResult::Row) = st.step() {
@@ -1064,6 +1064,86 @@ impl LexiconStore {
             }
         }
         None
+    }
+
+    /// Zero-alloc `O(log N + K)` contiguous range scan over `SEC_BIGRAM_ENTRIES` (sorted by
+    /// `(prev, curr_qstring, curr_val)`) returning max bigram `log_prob` per `curr_val` after `prev`.
+    pub fn collect_bigram_scores_after_prev<'a>(
+        &'a self,
+        prev: &str,
+        out: &mut HashMap<&'a str, f32>,
+    ) {
+        if prev.is_empty() {
+            return;
+        }
+        let bi = self.sec_bytes(SEC_BIGRAM_ENTRIES);
+        let count = self.sections[SEC_BIGRAM_ENTRIES].count;
+        if count == 0 {
+            return;
+        }
+        let arena = self.arena();
+        let target = prev.as_bytes();
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(base) = mid.checked_mul(24) else {
+                return;
+            };
+            let Some(row) = bi.get(base..base.saturating_add(24)) else {
+                return;
+            };
+            let p_off = u32::from_le_bytes([row[0], row[1], row[2], row[3]]) as usize;
+            let p_len = u16::from_le_bytes([row[4], row[5]]) as usize;
+            let Some(p_bytes) = arena.get(p_off..p_off.saturating_add(p_len)) else {
+                return;
+            };
+            if p_bytes < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        for idx in lo..count {
+            let Some(base) = idx.checked_mul(24) else {
+                break;
+            };
+            let Some(row) = bi.get(base..base.saturating_add(24)) else {
+                break;
+            };
+            let p_off = u32::from_le_bytes([row[0], row[1], row[2], row[3]]) as usize;
+            let p_len = u16::from_le_bytes([row[4], row[5]]) as usize;
+            let Some(p_bytes) = arena.get(p_off..p_off.saturating_add(p_len)) else {
+                break;
+            };
+            if p_bytes != target {
+                break;
+            }
+            let q_len = u16::from_le_bytes([row[6], row[7]]) as usize;
+            let q_off = u32::from_le_bytes([row[8], row[9], row[10], row[11]]) as usize;
+            let c_off = u32::from_le_bytes([row[12], row[13], row[14], row[15]]) as usize;
+            let c_len = u16::from_le_bytes([row[16], row[17]]) as usize;
+            let Some(c_bytes) = arena.get(c_off..c_off.saturating_add(c_len)) else {
+                continue;
+            };
+            let Ok(curr_val) = std::str::from_utf8(c_bytes) else {
+                continue;
+            };
+            let bits = u32::from_le_bytes([row[20], row[21], row[22], row[23]]);
+            let mut prob = f32::from_bits(bits);
+            if let Some(q_bytes) = arena.get(q_off..q_off.saturating_add(q_len)) {
+                if q_bytes.starts_with(b"@C:") {
+                    prob += 0.15;
+                }
+            }
+            out.entry(curr_val)
+                .and_modify(|best| {
+                    if prob > *best {
+                        *best = prob;
+                    }
+                })
+                .or_insert(prob);
+        }
     }
 
     pub fn find_bpmf_chars(&self, abs_key: &str) -> Vec<String> {
