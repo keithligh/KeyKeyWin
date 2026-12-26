@@ -9198,7 +9198,8 @@ impl EngineSession {
                     let Some(ref cin) = cin_opt else {
                         continue;
                     };
-                    let mut collected_this_table = 0usize;
+                    let mut seen_len4: HashSet<String> = HashSet::new();
+                    let mut seen_len5: HashSet<String> = HashSet::new();
                     for (k, vals) in cin.entries.range(pat.clone()..) {
                         if !k.starts_with(&pat) {
                             break;
@@ -9209,6 +9210,18 @@ impl EngineSession {
                         {
                             continue;
                         }
+                        let is_len4 = k.len() == 4;
+                        let bucket_full = if is_len4 {
+                            seen_len4.len() >= 12
+                        } else {
+                            seen_len5.len() >= 12
+                        };
+                        if bucket_full {
+                            if pat.len() == 4 || (seen_len4.len() >= 12 && seen_len5.len() >= 12) {
+                                break;
+                            }
+                            continue;
+                        }
                         let rem_rads: String = k[pat.len()..]
                             .chars()
                             .map(|rc| {
@@ -9216,8 +9229,15 @@ impl EngineSession {
                                 cin.keynames.get(&s).cloned().unwrap_or(s)
                             })
                             .collect();
+                        let bucket = if is_len4 {
+                            &mut seen_len4
+                        } else {
+                            &mut seen_len5
+                        };
                         for v in vals {
-                            if EngineRuntime::matches_encoding_filter(&bcfg.use_encoding, v) {
+                            if EngineRuntime::matches_encoding_filter(&bcfg.use_encoding, v)
+                                && bucket.insert(v.clone())
+                            {
                                 pref_hits.push((
                                     k.len(),
                                     gen_rank,
@@ -9225,13 +9245,14 @@ impl EngineSession {
                                     v.clone(),
                                     rem_rads.clone(),
                                 ));
-                                collected_this_table += 1;
-                                if collected_this_table >= 12 {
+                                if bucket.len() >= 12 {
                                     break;
                                 }
                             }
                         }
-                        if collected_this_table >= 12 {
+                        if (pat.len() == 4 && seen_len5.len() >= 12)
+                            || (seen_len4.len() >= 12 && seen_len5.len() >= 12)
+                        {
                             break;
                         }
                     }
@@ -19275,6 +19296,19 @@ abc 乙
              odf 休\n\
              grmbc 頡\n\
              dllmi 蠶\n\
+             abcaa 一\n\
+             abcab 二\n\
+             abcac 三\n\
+             abcad 四\n\
+             abcae 五\n\
+             abcaf 六\n\
+             abcag 七\n\
+             abcah 八\n\
+             abcai 九\n\
+             abcaj 十\n\
+             abcak 百\n\
+             abcal 千\n\
+             abcd 測\n\
              zxab ，\n\
              za あ\n\
              zc い\n\
@@ -19402,7 +19436,8 @@ abc 乙
         assert_eq!(odf_after.candidates[0], "係", "CJ3 #1 must stay intact after picking CJ5 sibling");
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
-        // 2. Dynamic remaining-radical hints (`grmb` -> `頡 (grmbc (+金) · 倉)`, `dllm` -> `蠶 (dllmi (+戈) · 倉)`).
+        // 2. Dynamic remaining-radical hints (`grmb` -> `頡 (grmbc (+金) · 倉)`, `dllm` -> `蠶 (dllmi (+戈) · 倉)`)
+        //    and shortest-code-first ranking when >=12 lexicographically earlier 5-letter codes precede a 4-letter code.
         for (prefix, expected_char, expected_ann) in [
             ("grmb", "頡", "grmbc (+金) · 倉"),
             ("dllm", "蠶", "dllmi (+戈) · 倉"),
@@ -19413,6 +19448,30 @@ abc 乙
             assert_eq!(snap.candidate_annotations.first().map(|s| s.as_str()), Some(expected_ann));
             sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         }
+
+        type_str(&mut sess, &mut rt, "abc");
+        let abc_snap = sess.snapshot(&rt, false);
+        assert_eq!(
+            abc_snap.candidates.first().map(|s| s.as_str()),
+            Some("測"),
+            "4-letter abcd must rank #1 ahead of 12 earlier 5-letter abcaa..abcal codes"
+        );
+        assert_eq!(
+            abc_snap.candidate_annotations.first().map(|s| s.as_str()),
+            Some("abcd (+木) · 倉")
+        );
+        let abc_cj_count = abc_snap
+            .candidate_annotations
+            .iter()
+            .filter(|a| a.ends_with(" · 倉"))
+            .count();
+        assert_eq!(abc_cj_count, 6, "prefix completions must preserve the 6-result output cap");
+        assert_eq!(
+            &abc_snap.candidates[1..6],
+            &["一", "二", "三", "四", "五"],
+            "remaining 5 prefix slots must fill with the top 5 five-letter completions"
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         // 3. Clean `zx*` z-prefix rule:
         //    - `zxab` still surfaces Cangjie punctuation `，`
