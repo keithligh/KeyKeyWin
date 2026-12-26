@@ -127,11 +127,32 @@ fn apply_user_db_write_pragmas(db: &SqliteDb) {
     let _ = db.execute("PRAGMA synchronous = NORMAL;");
 }
 
-fn refresh_verified_storage_after_local_commit(path: &Path, cache: &mut UserLearningCache) {
-    if read_user_db_epoch_sidecar(path)
-        == Some((cache.data_version, cache.phrase_epoch, cache.import_epoch))
+fn read_sqlite_pragma_data_version(db: &SqliteDb) -> Option<i64> {
+    // Force a lightweight read transaction so SQLite's WAL pager attaches to the live
+    // -shm WAL-index header and refreshes `pPager->iDataVersion` before PRAGMA data_version.
+    if let Ok(mut probe) = db.prepare("SELECT int_val FROM user_db_meta LIMIT 1") {
+        let _ = probe.step();
+    }
+    let mut st = db.prepare("PRAGMA data_version").ok()?;
+    if st.step().ok()? == StepResult::Row {
+        Some(st.col_i64(0))
+    } else {
+        None
+    }
+}
+
+fn refresh_verified_storage_after_local_commit(
+    path: &Path,
+    cache: &mut UserLearningCache,
+    no_external_commit_before_close: bool,
+) {
+    let post_stamp = read_db_storage_stamp(path);
+    if no_external_commit_before_close
+        && post_stamp.map_or(false, |s| !s.wal_exists)
+        && read_user_db_epoch_sidecar(path)
+            == Some((cache.data_version, cache.phrase_epoch, cache.import_epoch))
     {
-        cache.last_verified_storage = read_db_storage_stamp(path);
+        cache.last_verified_storage = post_stamp;
     } else {
         cache.last_verified_storage = None;
     }
@@ -449,6 +470,13 @@ fn commit_user_db_tx(db: &SqliteDb, db_path: &Path) -> Result<(), String> {
     }
 }
 
+fn commit_user_db_tx_with_external_check(db: &SqliteDb, db_path: &Path) -> Result<bool, String> {
+    let pre_sqlite_dv = read_sqlite_pragma_data_version(db);
+    commit_user_db_tx(db, db_path)?;
+    let post_sqlite_dv = read_sqlite_pragma_data_version(db);
+    Ok(pre_sqlite_dv.is_some() && pre_sqlite_dv == post_sqlite_dv)
+}
+
 fn read_meta_int(db: &SqliteDb, key: &str) -> i64 {
     if let Ok(mut st) = db.prepare("SELECT int_val FROM user_db_meta WHERE key = ? LIMIT 1") {
         if st.bind_text(1, key).is_ok() {
@@ -729,7 +757,7 @@ pub fn record_generic_candidate_choice(
     cache.generic_next_seq = seq.saturating_add(1);
     bump_generic_order_in_memory(cache, module_id, query_key, candidate, 1, seq);
 
-    let persist = (|| -> Result<(i64, i64, i64, i64, i64), String> {
+    let persist = (|| -> Result<(i64, i64, i64, i64, i64, bool), String> {
         let db = open_or_init_user_phrase_db(path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS)?;
         db.execute("BEGIN IMMEDIATE")?;
         let prev_disk_ver = read_data_version(&db);
@@ -776,8 +804,15 @@ pub fn record_generic_candidate_choice(
         })();
         match res {
             Ok((new_ver, effective_seq)) => {
-                commit_user_db_tx(&db, path)?;
-                Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq))
+                let no_ext = commit_user_db_tx_with_external_check(&db, path)?;
+                Ok((
+                    prev_disk_ver,
+                    prev_phrase_ep,
+                    prev_import_ep,
+                    new_ver,
+                    effective_seq,
+                    no_ext,
+                ))
             }
             Err(e) => {
                 let _ = db.execute("ROLLBACK");
@@ -787,7 +822,7 @@ pub fn record_generic_candidate_choice(
     })();
 
     match persist {
-        Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq)) => {
+        Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq, no_ext)) => {
             cache.dirty_generic_orders.clear();
             cache.generic_next_seq = cache.generic_next_seq.max(effective_seq.saturating_add(1));
             if prev_disk_ver != cache.data_version
@@ -801,7 +836,7 @@ pub fn record_generic_candidate_choice(
             }
             cache.data_version = new_ver;
             cache.loaded_from_disk = true;
-            refresh_verified_storage_after_local_commit(path, cache);
+            refresh_verified_storage_after_local_commit(path, cache, no_ext);
         }
         Err(_) => {
             push_bounded_dirty(
@@ -864,7 +899,7 @@ pub fn record_cantonese_candidate_choice(
     }
     recompute_top_override_for_qstring(cache, qstring);
 
-    let persist = (|| -> Result<(i64, i64, i64, i64, i64), String> {
+    let persist = (|| -> Result<(i64, i64, i64, i64, i64, bool), String> {
         let db = open_or_init_user_phrase_db(path, HOT_KEYSTROKE_BUSY_TIMEOUT_MS)?;
         db.execute("BEGIN IMMEDIATE")?;
         let prev_disk_ver = read_data_version(&db);
@@ -918,8 +953,15 @@ pub fn record_cantonese_candidate_choice(
         })();
         match res {
             Ok((new_ver, effective_seq)) => {
-                commit_user_db_tx(&db, path)?;
-                Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq))
+                let no_ext = commit_user_db_tx_with_external_check(&db, path)?;
+                Ok((
+                    prev_disk_ver,
+                    prev_phrase_ep,
+                    prev_import_ep,
+                    new_ver,
+                    effective_seq,
+                    no_ext,
+                ))
             }
             Err(e) => {
                 let _ = db.execute("ROLLBACK");
@@ -929,7 +971,7 @@ pub fn record_cantonese_candidate_choice(
     })();
 
     match persist {
-        Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq)) => {
+        Ok((prev_disk_ver, prev_phrase_ep, prev_import_ep, new_ver, effective_seq, no_ext)) => {
             cache.dirty_candidate_freqs.clear();
             cache.freq_next_seq = cache.freq_next_seq.max(effective_seq.saturating_add(1));
             if prev_disk_ver != cache.data_version
@@ -942,7 +984,7 @@ pub fn record_cantonese_candidate_choice(
             }
             cache.data_version = new_ver;
             cache.loaded_from_disk = true;
-            refresh_verified_storage_after_local_commit(path, cache);
+            refresh_verified_storage_after_local_commit(path, cache, no_ext);
         }
         Err(_) => {
             push_bounded_dirty(
@@ -1166,7 +1208,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
 
     match apply {
         Ok(new_ver) => {
-            commit_user_db_tx(&db, path)?;
+            let no_ext = commit_user_db_tx_with_external_check(&db, path)?;
             drop(db);
             // Clear immediately after COMMIT so committed deltas are never replayed twice.
             cache.dirty_bigrams.clear();
@@ -1179,7 +1221,7 @@ pub fn flush_or_reload_user_cache(path: &Path, cache: &mut UserLearningCache) ->
             } else {
                 cache.data_version = new_ver;
                 cache.loaded_from_disk = true;
-                refresh_verified_storage_after_local_commit(path, cache);
+                refresh_verified_storage_after_local_commit(path, cache, no_ext);
             }
             Ok(())
         }
@@ -3842,6 +3884,109 @@ mod tests {
         assert_eq!(cache.dirty_bigrams.len(), MAX_DIRTY_QUEUE_ENTRIES);
         assert_eq!(cache.dirty_generic_orders.len(), MAX_DIRTY_QUEUE_ENTRIES);
         assert_eq!(cache.dirty_candidate_freqs.len(), MAX_DIRTY_QUEUE_ENTRIES);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v1037_external_non_keykey_sqlite_writer_closes_microsecond_stamp_window() {
+        let dir = std::env::temp_dir().join(format!(
+            "kk_db_v1037_ext_writer_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("SmartMandarinUserData.db");
+
+        {
+            let _init = open_or_init_user_phrase_db(&db_path, 200).unwrap();
+        }
+        let mut cache = load_user_cache(&db_path, 200).unwrap();
+        record_generic_candidate_choice(&db_path, "Generic-Relaxhk-cin", "ngo", "我", &mut cache);
+        assert!(
+            cache.last_verified_storage.is_some(),
+            "sole-writer local commit cleanly unlinks -wal and preserves last_verified_storage"
+        );
+
+        // 1. Concurrent external non-KeyKey SQLite connection held open across KeyKey's local commit:
+        //    prevents sqlite3_close from unlinking -wal (`post_stamp.wal_exists == true`), so
+        //    refresh_verified_storage_after_local_commit clears `last_verified_storage = None`,
+        //    guaranteeing an external non-sidecar commit is reloaded immediately on the next poll.
+        {
+            let ext_db = SqliteDb::open_readwrite_create(db_path.to_str().unwrap()).unwrap();
+            ext_db.busy_timeout(200);
+            // Activate WAL attachment on the external connection without touching `.epoch` or `user_db_meta`.
+            let _ = ext_db.execute("SELECT 1 FROM user_db_meta LIMIT 1;");
+
+            record_generic_candidate_choice(&db_path, "Generic-Relaxhk-cin", "ngo", "餓", &mut cache);
+            assert!(
+                cache.last_verified_storage.is_none(),
+                "concurrent external connection holding DB open must clear last_verified_storage"
+            );
+
+            // External non-.epoch writer commits a user_unigrams row + bumps user_db_meta data_version
+            // without touching `.epoch` (matching pre-v1.0.23 or external KeyKey-schema SQLite tools).
+            ext_db.execute("BEGIN IMMEDIATE").unwrap();
+            {
+                let mut ins = ext_db
+                    .prepare(
+                        "INSERT OR REPLACE INTO user_unigrams (qstring, current, probability, backoff) VALUES (?, ?, ?, ?)",
+                    )
+                    .unwrap();
+                ins.bind_text(1, "@C:ext-test").unwrap();
+                ins.bind_text(2, "外測").unwrap();
+                ins.bind_f64(3, -1.0).unwrap();
+                ins.bind_f64(4, 0.0).unwrap();
+                ins.step().unwrap();
+            }
+            bump_data_version_in_tx(&ext_db).unwrap();
+            ext_db.execute("COMMIT").unwrap();
+        }
+        assert!(
+            check_and_reload_user_cache_if_stale(&db_path, &mut cache),
+            "next poll must reload external non-KeyKey commit immediately with zero blind window"
+        );
+        let ext_hits = cache.unigrams.get("@C:ext-test").cloned().unwrap_or_default();
+        assert!(
+            ext_hits.iter().any(|(w, _, _)| w == "外測"),
+            "external third-party user_unigrams row must be visible after reload: {ext_hits:?}"
+        );
+
+        // 2. Direct PRAGMA data_version bracket check: committing on a second raw SQLite handle
+        //    between BEGIN IMMEDIATE/COMMIT and the post-COMMIT check must advance PRAGMA data_version.
+        {
+            let conn_a = open_or_init_user_phrase_db(&db_path, 200).unwrap();
+            let conn_b = SqliteDb::open_readwrite_create(db_path.to_str().unwrap()).unwrap();
+            conn_b.busy_timeout(200);
+            conn_a.execute("BEGIN IMMEDIATE").unwrap();
+            let pre_dv = read_sqlite_pragma_data_version(&conn_a).unwrap();
+            let _ = bump_data_version_in_tx(&conn_a).unwrap();
+            commit_user_db_tx(&conn_a, &db_path).unwrap();
+            // Same-connection commit alone leaves PRAGMA data_version unchanged.
+            let after_own_dv = read_sqlite_pragma_data_version(&conn_a).unwrap();
+            assert_eq!(pre_dv, after_own_dv, "same-connection COMMIT must not bump PRAGMA data_version");
+
+            // External connection commit bumps conn_a's PRAGMA data_version immediately.
+            conn_b.execute("BEGIN IMMEDIATE").unwrap();
+            {
+                let mut ins = conn_b
+                    .prepare(
+                        "INSERT OR REPLACE INTO user_unigrams (qstring, current, probability, backoff) VALUES (?, ?, ?, ?)",
+                    )
+                    .unwrap();
+                ins.bind_text(1, "@C:ext-race").unwrap();
+                ins.bind_text(2, "競態").unwrap();
+                ins.bind_f64(3, -1.0).unwrap();
+                ins.bind_f64(4, 0.0).unwrap();
+                ins.step().unwrap();
+            }
+            conn_b.execute("COMMIT").unwrap();
+            let after_ext_dv = read_sqlite_pragma_data_version(&conn_a).unwrap();
+            assert_ne!(
+                pre_dv, after_ext_dv,
+                "external connection commit must advance PRAGMA data_version on conn_a"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

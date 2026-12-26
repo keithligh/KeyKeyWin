@@ -6346,7 +6346,7 @@ int main(int argc, char* argv[]) {
         rtMix.checkAndReloadConfigIfNeeded(true);
         sMix->activate();
         {
-            // Quick 3 (`Generic-simplex-cin`) 3rd-letter extension: `b-u-t` -> `但係` (including testOnly=true VK probe)
+            // Quick 3 (`Generic-simplex-cin`) 3rd-letter extension + Backspace round-trip (`b-u-t -> Backspace -> t`)
             sMix->clearComposition();
             BYTE ks[256] = {};
             KeyKeyStepResult res;
@@ -6358,14 +6358,36 @@ int main(int argc, char* argv[]) {
             }
             Expect(res.candidateVisible && !res.candidates.empty() && res.candidates[0] == L"\u4F46\u4FC2",
                    "Section 44d: Quick 3 + EnableEnglishTranslation 'but' extends past 2 radicals to 但係");
+            auto bsProbe = sMix->handleVirtualKey(VK_BACK, 0, ks, false, true);
+            Expect(bsProbe.handled, "Section 44d: Quick 3 + EnableEnglishTranslation Backspace testOnly=true claims key");
+            auto bsRes = sMix->handleVirtualKey(VK_BACK, 0, ks, false, false);
+            Expect(bsRes.handled && !bsRes.beep && bsRes.candidateVisible && !bsRes.candidates.empty(),
+                   "Section 44d: Quick 3 Backspace from 'but' reopens 2-radical Quick panel for 'bu'");
+            auto reTProbe = sMix->handleVirtualKey('T', 0, ks, false, true);
+            Expect(reTProbe.handled, "Section 44d: Quick 3 re-typing 'T' after Backspace testOnly=true claims key");
+            auto reTRes = sMix->handleVirtualKey('T', 0, ks, false, false);
+            Expect(reTRes.handled && !reTRes.beep && reTRes.candidateVisible &&
+                       !reTRes.candidates.empty() && reTRes.candidates[0] == L"\u4F46\u4FC2",
+                   "Section 44d: Quick 3 re-typing 'T' after Backspace immediately restores 'but' -> 但係");
             sMix->clearComposition();
         }
         {
-            // Stroke5 (`Generic-stroke5-cin`) non-stroke word: `forget` -> `唔記得` (including testOnly=true VK probe)
+            // Stroke5 (`Generic-stroke5-cin`) non-stroke words including 2-letter `'o'` words (`go`, `to`, `forget`)
             Expect(rtMix.setPrimaryInputMethod("Generic-stroke5-cin"), "Section 44d: Switch to Stroke5");
             sMix->activate();
             BYTE ks[256] = {};
             KeyKeyStepResult res;
+            for (UINT vk : {'G', 'O'}) {
+                auto probe = sMix->handleVirtualKey(vk, 0, ks, false, true);
+                Expect(probe.handled, "Section 44d: Stroke5 + EnableEnglishTranslation 'go' testOnly=true claims key");
+                res = sMix->handleVirtualKey(vk, 0, ks, false, false);
+                Expect(res.handled && !res.beep, "Section 44d: Stroke5 + EnableEnglishTranslation 'go' handles key");
+            }
+            Expect(res.candidateVisible && !res.candidates.empty() &&
+                       std::find(res.candidates.begin(), res.candidates.end(), L"\u53BB") != res.candidates.end() &&
+                       std::find(res.allCandidates.begin(), res.allCandidates.end(), L"go") != res.allCandidates.end(),
+                   "Section 44d: Stroke5 + EnableEnglishTranslation 'go' enters English translation (去 + EN 'go') instead of 'g*' wildcard");
+            sMix->clearComposition();
             for (UINT vk : {'F', 'O', 'R', 'G', 'E', 'T'}) {
                 auto probe = sMix->handleVirtualKey(vk, 0, ks, false, true);
                 Expect(probe.handled, "Section 44d: Stroke5 + EnableEnglishTranslation testOnly=true claims key");

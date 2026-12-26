@@ -1554,7 +1554,9 @@ std::shared_ptr<KeyKeyEngineRuntime> KeyKeyEngineRuntime::SharedInstance(HMODULE
         std::lock_guard<std::mutex> guard(cache.mutex);
 
         const bool evictSignaled = IsEvictionSignaled(moduleHandle);
-        if (evictSignaled) {
+        const bool warmUnhealthy =
+            cache.warmInstance && !IsDataDirectoryHealthy(cache.warmInstance->dataDirectory());
+        if (evictSignaled || warmUnhealthy) {
             evictedOnSignal = std::move(cache.warmInstance);
             cache.cachedModule = nullptr;
             cache.cachedDataDir.clear();
@@ -1570,7 +1572,8 @@ std::shared_ptr<KeyKeyEngineRuntime> KeyKeyEngineRuntime::SharedInstance(HMODULE
         if (useDefaultCache &&
             cache.cachedModule == moduleHandle &&
             !cache.cachedDataDir.empty() &&
-            !cache.cachedUserDir.empty()) {
+            !cache.cachedUserDir.empty() &&
+            IsDataDirectoryHealthy(cache.cachedDataDir)) {
             dataDir = cache.cachedDataDir;
             userDir = cache.cachedUserDir;
         } else {
@@ -1586,7 +1589,7 @@ std::shared_ptr<KeyKeyEngineRuntime> KeyKeyEngineRuntime::SharedInstance(HMODULE
         } else {
             auto sp = std::make_shared<KeyKeyEngineRuntime>(dataDir, userDir, "", false);
             const bool isFallbackTempUserDir = envUserDir.empty() && IsEmergencyTempFallbackUserDir(userDir);
-            if (sp && sp->isInitialized() && !evictSignaled && !isFallbackTempUserDir) {
+            if (sp && sp->isInitialized() && !evictSignaled && IsDataDirectoryHealthy(dataDir) && !isFallbackTempUserDir) {
                 evictedOnReplace = std::move(cache.warmInstance);
                 cache.warmInstance = sp;
                 if (useDefaultCache && !dataDir.empty() && !userDir.empty()) {

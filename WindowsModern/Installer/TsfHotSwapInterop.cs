@@ -1007,6 +1007,7 @@ namespace KeyKeyWinNative
                                 try { profMgr.ReleaseInputProcessor(ref clsid, TfRipFlagFreeUnusedLibraries); } catch { }
                             }
                             try { CoFreeUnusedLibrariesEx(0, 0); } catch { }
+                            WakeSessionGuiThreadsForHotSwap();
                         }
                     }
                     catch { }

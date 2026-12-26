@@ -28,6 +28,7 @@ namespace KeyKeyPreferences
     public class SimulatedTestAwareForm : Form
     {
         private const int WM_GETMINMAXINFO = 0x0024;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
@@ -64,6 +65,24 @@ namespace KeyKeyPreferences
         public SimulatedTestAwareForm(bool isSimulatedDpiTest = false)
         {
             IsSimulatedDpiTest = isSimulatedDpiTest;
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return WinFormsDpiHelper.IsOffScreenLayoutTestActive || base.ShowWithoutActivation; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                if (WinFormsDpiHelper.IsOffScreenLayoutTestActive)
+                {
+                    cp.ExStyle |= WS_EX_NOACTIVATE;
+                }
+                return cp;
+            }
         }
 
         public override Size MinimumSize
@@ -178,6 +197,13 @@ namespace KeyKeyPreferences
         private const int MDT_EFFECTIVE_DPI = 0;
         private static readonly object s_iconCacheLock = new object();
         private static byte[] s_cachedAppIconBytes;
+        [ThreadStatic]
+        private static bool s_offScreenLayoutTestActive;
+
+        internal static bool IsOffScreenLayoutTestActive
+        {
+            get { return s_offScreenLayoutTestActive; }
+        }
 
         public static string NormalizeUiLanguage(string raw)
         {
@@ -1131,13 +1157,22 @@ namespace KeyKeyPreferences
             {
                 return;
             }
-            form.StartPosition = FormStartPosition.Manual;
-            form.Location = new Point(-32000, -32000);
-            form.ShowInTaskbar = false;
-            form.Opacity = 0.0;
-            form.Show();
-            form.PerformLayout();
-            Application.DoEvents();
+            bool prevActive = s_offScreenLayoutTestActive;
+            s_offScreenLayoutTestActive = true;
+            try
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-32000, -32000);
+                form.ShowInTaskbar = false;
+                form.Opacity = 0.0;
+                form.Show();
+                form.PerformLayout();
+                Application.DoEvents();
+            }
+            finally
+            {
+                s_offScreenLayoutTestActive = prevActive;
+            }
         }
 
         public static void VerifyNoClippedControls(Control root, string context, float scale)

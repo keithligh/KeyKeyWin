@@ -4248,43 +4248,47 @@ int main(int argc, char* argv[]) {
                "Section 13e: OnTestKeyDown terminates stale composition immediately when context becomes disabled");
         pwdCtx.disabledComp.value = 0;
 
-        // 13f. Denied TF_ES_SYNC on GUID_PROP_INPUTSCOPE fails safe while uncached, deduplicates
-        // in-flight async probes, and recovers cleanly after async refresh.
+        // 13f. v1.0.37: Denied TF_ES_SYNC on an unconfirmed GUID_PROP_INPUTSCOPE context fails open
+        // immediately (zero Chinese-to-English keystroke drops!), deduplicates in-flight async probes,
+        // and lets late async IS_PASSWORD clean up active composition and lock subsequent keys.
         MockEditableTfContext asyncScopeCtx;
         asyncScopeCtx.exposeInputScope = true;
         asyncScopeCtx.inputScopeProp.scope = IS_DEFAULT;
         asyncScopeCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncScopeCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && asyncScopeCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13f: Denied TF_ES_SYNC on uncached InputScope context fails safe (pass-through) and queues 1 async probe");
-        eaten = TRUE;
+        Expect(eaten == TRUE && asyncScopeCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13f: Denied TF_ES_SYNC on unconfirmed InputScope context fails open immediately and queues 1 async probe");
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncScopeCtx, 'B', 0, &eaten);
-        Expect(eaten == FALSE && asyncScopeCtx.backend.queuedAsyncSessions.size() == 1,
+        Expect(eaten == TRUE && asyncScopeCtx.backend.queuedAsyncSessions.size() == 1,
                "Section 13f: Repeated keystrokes while async probe is in flight do not queue duplicate probes");
         while (!asyncScopeCtx.backend.queuedAsyncSessions.empty()) {
             asyncScopeCtx.backend.drainOldestAsyncSession();
         }
+        bool cached13fDef = true;
+        Expect(pwdSvc->hasCachedInputScopeForTest(&asyncScopeCtx, &cached13fDef) && !cached13fDef,
+               "Section 13f: Drained async IS_DEFAULT probe caches non-password state");
         eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncScopeCtx, 'A', 0, &eaten);
         Expect(eaten == TRUE,
-               "Section 13f: Drained async IS_DEFAULT probe caches non-password state and restores Chinese key handling");
+               "Section 13f: Cached IS_DEFAULT context keeps Chinese key handling active");
 
         MockEditableTfContext asyncPwdCtx;
         asyncPwdCtx.exposeInputScope = true;
         asyncPwdCtx.inputScopeProp.scope = IS_PASSWORD;
         asyncPwdCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncPwdCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && asyncPwdCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13f: Denied TF_ES_SYNC on IS_PASSWORD context fails safe and queues async probe");
+        Expect(eaten == TRUE && asyncPwdCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13f: Unconfirmed context queues 1 async InputScope probe on denied TF_ES_SYNC");
         while (!asyncPwdCtx.backend.queuedAsyncSessions.empty()) {
             asyncPwdCtx.backend.drainOldestAsyncSession();
         }
         eaten = TRUE;
         pwdSvc->OnTestKeyDown(&asyncPwdCtx, 'A', 0, &eaten);
         Expect(eaten == FALSE,
-               "Section 13f: Drained async IS_PASSWORD probe keeps password field pass-through active");
+               "Section 13f: Drained async IS_PASSWORD probe locks password field fail-closed (pass-through)");
 
         // 13g. Succeeded sync read with empty/missing GetSelection must NOT lock out typing or spam async probes
         MockEditableTfContext emptySelCtx;
@@ -4295,29 +4299,31 @@ int main(int argc, char* argv[]) {
         Expect(eaten == TRUE && emptySelCtx.backend.queuedAsyncSessions.empty(),
                "Section 13g: Succeeded sync InputScope read with empty selection does not block typing or queue async probes");
 
-        // 13g-async. Denied TF_ES_SYNC + empty GetSelection in async DoEditSession must cache non-password
-        // (matching sync 13g) instead of wedging permanently in pure-English pass-through, while never
-        // overwriting an already-cached IS_PASSWORD verdict.
+        // 13g-async. Denied TF_ES_SYNC + empty GetSelection in async DoEditSession caches non-password
+        // (matching sync 13g) without ever overwriting an already-cached IS_PASSWORD verdict.
         MockEditableTfContext asyncEmptySelCtx;
         asyncEmptySelCtx.exposeInputScope = true;
         asyncEmptySelCtx.emptySelection = true;
         asyncEmptySelCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncEmptySelCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && asyncEmptySelCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13g-async: Denied TF_ES_SYNC on uncached empty-selection context queues 1 async probe");
+        Expect(eaten == TRUE && asyncEmptySelCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13g-async: Denied TF_ES_SYNC on unconfirmed empty-selection context fails open and queues 1 async probe");
         while (!asyncEmptySelCtx.backend.queuedAsyncSessions.empty()) {
             asyncEmptySelCtx.backend.drainOldestAsyncSession();
         }
+        bool cachedEmpty13g = true;
+        Expect(pwdSvc->hasCachedInputScopeForTest(&asyncEmptySelCtx, &cachedEmpty13g) && !cachedEmpty13g,
+               "Section 13g-async: Drained async empty-selection read caches non-password verdict");
         eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncEmptySelCtx, 'A', 0, &eaten);
         Expect(eaten == TRUE,
-               "Section 13g-async: Drained async empty-selection read caches non-password and restores Chinese typing");
+               "Section 13g-async: Cached non-password empty-selection context keeps Chinese typing active");
         MockEditableTfContext asyncPwdThenEmptyCtx;
         asyncPwdThenEmptyCtx.exposeInputScope = true;
         asyncPwdThenEmptyCtx.inputScopeProp.scope = IS_PASSWORD;
         asyncPwdThenEmptyCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&asyncPwdThenEmptyCtx, 'A', 0, &eaten);
         while (!asyncPwdThenEmptyCtx.backend.queuedAsyncSessions.empty()) {
             asyncPwdThenEmptyCtx.backend.drainOldestAsyncSession();
@@ -4338,49 +4344,54 @@ int main(int argc, char* argv[]) {
         staleCtx.exposeInputScope = true;
         staleCtx.inputScopeProp.scope = IS_DEFAULT;
         staleCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&staleCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && staleCtx.backend.queuedAsyncSessions.size() == 1,
+        Expect(eaten == TRUE && staleCtx.backend.queuedAsyncSessions.size() == 1,
                "Section 13h: Stale-callback test queues initial async probe");
         pwdSvc->OnPopContext(&staleCtx);
         while (!staleCtx.backend.queuedAsyncSessions.empty()) {
             staleCtx.backend.drainOldestAsyncSession();
         }
+        Expect(!pwdSvc->hasCachedInputScopeForTest(&staleCtx),
+               "Section 13h: Stale IS_DEFAULT async callback after OnPopContext is ignored and does not poison cache");
         staleCtx.inputScopeProp.scope = IS_PASSWORD;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&staleCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && staleCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13h: Stale IS_DEFAULT async callback after OnPopContext does not poison cache; re-probed safely");
+        Expect(eaten == TRUE && staleCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13h: Fresh keydown re-probes cleanly after OnPopContext");
         while (!staleCtx.backend.queuedAsyncSessions.empty()) {
             staleCtx.backend.drainOldestAsyncSession();
         }
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&staleCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE,
+               "Section 13h: Fresh IS_PASSWORD async probe locks password field after OnPopContext");
 
         // 13i. Dropped TF_ES_ASYNCDONTCARE input-scope probe (released by msctf.dll without calling
         // DoEditSession) must clear m_pendingInputScopeProbeContext via RAII so the next keystroke
-        // re-probes cleanly instead of permanently wedging the context in English pass-through.
+        // re-probes cleanly instead of leaking pending probe state.
         MockEditableTfContext droppedProbeCtx;
         droppedProbeCtx.exposeInputScope = true;
         droppedProbeCtx.inputScopeProp.scope = IS_DEFAULT;
         droppedProbeCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&droppedProbeCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && droppedProbeCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13i: Initial denied sync read queues 1 async InputScope probe");
+        Expect(eaten == TRUE && droppedProbeCtx.backend.queuedAsyncSessions.size() == 1,
+               "Section 13i: Initial denied sync read fails open and queues 1 async InputScope probe");
         for (auto* es : droppedProbeCtx.backend.queuedAsyncSessions) {
             if (es) es->Release();
         }
         droppedProbeCtx.backend.queuedAsyncSessions.clear();
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&droppedProbeCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && droppedProbeCtx.backend.queuedAsyncSessions.size() == 1,
+        Expect(eaten == TRUE && droppedProbeCtx.backend.queuedAsyncSessions.size() == 1,
                "Section 13i: Dropped async InputScope probe un-wedges via RAII and allows a fresh probe");
         while (!droppedProbeCtx.backend.queuedAsyncSessions.empty()) {
             droppedProbeCtx.backend.drainOldestAsyncSession();
         }
-        eaten = FALSE;
-        pwdSvc->OnTestKeyDown(&droppedProbeCtx, 'A', 0, &eaten);
-        Expect(eaten == TRUE,
-               "Section 13i: Fresh async IS_DEFAULT probe restores Chinese key handling after dropped session");
+        bool cachedDrop13i = true;
+        Expect(pwdSvc->hasCachedInputScopeForTest(&droppedProbeCtx, &cachedDrop13i) && !cachedDrop13i,
+               "Section 13i: Fresh async IS_DEFAULT probe caches non-password verdict after dropped session");
 
         // 13j. Read-only async InputScope cache survives transient OnKillThreadFocus without showing UI,
         // live keystrokes clear stale m_hasThreadFocusLoss so CandidateWindow appears immediately even
@@ -4392,9 +4403,9 @@ int main(int argc, char* argv[]) {
         staleFocusCtx.backend.provideActiveView = true;
         staleFocusCtx.backend.layoutRect = RECT{220, 220, 222, 244};
         staleFocusCtx.backend.blockSyncAndQueueAsync = true;
-        eaten = TRUE;
+        eaten = FALSE;
         pwdSvc->OnTestKeyDown(&staleFocusCtx, 'N', 0, &eaten);
-        Expect(eaten == FALSE && staleFocusCtx.backend.queuedAsyncSessions.size() == 1,
+        Expect(eaten == TRUE && staleFocusCtx.backend.queuedAsyncSessions.size() == 1,
                "Section 13j: Queues initial async IS_DEFAULT probe before transient OnKillThreadFocus");
         pwdSvc->OnKillThreadFocus();
         Expect(pwdSvc->hasThreadFocusLossForTest(),
@@ -4477,34 +4488,70 @@ int main(int argc, char* argv[]) {
                    "Section 13l: Same-context OnSetFocus invalidates stale IS_PASSWORD and refreshes IS_DEFAULT");
         }
 
-        // 13m. v1.0.36: Stalled uncached async InputScope probe fails open after stall threshold
-        //      while staying armed so late IS_PASSWORD still cleans up any active composition.
+        // 13m. v1.0.37: Unconfirmed context fails open immediately on TF_E_SYNCHRONOUS (no timer bandaid)
+        //      while staying armed so late async IS_PASSWORD still caches password and cleans up composition;
+        //      then OnEndEdit selection change on the same single-context Chromium ITfContext* clears sticky
+        //      IS_PASSWORD without needing ITfThreadMgrEventSink::OnSetFocus.
         MockEditableTfContext stalledProbeCtx;
         stalledProbeCtx.exposeInputScope = true;
         stalledProbeCtx.inputScopeProp.scope = IS_PASSWORD;
         stalledProbeCtx.backend.blockSyncAndQueueAsync = true;
-        pwdSvc->setInputScopeProbeStallMsForTest(1);
-        eaten = TRUE;
-        pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
-        Expect(eaten == FALSE && stalledProbeCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13m: Initial denied sync read fails safe and queues 1 async probe");
-        Sleep(20);
         eaten = FALSE;
         pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
         Expect(eaten == TRUE && stalledProbeCtx.backend.queuedAsyncSessions.size() == 1,
-               "Section 13m: Stalled uncached async probe breaks starvation loop after stall threshold");
+               "Section 13m: Unconfirmed denied sync read fails open immediately and arms 1 async probe");
         eaten = FALSE;
         pwdSvc->OnKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
         Expect(eaten == TRUE && pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing(),
-               "Section 13m: Composition starts cleanly after stall escape");
+               "Section 13m: Composition starts cleanly on keystroke 1 with zero English drop");
         while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
             stalledProbeCtx.backend.drainOldestAsyncSession();
         }
         bool latePwd13m = false;
         Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &latePwd13m) && latePwd13m &&
                pwdSvc->engineSessionForTest() && !pwdSvc->engineSessionForTest()->isComposing(),
-               "Section 13m: Late IS_PASSWORD async callback still caches password and cleans up active composition");
-        pwdSvc->setInputScopeProbeStallMsForTest(0);
+               "Section 13m: Late IS_PASSWORD async callback caches password and cleans up active composition");
+        eaten = TRUE;
+        pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+        Expect(eaten == FALSE,
+               "Section 13m: Confirmed IS_PASSWORD stays fail-closed even while TF_ES_SYNC is denied");
+
+        // 13r. v1.0.37: Single-context Chromium (<input type="password"> -> <textarea> in same tab):
+        //      external OnEndEdit selection change clears sticky IS_PASSWORD and re-probes IS_DEFAULT.
+        {
+            struct MockSelChangeEditRecord final : public ITfEditRecord {
+                STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+                    if (!ppv) return E_INVALIDARG;
+                    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditRecord)) {
+                        *ppv = static_cast<ITfEditRecord*>(this);
+                        return S_OK;
+                    }
+                    *ppv = nullptr;
+                    return E_NOINTERFACE;
+                }
+                STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+                STDMETHODIMP_(ULONG) Release() override { return 1; }
+                STDMETHODIMP GetSelectionStatus(BOOL* pfChanged) override {
+                    if (pfChanged) *pfChanged = TRUE;
+                    return S_OK;
+                }
+                STDMETHODIMP GetTextAndPropertyUpdates(DWORD, const GUID**, ULONG, IEnumTfRanges** ppEnum) override {
+                    if (ppEnum) *ppEnum = nullptr;
+                    return E_NOTIMPL;
+                }
+            } selChangeRec;
+
+            stalledProbeCtx.inputScopeProp.scope = IS_DEFAULT;
+            stalledProbeCtx.backend.blockSyncAndQueueAsync = false;
+            pwdSvc->OnEndEdit(&stalledProbeCtx, 1, &selChangeRec);
+            bool afterEndEditPwd = true;
+            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &afterEndEditPwd) && !afterEndEditPwd,
+                   "Section 13r: External OnEndEdit selection change clears sticky IS_PASSWORD and pre-probes IS_DEFAULT");
+            eaten = FALSE;
+            pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+            Expect(eaten == TRUE,
+                   "Section 13r: Chinese typing resumes immediately on same ITfContext* without OnSetFocus");
+        }
 
         // 13n. v1.0.36: Non-readonly async InputScope RequestEditSession E_FAIL must not wedge typing.
         MockEditableTfContext failAsyncScopeCtx;
@@ -4596,6 +4643,15 @@ int main(int argc, char* argv[]) {
         while (!asyncPwdCtx.backend.queuedAsyncSessions.empty()) {
             asyncPwdCtx.backend.drainOldestAsyncSession();
         }
+        while (!asyncEmptySelCtx.backend.queuedAsyncSessions.empty()) {
+            asyncEmptySelCtx.backend.drainOldestAsyncSession();
+        }
+        while (!asyncPwdThenEmptyCtx.backend.queuedAsyncSessions.empty()) {
+            asyncPwdThenEmptyCtx.backend.drainOldestAsyncSession();
+        }
+        while (!staleCtx.backend.queuedAsyncSessions.empty()) {
+            staleCtx.backend.drainOldestAsyncSession();
+        }
         while (!droppedProbeCtx.backend.queuedAsyncSessions.empty()) {
             droppedProbeCtx.backend.drainOldestAsyncSession();
         }
@@ -4616,6 +4672,7 @@ int main(int argc, char* argv[]) {
         }
         pwdSvc->Release();
         Expect(asyncScopeCtx.refCount() == 1 && asyncPwdCtx.refCount() == 1 &&
+               asyncEmptySelCtx.refCount() == 1 && asyncPwdThenEmptyCtx.refCount() == 1 &&
                emptySelCtx.refCount() == 1 && staleCtx.refCount() == 1 &&
                droppedProbeCtx.refCount() == 1 && staleFocusCtx.refCount() == 1 &&
                getPropOnlyCtx.refCount() == 1 && focusPreProbeCtx.refCount() == 1 &&
@@ -10478,6 +10535,56 @@ int main(int argc, char* argv[]) {
             }
             if (d2d29) d2d29->Release();
             if (wic29) wic29->Release();
+        }
+
+        // 29f. v1.0.37 SharedInstance post-eviction warm-rebind contract:
+        //      Evicted (.keykey_evicted) data directories are never warm-cached, while a rebound
+        //      healthy ActiveRuntimeDir stays warm-cached across activations even when activeEvict==false.
+        {
+            std::filesystem::path evictBase = tempUser / L"evict_warm_rebind_29f";
+            std::filesystem::path oldRt = evictBase / L"runtime-old";
+            std::filesystem::path newRt = evictBase / L"runtime-new";
+            std::filesystem::path u29f = evictBase / L"user";
+            std::filesystem::create_directories(oldRt / L"Databases", ec);
+            std::filesystem::create_directories(newRt / L"Databases", ec);
+            std::filesystem::create_directories(u29f, ec);
+            std::filesystem::path srcKlm = std::filesystem::path(dataDir) / L"Databases" / L"KeyKeyLexicon.klm";
+            if (std::filesystem::exists(srcKlm, ec)) {
+                std::filesystem::copy_file(srcKlm, oldRt / L"Databases" / L"KeyKeyLexicon.klm",
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                std::filesystem::copy_file(srcKlm, newRt / L"Databases" / L"KeyKeyLexicon.klm",
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                {
+                    std::ofstream evMarker(oldRt / L".keykey_evicted", std::ios::binary | std::ios::trunc);
+                    evMarker << "1";
+                }
+                Expect(!KeyKeyEngineRuntime::IsDataDirectoryHealthy(oldRt.wstring()),
+                       "Section 29f: .keykey_evicted directory reports IsDataDirectoryHealthy == false");
+                Expect(KeyKeyEngineRuntime::IsDataDirectoryHealthy(newRt.wstring()),
+                       "Section 29f: non-evicted runtime directory reports IsDataDirectoryHealthy == true");
+
+                KeyKeyEngineRuntime::EvictSharedInstance();
+                SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", u29f.wstring().c_str());
+                SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", oldRt.wstring().c_str());
+                auto oldSp1 = KeyKeyEngineRuntime::SharedInstance(nullptr);
+                auto oldSp2 = KeyKeyEngineRuntime::SharedInstance(nullptr);
+                Expect(oldSp1 != nullptr && oldSp2 != nullptr && oldSp1.get() != oldSp2.get(),
+                       "Section 29f: SharedInstance never warm-caches an evicted runtime directory");
+                oldSp1.reset();
+                oldSp2.reset();
+
+                SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", newRt.wstring().c_str());
+                auto newSp1 = KeyKeyEngineRuntime::SharedInstance(nullptr);
+                auto newSp2 = KeyKeyEngineRuntime::SharedInstance(nullptr);
+                Expect(newSp1 != nullptr && newSp2 != nullptr && newSp1.get() == newSp2.get(),
+                       "Section 29f: SharedInstance keeps a healthy rebound runtime directory warm-cached");
+                newSp1.reset();
+                newSp2.reset();
+                KeyKeyEngineRuntime::EvictSharedInstance();
+                SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+                SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+            }
+            std::filesystem::remove_all(evictBase, ec);
         }
     }
 

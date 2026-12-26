@@ -157,7 +157,6 @@ public:
     bool isUsingRemoteUiHostForTest() const { return m_useRemoteUiHost || m_forceRemoteUiHostForTest; }
     void setForceRemoteUiHostForTest(bool force) { m_forceRemoteUiHostForTest = force; }
     bool hasThreadFocusLossForTest() const { return m_hasThreadFocusLoss; }
-    void setInputScopeProbeStallMsForTest(ULONGLONG ms) { m_inputScopeStallOverrideMs = ms; }
     void setActiveProfileOverrideForTest(int state) {
         m_activeProfileOverrideForTest = state;
         if (state == 1) {
@@ -318,8 +317,6 @@ private:
     ITfContext* m_activeContext = nullptr;
     ITfContext* m_cachedInputScopeContext = nullptr;
     ITfContext* m_pendingInputScopeProbeContext = nullptr;
-    ULONGLONG m_pendingInputScopeProbeTick = 0;
-    ULONGLONG m_inputScopeStallOverrideMs = 0;
     uint64_t m_inputScopeGeneration = 0;
     bool m_cachedInputScopeIsPassword = false;
     bool m_sawSelfActiveKeyboardProfile = false;

@@ -35,8 +35,6 @@ namespace KeyKeyWin {
 
 namespace {
 
-constexpr ULONGLONG kInputScopeProbeStallMs = 250ULL;
-
 bool IsKeyKeyTsfDiagEnabled() {
     static const bool s_enabled = []() -> bool {
         wchar_t buf[16] = {};
@@ -1016,16 +1014,10 @@ void KeyKeyTextService::clearCachedInputScopeContext() {
 
 void KeyKeyTextService::setPendingInputScopeProbeContext(ITfContext* context) {
     if (m_pendingInputScopeProbeContext == context) {
-        if (!context) {
-            m_pendingInputScopeProbeTick = 0;
-        }
         return;
     }
     if (context) {
         context->AddRef();
-        m_pendingInputScopeProbeTick = GetTickCount64();
-    } else {
-        m_pendingInputScopeProbeTick = 0;
     }
     if (m_pendingInputScopeProbeContext) {
         m_pendingInputScopeProbeContext->Release();
@@ -2477,7 +2469,6 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
     // Synchronous read was denied or deferred: queue at most one in-flight async read per
     // context to refresh the cache.
     bool asyncReqPermanentlyBlocked = false;
-    bool asyncReqFailedNonFatal = false;
     if (m_threadMgr && m_pendingInputScopeProbeContext != context) {
         const uint64_t probeGen = m_inputScopeGeneration;
         setPendingInputScopeProbeContext(context);
@@ -2489,7 +2480,7 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
         std::shared_ptr<KeyKeyTextService> selfHolder(this, [](KeyKeyTextService* p) { if (p) p->Release(); });
         // RAII guard ensures that if msctf.dll drops a queued TF_ES_ASYNCDONTCARE session
         // without calling DoEditSession, m_pendingInputScopeProbeContext is still released
-        // instead of permanently wedging this ITfContext in fail-safe English pass-through.
+        // cleanly so subsequent focus/keystrokes can re-probe.
         struct PendingInputScopeProbeGuard {
             std::shared_ptr<KeyKeyTextService> self;
             std::shared_ptr<ITfContext> ctx;
@@ -2514,11 +2505,10 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
                 selfHolder->m_pendingInputScopeProbeContext == ctxHolder.get()) {
                 selfHolder->setPendingInputScopeProbeContext(nullptr);
             }
-            // Intentionally do NOT gate this read-only InputScope cache refresh on
-            // m_hasThreadFocusLoss: caching a read-only IS_DEFAULT/IS_PASSWORD verdict shows
-            // no UI and prevents transient focus-loss ticks from stalling keystrokes in English.
+            // Gate read-only InputScope cache refresh on m_inputScopeGeneration (incremented on
+            // OnSetFocus(nullptr)/OnPopContext/context switches) rather than transient focus-loss
+            // flags, because caching IS_DEFAULT/IS_PASSWORD shows no UI.
             if (!selfHolder->m_threadMgr ||
-                selfHolder->m_hasExplicitFocusLoss ||
                 selfHolder->m_inputScopeGeneration != probeGen ||
                 (selfHolder->m_activeContext && selfHolder->m_activeContext != ctxHolder.get())) {
                 return S_OK;
@@ -2533,8 +2523,7 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
             } else if (selfHolder->m_cachedInputScopeContext != ctxHolder.get()) {
                 // Async read ran cleanly with a valid edit cookie, but the context had no active
                 // selection range yet (matching sync-path empty-selection handling above). Cache
-                // non-password without clobbering any previously verified IS_PASSWORD verdict so
-                // hosts that deny TF_ES_SYNC cannot wedge permanently in pure-English pass-through.
+                // non-password without clobbering any previously verified IS_PASSWORD verdict.
                 selfHolder->setCachedInputScopeContext(ctxHolder.get(), false);
             }
             return S_OK;
@@ -2550,8 +2539,6 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
                 const HRESULT hrFail = FAILED(hrReqAsync) ? hrReqAsync : hrAsync;
                 if (hrFail == TF_E_DISCONNECTED || hrFail == TF_E_READONLY) {
                     asyncReqPermanentlyBlocked = true;
-                } else {
-                    asyncReqFailedNonFatal = true;
                 }
                 KeyKeyTsfDiagLog(L"InputScope", L"async RequestEditSession failed hr=0x%08X", static_cast<unsigned>(hrFail));
             }
@@ -2559,45 +2546,22 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
             if (m_inputScopeGeneration == probeGen && m_pendingInputScopeProbeContext == context) {
                 setPendingInputScopeProbeContext(nullptr);
             }
-            asyncReqFailedNonFatal = true;
         }
     }
     scopeProp->Release();
-    if (m_cachedInputScopeContext == context) {
-        return m_cachedInputScopeIsPassword;
-    }
-    // Never terminate an already-active inline or floating-buffer composition (or fail key-up while
-    // composing) on a transient sync-lock refusal: a confirmed password context would have been caught.
-    if (ownsActiveInlineComposition || m_usingFloatingInputBuffer ||
-        (isKeyUp && m_session && (m_session->isComposing() || m_session->isCandidateVisible()))) {
-        return false;
-    }
     if (asyncReqPermanentlyBlocked) {
         return true;
     }
-    if (asyncReqFailedNonFatal) {
-        return false;
+    if (m_cachedInputScopeContext == context) {
+        return m_cachedInputScopeIsPassword;
     }
-    // Break multi-second / permanent English-passthrough starvation loops when a busy host holds
-    // the queued TF_ES_ASYNCDONTCARE probe beyond kInputScopeProbeStallMs (250 ms) without draining
-    // it; asyncSess remains armed above to call cleanupForDisabledContext immediately if IS_PASSWORD arrives.
-    if (m_pendingInputScopeProbeContext == context && m_pendingInputScopeProbeTick != 0) {
-        const ULONGLONG stallMs = (m_inputScopeStallOverrideMs > 0)
-            ? m_inputScopeStallOverrideMs
-            : kInputScopeProbeStallMs;
-        const ULONGLONG elapsedMs = GetTickCount64() - m_pendingInputScopeProbeTick;
-        if (elapsedMs >= stallMs) {
-            KeyKeyTsfDiagLog(
-                L"InputScope",
-                L"pending async probe stalled (%llu ms >= %llu ms); failing open while probe stays armed",
-                static_cast<unsigned long long>(elapsedMs),
-                static_cast<unsigned long long>(stallMs));
-            return false;
-        }
-    }
-    KeyKeyTsfDiagLog(L"InputScope", L"sync read denied hrReq=0x%08X hrSess=0x%08X; waiting for fresh async probe",
+    // Never drop Chinese keystrokes to raw English on a transient TF_E_SYNCHRONOUS denial
+    // for an unconfirmed context: native password/readonly controls are caught synchronously
+    // above, confirmed IS_PASSWORD remains fail-closed above, and the queued asyncSess remains
+    // armed to cache IS_PASSWORD and call cleanupForDisabledContext immediately if detected.
+    KeyKeyTsfDiagLog(L"InputScope", L"sync read denied hrReq=0x%08X hrSess=0x%08X; failing open while async probe stays armed",
                      static_cast<unsigned>(hrReq), static_cast<unsigned>(hrSession));
-    return true;
+    return false;
 }
 
 STDMETHODIMP KeyKeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
@@ -3088,10 +3052,18 @@ STDMETHODIMP KeyKeyTextService::OnEndEdit(ITfContext* pic, TfEditCookie /*ecRead
     }
     // Cancel any armed Shift tap when an external selection/edit occurs (e.g., Shift + Mouse Click
     // text selection within 300ms) so releasing Shift afterward never flips Chinese/English mode.
-    if (!m_inOwnEditSession && m_session) {
+    // Also clear sticky cached IS_PASSWORD on single-context hosts (Chromium/Electron) where moving
+    // from <input type="password"> to <textarea> in the same tab fires OnEndEdit without OnSetFocus.
+    if (!m_inOwnEditSession) {
         BOOL selChanged = FALSE;
         if (!pEditRecord || (SUCCEEDED(pEditRecord->GetSelectionStatus(&selChanged)) && selChanged)) {
-            m_session->cancelPendingShiftTap();
+            if (m_session) {
+                m_session->cancelPendingShiftTap();
+            }
+            if (pic && m_cachedInputScopeContext == pic && m_cachedInputScopeIsPassword) {
+                invalidateInputScopeCache();
+                primeInputScopeForContext(pic);
+            }
         }
     }
     return S_OK;
@@ -3268,6 +3240,7 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
         res.statusToastTitle.clear();
         res.statusToastBody.clear();
         m_session->setFullWidthMode(wantFull);
+        syncCompartmentsFromSession();
         applyStepResult(ctx, res, true);
         if (ctx) {
             ctx->Release();
@@ -3282,6 +3255,7 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
         }
         m_session->setAlphanumericMode(wantAlpha);
         m_session->setFullWidthMode(wantFull);
+        syncCompartmentsFromSession();
         if (needsClear) {
             ITfContext* ctx = nullptr;
             if (m_compositionContext) {
@@ -3299,8 +3273,6 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
             if (ctx) {
                 ctx->Release();
             }
-        } else {
-            syncCompartmentsFromSession();
         }
     }
     return S_OK;
