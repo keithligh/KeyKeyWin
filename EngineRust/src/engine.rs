@@ -18642,6 +18642,7 @@ abc 乙
         unigrams.insert("@E:good".to_string(), vec![("好".to_string(), -1.0, 0.0)]);
         unigrams.insert("@E:to".to_string(), vec![("到".to_string(), -1.0, 0.0)]);
         unigrams.insert("@E:do".to_string(), vec![("做".to_string(), -1.0, 0.0)]);
+        unigrams.insert("@E:fly".to_string(), vec![("飛".to_string(), -1.0, 0.0)]);
 
         let simplex_cin = CinTable::parse_str(
             "Generic-simplex-cin",
@@ -18697,7 +18698,7 @@ abc 乙
             user_dir.join("com.keykeywin.KeyKey.Generic-stroke5-cin.plist"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
              <key>ComposeWhileTyping</key><string>true</string>\
-             <key>UseUiojklStrokeKeys</key><string>true</string>\
+             <key>UseUiojklStrokeKeys</key><string>false</string>\
              </dict></plist>",
         )
         .unwrap();
@@ -18759,31 +18760,37 @@ abc 乙
         assert_eq!(sess.snapshot(&rt, false).candidates.first().map(|s| s.as_str()), Some("但係"));
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
-        // 4. 5-Stroke (`Generic-stroke5-cin` with `UseUiojklStrokeKeys=true`) + `EnableEnglishTranslation=true`:
-        //    2-letter words whose 1st letter is non-stroke and 2nd letter is `'o'` (`go`, `to`, `do`)
-        //    must enter English translation instead of Stroke5's `o -> *` wildcard.
+        // 4. 5-Stroke (`Generic-stroke5-cin` with default `UseUiojklStrokeKeys=false`, where `'o'` is
+        //    the `*` wildcard alias) + `EnableEnglishTranslation=true`: 2-letter words whose 1st letter
+        //    is non-stroke and 2nd letter is `'o'` (`go`, `to`, `do`) must enter English translation
+        //    (`is_wildcard == false`) instead of Stroke5's `o -> *` wildcard.
         assert!(rt.set_primary_input_method("Generic-stroke5-cin"));
         sess.activate(&mut rt);
         for (word, expected_zh) in [("go", "去"), ("to", "到"), ("do", "做")] {
             for b in word.bytes() {
-                assert!(sess.test_ov_key(&mut rt, b as u32, 0), "stroke5 test_ov_key '{word}'");
+                assert!(sess.test_ov_key(&mut rt, b as u32, 0), "stroke5 default test_ov_key '{word}'");
                 let st = sess.handle_ov_key(&mut rt, b as u32, 0, "");
-                assert!(st.handled && !st.beep, "stroke5 handle_ov_key '{word}'");
+                assert!(st.handled && !st.beep, "stroke5 default handle_ov_key '{word}'");
             }
+            assert!(
+                matches!(&sess.candidates, CandidateState::Generic { is_wildcard: false, .. }),
+                "Stroke5 default '{word}' must stay out of wildcard state, got {:?}",
+                sess.candidates
+            );
             let snap = sess.snapshot(&rt, false);
             assert!(
                 snap.candidate_visible && snap.candidates.first().map(|s| s.as_str()) == Some(expected_zh),
-                "Stroke5 '{word}' must translate to '{expected_zh}', got {:?}",
+                "Stroke5 default '{word}' must translate to '{expected_zh}', got {:?}",
                 snap.candidates
             );
             assert!(
                 snap.candidates.iter().any(|c| c == word),
-                "Stroke5 '{word}' must include literal EN fallback"
+                "Stroke5 default '{word}' must include literal EN fallback"
             );
             sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         }
 
-        // 5. 5-Stroke Backspace round-trip: `good -> Backspace -> Backspace -> go` keeps `去` live.
+        // 5. 5-Stroke default-layout Backspace round-trip: `good -> Backspace -> Backspace -> go` keeps `去` live.
         for b in b"good" {
             sess.handle_ov_key(&mut rt, *b as u32, 0, "");
         }
@@ -18791,27 +18798,96 @@ abc 乙
         sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
         let back_go = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
         assert!(
+            matches!(&sess.candidates, CandidateState::Generic { is_wildcard: false, .. }),
+            "Stroke5 default Backspace to 'go' must stay in English mode"
+        );
+        assert!(
             back_go.candidate_visible && back_go.candidates.first().map(|s| s.as_str()) == Some("去"),
-            "Stroke5 Backspace from 'good' back to 'go' must keep English translation '去', got {:?}",
+            "Stroke5 default Backspace from 'good' back to 'go' must keep English translation '去', got {:?}",
             back_go.candidates
         );
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
-        // 6. Pure-stroke + `'o'` (`h-o` -> `一＊` -> `一`/`大`, `n-o` -> `丶＊` -> `丶`/`主`) still
-        //    performs genuine 5-Stroke wildcard lookup cleanly.
-        for b in b"ho" {
-            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        // 6. Default layout (`UseUiojklStrokeKeys=false`) pure-stroke + `'o'` (`ho` and alias `jo`)
+        //    must perform genuine `h*` wildcard expansion (`is_wildcard == true`, returning both `一` and `大`,
+        //    not an exact `hp -> 大` lookup).
+        for pat in ["ho", "jo"] {
+            for b in pat.bytes() {
+                sess.handle_ov_key(&mut rt, b as u32, 0, "");
+            }
+            assert!(
+                matches!(&sess.candidates, CandidateState::Generic { is_wildcard: true, .. }),
+                "Stroke5 default '{pat}' must enter wildcard state (is_wildcard == true), got {:?}",
+                sess.candidates
+            );
+            let wc_snap = sess.snapshot(&rt, false);
+            assert_eq!(
+                wc_snap.candidates,
+                vec!["一", "大"],
+                "Stroke5 default '{pat}' wildcard expansion must match both 'h' (一) and 'hp' (大)"
+            );
+            sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         }
-        let ho_snap = sess.snapshot(&rt, false);
-        assert!(
-            ho_snap.candidate_visible && ho_snap.candidates.contains(&"大".to_string()),
-            "Stroke5 pure-stroke 'ho' must still perform 'h*' wildcard lookup, got {:?}",
-            ho_snap.candidates
-        );
-        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
 
         sess.deactivate(&mut rt);
         drop(rt);
+
+        // 7. UIOJKL layout (`UseUiojklStrokeKeys=true`, where `'o'` -> stroke `'p'` and `'l'` is `*`):
+        //    verify non-stroke English words (`go`, `to`, `do`, and `'l'`-ending prefix `fl -> 飛`) stay
+        //    in English translation (`is_wildcard == false`), while pure-stroke + `'l'` (`hl`, `ul`)
+        //    performs genuine `h*` wildcard expansion (`is_wildcard == true`, `["一", "大"]`).
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.Generic-stroke5-cin.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>ComposeWhileTyping</key><string>true</string>\
+             <key>UseUiojklStrokeKeys</key><string>true</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        let mut rt_uiojkl = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string())
+            .expect("init v1.0.37 stroke5 UIOJKL runtime");
+        assert!(rt_uiojkl.set_primary_input_method("Generic-stroke5-cin"));
+        let mut sess_uiojkl = EngineSession::new();
+        sess_uiojkl.activate(&mut rt_uiojkl);
+        for (word, expected_zh) in [("go", "去"), ("to", "到"), ("do", "做"), ("fl", "飛")] {
+            for b in word.bytes() {
+                assert!(sess_uiojkl.test_ov_key(&mut rt_uiojkl, b as u32, 0), "stroke5 UIOJKL test_ov_key '{word}'");
+                let st = sess_uiojkl.handle_ov_key(&mut rt_uiojkl, b as u32, 0, "");
+                assert!(st.handled && !st.beep, "stroke5 UIOJKL handle_ov_key '{word}'");
+            }
+            assert!(
+                matches!(&sess_uiojkl.candidates, CandidateState::Generic { is_wildcard: false, .. }),
+                "Stroke5 UIOJKL '{word}' must stay out of wildcard state, got {:?}",
+                sess_uiojkl.candidates
+            );
+            let snap = sess_uiojkl.snapshot(&rt_uiojkl, false);
+            assert!(
+                snap.candidate_visible && snap.candidates.first().map(|s| s.as_str()) == Some(expected_zh),
+                "Stroke5 UIOJKL '{word}' must translate to '{expected_zh}', got {:?}",
+                snap.candidates
+            );
+            sess_uiojkl.handle_ov_key(&mut rt_uiojkl, KEY_ESC, 0, "");
+        }
+        for pat in ["hl", "ul"] {
+            for b in pat.bytes() {
+                sess_uiojkl.handle_ov_key(&mut rt_uiojkl, b as u32, 0, "");
+            }
+            assert!(
+                matches!(&sess_uiojkl.candidates, CandidateState::Generic { is_wildcard: true, .. }),
+                "Stroke5 UIOJKL '{pat}' must enter wildcard state (is_wildcard == true), got {:?}",
+                sess_uiojkl.candidates
+            );
+            let wc_snap = sess_uiojkl.snapshot(&rt_uiojkl, false);
+            assert_eq!(
+                wc_snap.candidates,
+                vec!["一", "大"],
+                "Stroke5 UIOJKL '{pat}' wildcard expansion must match both 'h' (一) and 'hp' (大)"
+            );
+            sess_uiojkl.handle_ov_key(&mut rt_uiojkl, KEY_ESC, 0, "");
+        }
+
+        sess_uiojkl.deactivate(&mut rt_uiojkl);
+        drop(rt_uiojkl);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -94,6 +94,69 @@ bool IsPasswordOrPinInputScope(InputScope scope) {
            scope == IS_ALPHANUMERIC_PIN_SET;
 }
 
+bool ProbeInputScopePropertyWithCookie(
+    TfEditCookie ec,
+    ITfContext* ctx,
+    ITfReadOnlyProperty* prop,
+    bool& outIsPassword) {
+    if (!ctx || !prop || ec == TF_INVALID_COOKIE) {
+        return false;
+    }
+    TF_SELECTION sel = {};
+    ULONG fetched = 0;
+    if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched == 0 || !sel.range) {
+        return false;
+    }
+    bool isPwd = false;
+    VARIANT var;
+    VariantInit(&var);
+    const HRESULT hrVal = prop->GetValue(ec, sel.range, &var);
+    if (FAILED(hrVal)) {
+        VariantClear(&var);
+        sel.range->Release();
+        return false;
+    }
+    if (var.vt == VT_UNKNOWN) {
+        if (!var.punkVal) {
+            VariantClear(&var);
+            sel.range->Release();
+            return false;
+        }
+        ITfInputScope* inputScope = nullptr;
+        if (FAILED(var.punkVal->QueryInterface(kIID_ITfInputScope, reinterpret_cast<void**>(&inputScope))) || !inputScope) {
+            VariantClear(&var);
+            sel.range->Release();
+            return false;
+        }
+        InputScope* scopes = nullptr;
+        UINT count = 0;
+        const HRESULT hrScopes = inputScope->GetInputScopes(&scopes, &count);
+        if (FAILED(hrScopes) || (count > 0 && !scopes)) {
+            if (scopes) {
+                CoTaskMemFree(scopes);
+            }
+            inputScope->Release();
+            VariantClear(&var);
+            sel.range->Release();
+            return false;
+        }
+        if (scopes) {
+            for (UINT i = 0; i < count; ++i) {
+                if (IsPasswordOrPinInputScope(scopes[i])) {
+                    isPwd = true;
+                    break;
+                }
+            }
+            CoTaskMemFree(scopes);
+        }
+        inputScope->Release();
+    }
+    VariantClear(&var);
+    sel.range->Release();
+    outIsPassword = isPwd;
+    return true;
+}
+
 constexpr ULONGLONG kFirstKeyPromotionWindowMs = 250ULL;
 
 bool IsAnyMouseButtonPhysicallyDown() {
@@ -2401,44 +2464,12 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
         return false;
     }
 
-    auto probeScope = [](TfEditCookie ec, ITfContext* ctx, ITfReadOnlyProperty* prop, bool& outIsPassword) -> bool {
-        TF_SELECTION sel = {};
-        ULONG fetched = 0;
-        if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched == 0 || !sel.range) {
-            return false;
-        }
-        bool isPwd = false;
-        VARIANT var;
-        VariantInit(&var);
-        if (SUCCEEDED(prop->GetValue(ec, sel.range, &var)) && var.vt == VT_UNKNOWN && var.punkVal) {
-            ITfInputScope* inputScope = nullptr;
-            if (SUCCEEDED(var.punkVal->QueryInterface(kIID_ITfInputScope, reinterpret_cast<void**>(&inputScope))) && inputScope) {
-                InputScope* scopes = nullptr;
-                UINT count = 0;
-                if (SUCCEEDED(inputScope->GetInputScopes(&scopes, &count)) && scopes) {
-                    for (UINT i = 0; i < count; ++i) {
-                        if (IsPasswordOrPinInputScope(scopes[i])) {
-                            isPwd = true;
-                            break;
-                        }
-                    }
-                    CoTaskMemFree(scopes);
-                }
-                inputScope->Release();
-            }
-        }
-        VariantClear(&var);
-        sel.range->Release();
-        outIsPassword = isPwd;
-        return true;
-    };
-
     bool isPassword = false;
     bool ranSyncRead = false;
     bool evaluated = false;
-    auto* readSess = new (std::nothrow) KeyKeyEditSession([context, scopeProp, &isPassword, &ranSyncRead, &evaluated, probeScope](TfEditCookie ec) -> HRESULT {
+    auto* readSess = new (std::nothrow) KeyKeyEditSession([context, scopeProp, &isPassword, &ranSyncRead, &evaluated](TfEditCookie ec) -> HRESULT {
         ranSyncRead = true;
-        evaluated = probeScope(ec, context, scopeProp, isPassword);
+        evaluated = ProbeInputScopePropertyWithCookie(ec, context, scopeProp, isPassword);
         return S_OK;
     });
     HRESULT hrReq = E_OUTOFMEMORY;
@@ -2500,7 +2531,7 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
             }
         };
         auto pendingGuard = std::make_shared<PendingInputScopeProbeGuard>(selfHolder, ctxHolder, probeGen);
-        auto* asyncSess = new (std::nothrow) KeyKeyEditSession([selfHolder, ctxHolder, propHolder, pendingGuard, probeScope, probeGen](TfEditCookie ec) -> HRESULT {
+        auto* asyncSess = new (std::nothrow) KeyKeyEditSession([selfHolder, ctxHolder, propHolder, pendingGuard, probeGen](TfEditCookie ec) -> HRESULT {
             if (selfHolder->m_inputScopeGeneration == probeGen &&
                 selfHolder->m_pendingInputScopeProbeContext == ctxHolder.get()) {
                 selfHolder->setPendingInputScopeProbeContext(nullptr);
@@ -2514,7 +2545,7 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
                 return S_OK;
             }
             bool asyncPwd = false;
-            if (probeScope(ec, ctxHolder.get(), propHolder.get(), asyncPwd)) {
+            if (ProbeInputScopePropertyWithCookie(ec, ctxHolder.get(), propHolder.get(), asyncPwd)) {
                 selfHolder->setCachedInputScopeContext(ctxHolder.get(), asyncPwd);
                 if (asyncPwd) {
                     KeyKeyTsfDiagLog(L"InputScope", L"async IS_PASSWORD detected; cleaning active composition");
@@ -3040,7 +3071,7 @@ STDMETHODIMP KeyKeyTextService::OnCompositionTerminated(TfEditCookie ecWrite, IT
 // ITfTextLayoutSink, ITfTextEditSink & ITfCompartmentEventSink
 // ---------------------------------------------------------------------------
 
-STDMETHODIMP KeyKeyTextService::OnEndEdit(ITfContext* pic, TfEditCookie /*ecReadOnly*/, ITfEditRecord* pEditRecord) {
+STDMETHODIMP KeyKeyTextService::OnEndEdit(ITfContext* pic, TfEditCookie ecReadOnly, ITfEditRecord* pEditRecord) {
     // Exclude this text service's own TSF write sessions using the canonical ITfContext::InWriteSession
     // check (covering both synchronous and async queued DoEditSession callbacks), falling back to
     // m_inOwnEditSession for minimal mock contexts that return E_NOTIMPL.
@@ -3052,17 +3083,39 @@ STDMETHODIMP KeyKeyTextService::OnEndEdit(ITfContext* pic, TfEditCookie /*ecRead
     }
     // Cancel any armed Shift tap when an external selection/edit occurs (e.g., Shift + Mouse Click
     // text selection within 300ms) so releasing Shift afterward never flips Chinese/English mode.
-    // Also clear sticky cached IS_PASSWORD on single-context hosts (Chromium/Electron) where moving
-    // from <input type="password"> to <textarea> in the same tab fires OnEndEdit without OnSetFocus.
+    // Also refresh GUID_PROP_INPUTSCOPE zero-lock using msctf.dll's own ecReadOnly cookie on
+    // single-context hosts (Chromium/Electron) so both IS_PASSWORD -> IS_DEFAULT and
+    // IS_DEFAULT -> IS_PASSWORD transitions update immediately without RequestEditSession, while
+    // never discarding an already-confirmed IS_PASSWORD verdict across intra-password edits.
     if (!m_inOwnEditSession) {
         BOOL selChanged = FALSE;
         if (!pEditRecord || (SUCCEEDED(pEditRecord->GetSelectionStatus(&selChanged)) && selChanged)) {
             if (m_session) {
                 m_session->cancelPendingShiftTap();
             }
-            if (pic && m_cachedInputScopeContext == pic && m_cachedInputScopeIsPassword) {
-                invalidateInputScopeCache();
-                primeInputScopeForContext(pic);
+            if (pic && (!m_activeContext || m_activeContext == pic)) {
+                ITfReadOnlyProperty* scopeProp = nullptr;
+                if (SUCCEEDED(pic->GetAppProperty(kGUID_PROP_INPUTSCOPE, &scopeProp)) && scopeProp) {
+                    bool endEditPwd = false;
+                    if (ProbeInputScopePropertyWithCookie(ecReadOnly, pic, scopeProp, endEditPwd)) {
+                        ++m_inputScopeGeneration;
+                        setPendingInputScopeProbeContext(nullptr);
+                        setCachedInputScopeContext(pic, endEditPwd);
+                        scopeProp->Release();
+                        if (endEditPwd) {
+                            cleanupForDisabledContext(pic);
+                        }
+                    } else {
+                        scopeProp->Release();
+                        // Selection range could not be evaluated on ecReadOnly (e.g. empty selection
+                        // or TF_INVALID_COOKIE). Never clear an already-confirmed IS_PASSWORD verdict;
+                        // trigger a non-destructive refresh probe that updates the cache only when a
+                        // selection read succeeds.
+                        if (m_threadMgr && !m_hasExplicitFocusLoss && m_pendingInputScopeProbeContext != pic) {
+                            (void)isContextDisabledOrPassword(pic, false);
+                        }
+                    }
+                }
             }
         }
     }

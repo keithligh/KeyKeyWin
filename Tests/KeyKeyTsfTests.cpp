@@ -550,6 +550,7 @@ private:
 class MockInputScopeProperty final : public ITfProperty {
 public:
     InputScope scope = IS_DEFAULT;
+    bool failGetValue = false;
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_INVALIDARG;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfProperty) ||
@@ -571,6 +572,7 @@ public:
     STDMETHODIMP GetValue(TfEditCookie, ITfRange*, VARIANT* pvarValue) override {
         if (!pvarValue) return E_INVALIDARG;
         VariantInit(pvarValue);
+        if (failGetValue) return E_FAIL;
         pvarValue->vt = VT_UNKNOWN;
         pvarValue->punkVal = new MockTfInputScope(scope);
         return S_OK;
@@ -4516,8 +4518,11 @@ int main(int argc, char* argv[]) {
         Expect(eaten == FALSE,
                "Section 13m: Confirmed IS_PASSWORD stays fail-closed even while TF_ES_SYNC is denied");
 
-        // 13r. v1.0.37: Single-context Chromium (<input type="password"> -> <textarea> in same tab):
-        //      external OnEndEdit selection change clears sticky IS_PASSWORD and re-probes IS_DEFAULT.
+        // 13r. v1.0.37: Single-context Chromium (<input type="password"> <-> <textarea> in same tab):
+        //      OnEndEdit uses its own ecReadOnly cookie zero-lock so intra-password selection changes
+        //      never drop confirmed IS_PASSWORD (even while TF_ES_SYNC is denied or ecReadOnly cannot
+        //      read a range), IS_PASSWORD -> IS_DEFAULT resumes Chinese immediately, and
+        //      IS_DEFAULT -> IS_PASSWORD locks password entry & cleans up active composition immediately.
         {
             struct MockSelChangeEditRecord final : public ITfEditRecord {
                 STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -4541,16 +4546,109 @@ int main(int argc, char* argv[]) {
                 }
             } selChangeRec;
 
+            // 13r-1: Selection change inside the SAME password field while TF_ES_SYNC is blocked
+            //        (both with valid ecReadOnly=1 and unevaluable TF_INVALID_COOKIE) must preserve
+            //        confirmed IS_PASSWORD fail-closed before any queued async session drains.
+            stalledProbeCtx.inputScopeProp.scope = IS_PASSWORD;
+            stalledProbeCtx.backend.blockSyncAndQueueAsync = true;
+            while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+                stalledProbeCtx.backend.drainOldestAsyncSession();
+            }
+            pwdSvc->OnEndEdit(&stalledProbeCtx, 1, &selChangeRec);
+            bool stillPwdValidCookie = false;
+            eaten = TRUE;
+            pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &stillPwdValidCookie) &&
+                   stillPwdValidCookie && eaten == FALSE,
+                   "Section 13r: Intra-password OnEndEdit(ecReadOnly=1) keeps IS_PASSWORD fail-closed while TF_ES_SYNC is denied");
+
+            while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+                stalledProbeCtx.backend.drainOldestAsyncSession();
+            }
+            pwdSvc->OnEndEdit(&stalledProbeCtx, TF_INVALID_COOKIE, &selChangeRec);
+            bool stillPwdInvalidCookie = false;
+            eaten = TRUE;
+            pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &stillPwdInvalidCookie) &&
+                   stillPwdInvalidCookie && eaten == FALSE,
+                   "Section 13r: Intra-password OnEndEdit(TF_INVALID_COOKIE) preserves confirmed IS_PASSWORD before async drain");
+            while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+                stalledProbeCtx.backend.drainOldestAsyncSession();
+            }
+
+            // 13r-1b: Transient GetValue failure (E_FAIL) during intra-password OnEndEdit must return
+            //         unknown (false) rather than non-password (true), preserving confirmed IS_PASSWORD.
+            stalledProbeCtx.inputScopeProp.failGetValue = true;
+            pwdSvc->OnEndEdit(&stalledProbeCtx, 1, &selChangeRec);
+            bool stillPwdOnGetValueFail = false;
+            eaten = TRUE;
+            pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &stillPwdOnGetValueFail) &&
+                   stillPwdOnGetValueFail && eaten == FALSE,
+                   "Section 13r: Intra-password OnEndEdit preserves confirmed IS_PASSWORD when GetValue returns E_FAIL");
+            stalledProbeCtx.inputScopeProp.failGetValue = false;
+            while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+                stalledProbeCtx.backend.drainOldestAsyncSession();
+            }
+
+            // 13r-2: Leaving <input type="password"> to <textarea> (IS_DEFAULT) updates immediately
+            //        via OnEndEdit ecReadOnly even while TF_ES_SYNC remains blocked.
             stalledProbeCtx.inputScopeProp.scope = IS_DEFAULT;
-            stalledProbeCtx.backend.blockSyncAndQueueAsync = false;
             pwdSvc->OnEndEdit(&stalledProbeCtx, 1, &selChangeRec);
             bool afterEndEditPwd = true;
-            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &afterEndEditPwd) && !afterEndEditPwd,
-                   "Section 13r: External OnEndEdit selection change clears sticky IS_PASSWORD and pre-probes IS_DEFAULT");
+            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &afterEndEditPwd) &&
+                   !afterEndEditPwd && stalledProbeCtx.backend.queuedAsyncSessions.empty(),
+                   "Section 13r: OnEndEdit(ecReadOnly=1) updates IS_PASSWORD -> IS_DEFAULT zero-lock while TF_ES_SYNC is denied");
             eaten = FALSE;
             pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
             Expect(eaten == TRUE,
                    "Section 13r: Chinese typing resumes immediately on same ITfContext* without OnSetFocus");
+
+            // 13r-3: Moving from <textarea> (with active composition) into <input type="password">
+            //        updates immediately via OnEndEdit ecReadOnly while TF_ES_SYNC is blocked,
+            //        cleans up active composition, and blocks password keystroke 1 fail-closed.
+            eaten = FALSE;
+            pwdSvc->OnKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+            while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+                stalledProbeCtx.backend.drainOldestAsyncSession();
+            }
+            Expect(pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing(),
+                   "Section 13r: Active composition established prior to IS_DEFAULT -> IS_PASSWORD transition");
+            stalledProbeCtx.inputScopeProp.scope = IS_PASSWORD;
+            pwdSvc->OnEndEdit(&stalledProbeCtx, 1, &selChangeRec);
+            bool enteredPwd = false;
+            Expect(pwdSvc->hasCachedInputScopeForTest(&stalledProbeCtx, &enteredPwd) && enteredPwd &&
+                   pwdSvc->engineSessionForTest() && !pwdSvc->engineSessionForTest()->isComposing(),
+                   "Section 13r: OnEndEdit(ecReadOnly=1) IS_DEFAULT -> IS_PASSWORD caches password and clears active composition");
+            eaten = TRUE;
+            pwdSvc->OnTestKeyDown(&stalledProbeCtx, 'A', 0, &eaten);
+            Expect(eaten == FALSE,
+                   "Section 13r: First keystroke after OnEndEdit IS_DEFAULT -> IS_PASSWORD passes through fail-closed");
+            while (!stalledProbeCtx.backend.queuedAsyncSessions.empty()) {
+                stalledProbeCtx.backend.drainOldestAsyncSession();
+            }
+
+            // 13r-4: Background/stale context OnEndEdit must NOT clear active context's composition
+            //        or overwrite active context's IS_DEFAULT cache when pic != m_activeContext.
+            asyncScopeCtx.backend.blockSyncAndQueueAsync = false;
+            eaten = FALSE;
+            pwdSvc->OnTestKeyDown(&asyncScopeCtx, 'A', 0, &eaten);
+            eaten = FALSE;
+            pwdSvc->OnKeyDown(&asyncScopeCtx, 'A', 0, &eaten);
+            Expect(pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing(),
+                   "Section 13r: Active composition established on asyncScopeCtx before stale OnEndEdit");
+            pwdSvc->OnEndEdit(&stalledProbeCtx, 1, &selChangeRec);
+            bool activeStillDefault = true;
+            Expect(pwdSvc->engineSessionForTest() && pwdSvc->engineSessionForTest()->isComposing() &&
+                   pwdSvc->hasCachedInputScopeForTest(&asyncScopeCtx, &activeStillDefault) && !activeStillDefault,
+                   "Section 13r: Stale background IS_PASSWORD context OnEndEdit never clears active context composition or cache");
+            eaten = FALSE;
+            pwdSvc->OnTestKeyDown(&asyncScopeCtx, VK_ESCAPE, 0, &eaten);
+            pwdSvc->OnKeyDown(&asyncScopeCtx, VK_ESCAPE, 0, &eaten);
+            asyncScopeCtx.backend.blockSyncAndQueueAsync = true;
+            while (!asyncScopeCtx.backend.queuedAsyncSessions.empty()) {
+                asyncScopeCtx.backend.drainOldestAsyncSession();
+            }
         }
 
         // 13n. v1.0.36: Non-readonly async InputScope RequestEditSession E_FAIL must not wedge typing.
