@@ -79,6 +79,7 @@ namespace KeyKeyPreferences
         private ComboBox _cmbUiLang;
         private CheckBox _chkAssociatedPhrase;
         private ComboBox _cmbAssociatedPhraseMode;
+        private CheckBox _chkAssociatedPhraseSpacePages;
         private Button _btnImportCustomAssoc;
         private Button _btnClearCustomAssoc;
         private Label _lblCustomAssocStatus;
@@ -111,6 +112,7 @@ namespace KeyKeyPreferences
         private ComboBox _cmbCantoPunctStyle;
         private CheckBox _chkCantoDynamicFreq;
         private CheckBox _chkCantoNumericTones;
+        private CheckBox _chkCantoShowPronunciation;
         private CheckBox _chkCantoEscClears;
         private CheckBox _chkCantoShiftUppercase;
         private CheckBox _chkCantoMoveCursor;
@@ -158,6 +160,7 @@ namespace KeyKeyPreferences
         private ComboBox _cmbSimplexCharSet;
         private CheckBox _chkCjSimplexAssociatedPhrase;
         private ComboBox _cmbCjSimplexAssociatedPhraseMode;
+        private CheckBox _chkCjSimplexAssociatedPhraseSpacePages;
         private Button _btnCjImportCustomAssoc;
         private Button _btnCjClearCustomAssoc;
         private Label _lblCjCustomAssocStatus;
@@ -1953,6 +1956,30 @@ namespace KeyKeyPreferences
                 }
             };
             AddRow(basicGrid, T("聯想詞庫模式：", "联想词库模式：", "Assoc. Phrase Mode:"), _cmbAssociatedPhraseMode);
+            _chkAssociatedPhraseSpacePages = new CheckBox
+            {
+                Text = T("按空白鍵翻頁聯想詞（多頁時翻至下一頁）", "按空格键翻页联想词（多页时翻至下一页）", "Space cycles associated phrase pages (multi-page)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            _chkAssociatedPhraseSpacePages.CheckedChanged += (s, e) =>
+            {
+                if (_syncingAssociatedPhrase) return;
+                _syncingAssociatedPhrase = true;
+                try
+                {
+                    if (_chkCjSimplexAssociatedPhraseSpacePages != null &&
+                        _chkCjSimplexAssociatedPhraseSpacePages.Checked != _chkAssociatedPhraseSpacePages.Checked)
+                    {
+                        _chkCjSimplexAssociatedPhraseSpacePages.Checked = _chkAssociatedPhraseSpacePages.Checked;
+                    }
+                }
+                finally
+                {
+                    _syncingAssociatedPhrase = false;
+                }
+            };
+            AddRow(basicGrid, null, _chkAssociatedPhraseSpacePages);
             AddRow(
                 basicGrid,
                 T("自訂聯想詞表：", "自定义联想词表：", "Custom Phrase Table:"),
@@ -2227,6 +2254,14 @@ namespace KeyKeyPreferences
                 AutoSize = true
             };
             AddRow(typingGrid, null, _chkCantoNumericTones);
+
+            _chkCantoShowPronunciation = new CheckBox
+            {
+                Text = T("候選字詞旁顯示粵拼與聲調（如 hoeng1 gong2）", "候选字词旁显示粤拼与声调（如 hoeng1 gong2）", "Show Cantonese Jyutping + tone next to candidates (e.g. hoeng1 gong2)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(typingGrid, null, _chkCantoShowPronunciation);
 
             _chkCantoEscClears = new CheckBox { Text = T("按 Esc 清除整個組字區", "按 Esc 清除整个组字区", "Clear entire composing buffer with Esc."), AutoSize = true };
             AddRow(typingGrid, null, _chkCantoEscClears);
@@ -2677,6 +2712,30 @@ namespace KeyKeyPreferences
                 }
             };
             AddRow(simGrid, T("聯想詞庫模式：", "联想词库模式：", "Assoc. Phrase Mode:"), _cmbCjSimplexAssociatedPhraseMode);
+            _chkCjSimplexAssociatedPhraseSpacePages = new CheckBox
+            {
+                Text = T("按空白鍵翻頁聯想詞（多頁時翻至下一頁）", "按空格键翻页联想词（多页时翻至下一页）", "Space cycles associated phrase pages (multi-page)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            _chkCjSimplexAssociatedPhraseSpacePages.CheckedChanged += (s, e) =>
+            {
+                if (_syncingAssociatedPhrase) return;
+                _syncingAssociatedPhrase = true;
+                try
+                {
+                    if (_chkAssociatedPhraseSpacePages != null &&
+                        _chkAssociatedPhraseSpacePages.Checked != _chkCjSimplexAssociatedPhraseSpacePages.Checked)
+                    {
+                        _chkAssociatedPhraseSpacePages.Checked = _chkCjSimplexAssociatedPhraseSpacePages.Checked;
+                    }
+                }
+                finally
+                {
+                    _syncingAssociatedPhrase = false;
+                }
+            };
+            AddRow(simGrid, null, _chkCjSimplexAssociatedPhraseSpacePages);
             AddRow(
                 simGrid,
                 T("自訂聯想詞表：", "自定义联想词表：", "Custom Phrase Table:"),
@@ -2821,6 +2880,8 @@ namespace KeyKeyPreferences
 
             if (_cmbAssociatedPhraseMode != null) _cmbAssociatedPhraseMode.Enabled = assocOn;
             if (_cmbCjSimplexAssociatedPhraseMode != null) _cmbCjSimplexAssociatedPhraseMode.Enabled = assocOn;
+            if (_chkAssociatedPhraseSpacePages != null) _chkAssociatedPhraseSpacePages.Enabled = assocOn;
+            if (_chkCjSimplexAssociatedPhraseSpacePages != null) _chkCjSimplexAssociatedPhraseSpacePages.Enabled = assocOn;
             if (_btnImportCustomAssoc != null) _btnImportCustomAssoc.Enabled = assocOn;
             if (_btnCjImportCustomAssoc != null) _btnCjImportCustomAssoc.Enabled = assocOn;
             if (_btnClearCustomAssoc != null) _btnClearCustomAssoc.Enabled = assocOn && canClear;
@@ -5173,7 +5234,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.1.3",
+                Text = "KeyKey  1.1.4",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -6634,6 +6695,15 @@ namespace KeyKeyPreferences
                 {
                     SelectComboByKey(_cmbCjSimplexAssociatedPhraseMode, assocMode);
                 }
+                bool assocSpacePages = _generalDoc.GetBool("AssociatedPhraseSpacePages", false);
+                if (_chkAssociatedPhraseSpacePages != null)
+                {
+                    _chkAssociatedPhraseSpacePages.Checked = assocSpacePages;
+                }
+                if (_chkCjSimplexAssociatedPhraseSpacePages != null)
+                {
+                    _chkCjSimplexAssociatedPhraseSpacePages.Checked = assocSpacePages;
+                }
                 PlistStore.LoadCustomAssociatedPhrasesState(
                     _userDir,
                     out _pendingCustomAssocText,
@@ -6708,6 +6778,7 @@ namespace KeyKeyPreferences
             SelectPunctuationStyleCombo(_cmbCantoPunctStyle, _cantoneseDoc.GetString("UseOverrideTable", string.Empty));
             _chkCantoDynamicFreq.Checked = _cantoneseDoc.GetBool("UseDynamicFrequency", true);
             _chkCantoNumericTones.Checked = _cantoneseDoc.GetBool("AllowNumericToneInput", false);
+            _chkCantoShowPronunciation.Checked = _cantoneseDoc.GetBool("ShowCantonesePronunciation", false);
             _chkCantoEscClears.Checked = _cantoneseDoc.GetBool("ClearComposingTextWithEsc", true);
             _chkCantoShiftUppercase.Checked = _cantoneseDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
             _chkCantoMoveCursor.Checked = _cantoneseDoc.GetBool(
@@ -6897,6 +6968,10 @@ namespace KeyKeyPreferences
             _generalDoc.SetString(
                 "AssociatedPhraseMode",
                 PlistStore.NormalizeAssociatedPhraseMode(SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese")));
+            if (_chkAssociatedPhraseSpacePages != null)
+            {
+                _generalDoc.SetBool("AssociatedPhraseSpacePages", _chkAssociatedPhraseSpacePages.Checked);
+            }
             if (_chkEnableEnglishTranslation != null)
             {
                 _generalDoc.SetBool("EnableEnglishTranslation", _chkEnableEnglishTranslation.Checked);
@@ -6920,6 +6995,7 @@ namespace KeyKeyPreferences
             _cantoneseDoc.SetString("UseOverrideTable", EffectivePunctuationStyleKey(_cmbCantoPunctStyle));
             _cantoneseDoc.SetBool("UseDynamicFrequency", _chkCantoDynamicFreq.Checked);
             _cantoneseDoc.SetBool("AllowNumericToneInput", _chkCantoNumericTones.Checked);
+            _cantoneseDoc.SetBool("ShowCantonesePronunciation", _chkCantoShowPronunciation.Checked);
             _cantoneseDoc.SetBool("ClearComposingTextWithEsc", _chkCantoEscClears.Checked);
             _cantoneseDoc.SetBool("ShiftKeyAlwaysCommitUppercaseCharacters", _chkCantoShiftUppercase.Checked);
             _cantoneseDoc.SetBool("MoveCursorAfterSelection", _chkCantoMoveCursor.Checked);
@@ -9267,6 +9343,55 @@ namespace KeyKeyPreferences
         public bool IsShiftSpaceFullWidthCheckedForTest()
         {
             return _chkShiftSpaceFullWidth != null && _chkShiftSpaceFullWidth.Checked;
+        }
+
+        public void SetAssociatedPhraseSpacePagesForTest(bool enabled)
+        {
+            if (_chkAssociatedPhraseSpacePages != null)
+            {
+                _chkAssociatedPhraseSpacePages.Checked = enabled;
+            }
+        }
+
+        public bool IsAssociatedPhraseSpacePagesCheckedForTest()
+        {
+            return _chkAssociatedPhraseSpacePages != null && _chkAssociatedPhraseSpacePages.Checked;
+        }
+
+        public bool IsAssociatedPhraseSpacePagesEnabledForTest()
+        {
+            return _chkAssociatedPhraseSpacePages != null && _chkAssociatedPhraseSpacePages.Enabled;
+        }
+
+        public void SetCjSimplexAssociatedPhraseSpacePagesForTest(bool enabled)
+        {
+            if (_chkCjSimplexAssociatedPhraseSpacePages != null)
+            {
+                _chkCjSimplexAssociatedPhraseSpacePages.Checked = enabled;
+            }
+        }
+
+        public bool IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest()
+        {
+            return _chkCjSimplexAssociatedPhraseSpacePages != null && _chkCjSimplexAssociatedPhraseSpacePages.Checked;
+        }
+
+        public bool IsCjSimplexAssociatedPhraseSpacePagesEnabledForTest()
+        {
+            return _chkCjSimplexAssociatedPhraseSpacePages != null && _chkCjSimplexAssociatedPhraseSpacePages.Enabled;
+        }
+
+        public void SetCantoShowPronunciationForTest(bool enabled)
+        {
+            if (_chkCantoShowPronunciation != null)
+            {
+                _chkCantoShowPronunciation.Checked = enabled;
+            }
+        }
+
+        public bool IsCantoShowPronunciationCheckedForTest()
+        {
+            return _chkCantoShowPronunciation != null && _chkCantoShowPronunciation.Checked;
         }
 
         public bool TestAuthorCreditLinksForTest()

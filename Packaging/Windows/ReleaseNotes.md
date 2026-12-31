@@ -1,30 +1,46 @@
-## KeyKey for Windows 11 v1.1.3
+## KeyKey for Windows 11 v1.1.4
 
 本版本以繁體中文與英文雙語發佈版本說明。
 KeyKey for Windows 11 publishes bilingual Traditional Chinese and English release notes.
 
 ### 繁體中文
 
-- **混合輸入（`BlendedMixed`）支援精準倉頡碼後的 3–4 碼字根前綴補完：**
-  - 在「混合輸入（倉頡＋粵語＋英譯）」中，即使已輸入的 3–4 個倉頡字根已有精準匹配字（例如輸入 `rrr` 已對應 `#1 品`），候選窗亦會在保留 `#1` 精準倉頡字與粵語／英譯候選順序的前提下，於 `EN` 之前補上最多 12 個 `BIG5-HKSCS` 雙代倉頡前綴候選與剩餘字根提示（如 `喿 (+木)`、`𠻝 (+竹)`、`嘽 (+十)`、`碞 (+口)`、`㗊 (+口)`、`㗁 (+尸)`、`喦 (+山)`、`嵒 (+山)`），同時保留 `Space` 送出 `#1`、`Enter` 送出原始英文字串，以及獨立「倉頡三代／五代」原有的經典 Yahoo! KeyKey 精準配對行為。
-- **偏好設定：修正「使用 Caps Lock 切換中／英文」與「啟動時初始模式」介面衝突（Issue #41）：**
-  - 當勾選「使用 Caps Lock 切換中／英文」時，中／英文模式由鍵盤實體 Caps Lock 指示燈 1:1 決定（熄燈＝中文，亮燈＝英文）。「偏好設定 -> 一般」現會自動停用「啟動時初始模式」下拉選單並顯示清楚說明（同時完整保留您原先選擇的初始模式設定，日後取消勾選 Caps Lock 切換即可恢復）。
-- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）一鍵升級，或直接執行 `KeyKeyWin-Setup-1.1.3.exe`（完整保留 `%APPDATA%\KeyKey` 個人詞庫與設定）。
+- **聯想詞新增「空白鍵翻頁」選項（`AssociatedPhraseSpacePages`，預設關閉）：**
+  - 可於「偏好設定 -> 一般」或「偏好設定 -> 倉頡／速成」勾選「按空白鍵翻頁聯想詞（多頁時翻至下一頁）」。
+  - 啟用後，當聯想詞視窗有 2 頁以上時，按空白鍵可直接翻至下一頁（最後一頁自動循環回第 1 頁）；若只有 1 頁或未啟用此選項，按空白鍵會維持原本的關閉聯想詞並輸入空白行為，不會卡住空白鍵。
+- **智慧粵語新增「候選字詞旁顯示粵拼與聲調」選項（`ShowCantonesePronunciation`，預設關閉）：**
+  - 可於「偏好設定 -> 粵語 -> 輸入行為」勾選「候選字詞旁顯示粵拼與聲調（如 `hoeng1 gong2`）」。
+  - 啟用後，候選字詞旁會顯示標準香港粵拼及聲調數字（無論使用新耶魯、耶魯、劉錫祥、教院或粵拼輸入皆適用），並支援破音字辨別（例如輸入 `haang` 顯示 `行 haang4`、輸入 `hong` 顯示 `行 hong4`）與複合詞變調（例如 `阿爸阿媽 aa3 baa4 aa3 maa1`），且可與英譯候選並存。
+- **特別鳴謝：**
+  - 感謝 **@SklyC** 於 `keithligh/KeyKeyMac#7` 提出聯想詞空白鍵翻頁的實用建議。
+  - 感謝 **@elias-thorn** 於 `keithligh/KeyKeyLinux#1` 提出粵語候選字顯示粵拼與聲調的構想。
+- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）一鍵升級，或直接執行 `KeyKeyWin-Setup-1.1.4.exe`（完整保留 `%APPDATA%\KeyKey` 個人詞庫與設定）。
 
 ### English
 
-- **`BlendedMixed` Post-Exact `3–4`-Key Dual-Code Cangjie Prefix Completions:**
-  - In **Blended Mixed (Cangjie + Cantonese + English)**, typing a `3–4`-key Cangjie sequence that already has an exact match (such as `rrr` -> `#1 品`) now also appends up to 12 deduplicated `BIG5-HKSCS` dual-code CJ3+CJ5 prefix completions with remaining-radical hints (such as `喿 (+木)`, `𠻝 (+竹)`, `嘽 (+十)`, `碞 (+口)`, `㗊 (+口)`, `㗁 (+尸)`, `喦 (+山)`, `嵒 (+山)`) strictly after Cantonese and English candidates and before trailing `EN`. Locked `#1` exact Cangjie selection (`Space`), raw ASCII commit (`Enter`), `BIG5-HKSCS` hygiene, and standalone Cangjie 3/5 classic exact matching remain completely unchanged.
-- **Preferences UI Fix for Caps Lock Mode vs. Initial Input Mode (Issue #41):**
-  - Because **"Caps Lock toggles Chinese / English"** binds Chinese/English 1:1 to the physical keyboard Caps Lock LED (`OFF = Chinese`, `ON = English`), **Preferences -> General** now non-destructively disables the **Initial Input Mode** dropdown and displays an inline explanation whenever Caps Lock toggling is enabled (preserving your saved Initial Input Mode choice in `.plist` if you later uncheck Caps Lock toggling).
-- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.1.3.exe` directly while preserving `%APPDATA%\KeyKey` user data.
+- **Opt-In Spacebar Page-Cycling for Associated Phrases (`AssociatedPhraseSpacePages`, default off):**
+  - Enable **"Space cycles associated phrase pages (multi-page)"** in **Preferences -> General** or **Preferences -> Cangjie & Quick**.
+  - When enabled and the Associated Phrases popup spans 2 or more pages, pressing bare `Space` advances to the next page (wrapping back to page 1 after the last page). On single-page popups or when disabled, `Space` keeps its existing dismiss-and-insert behavior so normal spacing is never trapped.
+- **Opt-In Inline Cantonese Jyutping + Tone Annotations (`ShowCantonesePronunciation`, default off):**
+  - Enable **"Show Cantonese Jyutping + tone next to candidates (e.g. hoeng1 gong2)"** in **Preferences -> Cantonese -> Typing**.
+  - Displays canonical LSHK Jyutping with tone digits next to `SmartCantonese` candidates across all 5 Cantonese input schemes, with context-aware homograph disambiguation (`行` shows `haang4` for `haang` and `hong4` for `hong`), compound changed-tone (`pinjam`) support (`阿爸阿媽` shows `aa3 baa4 aa3 maa1`), and clean coexistence with English translation annotations.
+- **Community Credits:**
+  - Thank you to **@SklyC** for proposing Spacebar page-cycling in Associated Phrases (`keithligh/KeyKeyMac#7`).
+  - Thank you to **@elias-thorn** for proposing inline Cantonese Jyutping and tone annotations (`keithligh/KeyKeyLinux#1`).
+- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.1.4.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
-### 下載與校驗 / Downloads & Checksums
+### 下載與校驗
 
-- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.1.3.exe` (Windows 11 x64 + WOW64)
-- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.1.3-win11.zip`
-- **SHA-256 校驗碼 / Checksums:** `SHA256SUMS.txt`
+- **安裝及一鍵升級程式：** `KeyKeyWin-Setup-1.1.4.exe` (Windows 11 x64 + WOW64)
+- **免安裝便攜版：** `KeyKeyWin-Portable-1.1.4-win11.zip`
+- **SHA-256 校驗碼：** `SHA256SUMS.txt`
+
+### Downloads & Checksums
+
+- **Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.1.4.exe` (Windows 11 x64 + WOW64)
+- **Portable Archive:** `KeyKeyWin-Portable-1.1.4-win11.zip`
+- **Checksums:** `SHA256SUMS.txt`
 
 KeyKeyWin created by Keith Li, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com/). MIT License.
 
-**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.1.2...v1.1.3
+**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.1.3...v1.1.4

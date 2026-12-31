@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.3.0")]
-[assembly: AssemblyFileVersion("1.1.3.0")]
-[assembly: AssemblyInformationalVersion("1.1.3-win11-2026")]
+[assembly: AssemblyVersion("1.1.4.0")]
+[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyInformationalVersion("1.1.4-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -669,6 +669,62 @@ namespace KeyKeyPreferences
                 }
                 if (PlistStore.Load(generalPlist).GetBool("ToggleFullWidthWithShiftSpace", true))
                     throw new Exception("ToggleFullWidthWithShiftSpace=false did not persist cleanly.");
+
+                // 1b-4. Verify v1.1.4 AssociatedPhraseSpacePages (Tab 0 <-> Tab 2 sync, enable/disable gating,
+                //       and persistence) and ShowCantonesePronunciation (default=false + persistence round-trip).
+                string cantoPlistPath = PlistStore.PathForModule(isolatedDir, "SmartCantonese");
+                using (var v114Form = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (v114Form.IsAssociatedPhraseSpacePagesCheckedForTest() ||
+                        v114Form.IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest() ||
+                        v114Form.IsCantoShowPronunciationCheckedForTest())
+                    {
+                        throw new Exception("v1.1.4 opt-in checkboxes must default to unchecked.");
+                    }
+                    // Disable Associated Phrases -> both Space-paging checkboxes disable non-destructively.
+                    v114Form.SetAssociatedPhraseEnabledForTest(false);
+                    if (v114Form.IsAssociatedPhraseSpacePagesEnabledForTest() ||
+                        v114Form.IsCjSimplexAssociatedPhraseSpacePagesEnabledForTest())
+                    {
+                        throw new Exception("Disabling Associated Phrases must disable both Space-paging checkboxes.");
+                    }
+                    v114Form.SetAssociatedPhraseEnabledForTest(true);
+                    if (!v114Form.IsAssociatedPhraseSpacePagesEnabledForTest() ||
+                        !v114Form.IsCjSimplexAssociatedPhraseSpacePagesEnabledForTest())
+                    {
+                        throw new Exception("Enabling Associated Phrases must re-enable both Space-paging checkboxes.");
+                    }
+                    // Tab 0 -> Tab 2 mirror & Tab 2 -> Tab 0 mirror.
+                    v114Form.SetAssociatedPhraseSpacePagesForTest(true);
+                    if (!v114Form.IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest())
+                        throw new Exception("Tab 0 AssociatedPhraseSpacePages toggle did not mirror to Tab 2.");
+                    v114Form.SetCjSimplexAssociatedPhraseSpacePagesForTest(false);
+                    if (v114Form.IsAssociatedPhraseSpacePagesCheckedForTest())
+                        throw new Exception("Tab 2 AssociatedPhraseSpacePages toggle did not mirror to Tab 0.");
+                    v114Form.SetCjSimplexAssociatedPhraseSpacePagesForTest(true);
+                    v114Form.SetCantoShowPronunciationForTest(true);
+                    v114Form.SaveSettings();
+                }
+                if (!PlistStore.Load(generalPlist).GetBool("AssociatedPhraseSpacePages", false))
+                    throw new Exception("AssociatedPhraseSpacePages=true did not persist cleanly.");
+                if (!PlistStore.Load(cantoPlistPath).GetBool("ShowCantonesePronunciation", false))
+                    throw new Exception("ShowCantonesePronunciation=true did not persist cleanly.");
+                using (var v114Reload = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (!v114Reload.IsAssociatedPhraseSpacePagesCheckedForTest() ||
+                        !v114Reload.IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest() ||
+                        !v114Reload.IsCantoShowPronunciationCheckedForTest())
+                    {
+                        throw new Exception("Reloading PreferencesForm did not restore v1.1.4 opt-in checkboxes.");
+                    }
+                    v114Reload.SetAssociatedPhraseSpacePagesForTest(false);
+                    v114Reload.SetCantoShowPronunciationForTest(false);
+                    v114Reload.SaveSettings();
+                }
+                if (PlistStore.Load(generalPlist).GetBool("AssociatedPhraseSpacePages", true))
+                    throw new Exception("AssociatedPhraseSpacePages=false did not persist cleanly.");
+                if (PlistStore.Load(cantoPlistPath).GetBool("ShowCantonesePronunciation", true))
+                    throw new Exception("ShowCantonesePronunciation=false did not persist cleanly.");
 
                 // 1c. Verify zero clipped/hidden controls across all 9 tabs + ExcludedPhrasesDialog
                 //     for zh-HK, zh-CN, en across live host DPI and simulated 100%..200% scales.

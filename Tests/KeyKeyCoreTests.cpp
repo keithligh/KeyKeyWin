@@ -6906,6 +6906,178 @@ int main(int argc, char* argv[]) {
         std::filesystem::remove_all(u46, ec);
     }
 
+    // 47. v1.1.4 Upstream Cross-Platform Features (real cooked KeyKeyLexicon.klm):
+    //     47a. Opt-in AssociatedPhraseSpacePages (KeyKeyMac #7): default false dismiss+passthrough,
+    //          opt-in true multi-page Space cycling (0 -> 1 -> ...) + testOnly bijection,
+    //          opt-in true single-page dismiss+passthrough (never traps Space), and full-width VK_SPACE.
+    //     47b. Opt-in ShowCantonesePronunciation (KeyKeyLinux #1 Part 2): default false empty annotations,
+    //          opt-in true canonical Jyutping + tone (`香港` -> `hoeng1 gong2`, `阿爸` -> `aa3 baa4`,
+    //          homograph `行` -> `haang4` vs `hong4`), and coexistence with `EnableEnglishTranslation`.
+    {
+        std::filesystem::path u47 = tempUser / "v114_assoc_space_and_canto_jyutping";
+        std::filesystem::remove_all(u47, ec);
+        std::filesystem::create_directories(u47, ec);
+
+        auto writeGeneral47 = [&](bool assocSpacePages, bool enTrans) {
+            std::ofstream ofs(u47 / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>PrimaryInputMethod</key><string>SmartCantonese</string>\n"
+                << "  <key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n"
+                << "  <key>AssociatedPhraseSpacePages</key><string>" << (assocSpacePages ? "true" : "false") << "</string>\n"
+                << "  <key>EnableEnglishTranslation</key><string>" << (enTrans ? "true" : "false") << "</string>\n"
+                << "</dict></plist>\n";
+        };
+        auto writeCanto47 = [&](const std::string& scheme, bool showPron) {
+            std::ofstream ofs(u47 / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+            ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>RomanizationScheme</key><string>" << scheme << "</string>\n"
+                << "  <key>ShowCantonesePronunciation</key><string>" << (showPron ? "true" : "false") << "</string>\n"
+                << "</dict></plist>\n";
+        };
+
+        // 47a. AssociatedPhraseSpacePages
+        KeyKeyEngineRuntime rt47(dataDir, u47.wstring(), "zh_HK", false);
+        Expect(rt47.isInitialized(), "Section 47: Initialize real cooked KLM runtime");
+        writeGeneral47(false, false);
+        writeCanto47("NewYale", false);
+        rt47.checkAndReloadConfigIfNeeded(true);
+        auto s47 = rt47.createSession();
+        Expect(s47 != nullptr, "Section 47: Session created");
+        if (s47) {
+            s47->activate();
+            BYTE plain47[256] = {};
+
+            // Helper: commit `心` via `sam` + digit/Space to trigger real multi-page Associated Phrases.
+            auto triggerHeartAssoc = [&]() -> KeyKeyStepResult {
+                s47->clearComposition();
+                s47->handleVirtualKey('S', 0, plain47, false, false, false);
+                s47->handleVirtualKey('A', 0, plain47, false, false, false);
+                auto snap = s47->handleVirtualKey('M', 0, plain47, false, false, false);
+                size_t heartIdx = std::wstring::npos;
+                for (size_t i = 0; i < snap.candidates.size(); ++i) {
+                    if (snap.candidates[i] == L"\u5FC3") { heartIdx = i; break; }
+                }
+                if (heartIdx != std::wstring::npos && heartIdx < 9) {
+                    return s47->handleVirtualKey(static_cast<UINT>('1' + heartIdx), 0, plain47, false, false, false);
+                }
+                return s47->handleVirtualKey(VK_SPACE, 0, plain47, false, false, false);
+            };
+
+            auto assocOff = triggerHeartAssoc();
+            Expect(assocOff.candidateVisible && assocOff.pageCount > 1 && assocOff.currentPage == 0,
+                   "Section 47a: Committing 心 opens multi-page Associated Phrases popup");
+            auto spOffTest = s47->handleVirtualKey(VK_SPACE, 0, plain47, false, true, false);
+            Expect(!spOffTest.handled && spOffTest.stateChanged && !spOffTest.candidateVisible,
+                   "Section 47a: Default AssociatedPhraseSpacePages=false dismisses popup & passes VK_SPACE through");
+
+            // Enable AssociatedPhraseSpacePages=true: VK_SPACE cycles pages in both Half-Width and Full-Width!
+            writeGeneral47(true, false);
+            rt47.checkAndReloadConfigIfNeeded(true);
+            auto assocOn = triggerHeartAssoc();
+            Expect(assocOn.candidateVisible && assocOn.pageCount > 1 && assocOn.currentPage == 0,
+                   "Section 47a: Multi-page Associated Phrases ready with AssociatedPhraseSpacePages=true");
+            auto spOnTest = s47->handleVirtualKey(VK_SPACE, 0, plain47, false, true, false);
+            auto spOnExec = s47->handleVirtualKey(VK_SPACE, 0, plain47, false, false, false);
+            Expect(spOnTest.handled && spOnExec.handled && spOnExec.candidateVisible && spOnExec.currentPage == 1,
+                   "Section 47a: Opt-in VK_SPACE cycles Associated Phrases to page 2 with exact testOnly bijection");
+
+            // Full-Width mode still cycles pages on multi-page popup instead of emitting U+3000.
+            s47->setFullWidthMode(true);
+            auto spFwTest = s47->handleVirtualKey(VK_SPACE, 0, plain47, false, true, false);
+            auto spFwExec = s47->handleVirtualKey(VK_SPACE, 0, plain47, false, false, false);
+            const size_t expectedNextPage = (assocOn.pageCount > 2) ? 2 : 0;
+            Expect(spFwTest.handled && spFwExec.handled && spFwExec.candidateVisible &&
+                       spFwExec.currentPage == expectedNextPage && spFwExec.committedText.empty(),
+                   "Section 47a: Opt-in VK_SPACE in Full-Width cycles multi-page Associated Phrases without emitting U+3000");
+            s47->setFullWidthMode(false);
+            s47->clearComposition();
+
+            // Single-page Associated popup: real built-in head `丈` (8 tails -> 1 page) must dismiss + pass Space through!
+            auto triggerZhangAssoc = [&]() -> KeyKeyStepResult {
+                s47->clearComposition();
+                s47->handleVirtualKey('J', 0, plain47, false, false, false);
+                s47->handleVirtualKey('E', 0, plain47, false, false, false);
+                s47->handleVirtualKey('U', 0, plain47, false, false, false);
+                s47->handleVirtualKey('N', 0, plain47, false, false, false);
+                auto snap = s47->handleVirtualKey('G', 0, plain47, false, false, false);
+                for (size_t guard = 0; guard < 12; ++guard) {
+                    for (size_t i = 0; i < snap.candidates.size() && i < 9; ++i) {
+                        if (snap.candidates[i] == L"\u4E08") {
+                            return s47->handleVirtualKey(static_cast<UINT>('1' + i), 0, plain47, false, false, false);
+                        }
+                    }
+                    if (snap.currentPage + 1 >= snap.pageCount) break;
+                    snap = s47->handleVirtualKey(VK_NEXT, 0, plain47, false, false, false);
+                }
+                return KeyKeyStepResult{};
+            };
+            auto assocSingle = triggerZhangAssoc();
+            Expect(assocSingle.committedText == L"\u4E08" && assocSingle.candidateVisible && assocSingle.pageCount == 1,
+                   "Section 47a: Committing 丈 opens 1-page built-in Associated Phrases popup");
+            auto spSingleTest = s47->handleVirtualKey(VK_SPACE, 0, plain47, false, true, false);
+            Expect(!spSingleTest.handled && spSingleTest.stateChanged && !spSingleTest.candidateVisible,
+                   "Section 47a: Single-page Associated popup dismisses & passes VK_SPACE through even when opted in");
+
+            // 47b. ShowCantonesePronunciation (default false vs opt-in true on real cooked KLM)
+            auto typeCanto47 = [&](const std::string& seq) -> KeyKeyStepResult {
+                s47->clearComposition();
+                KeyKeyStepResult last;
+                for (char ch : seq) {
+                    last = s47->handleOVKey(static_cast<uint32_t>(static_cast<unsigned char>(ch)), 0);
+                }
+                return last;
+            };
+            auto findAnn = [](const KeyKeyStepResult& res, const std::wstring& cand) -> std::wstring {
+                for (size_t i = 0; i < res.candidates.size() && i < res.candidateAnnotations.size(); ++i) {
+                    if (res.candidates[i] == cand) return res.candidateAnnotations[i];
+                }
+                return L"";
+            };
+
+            auto rOff = typeCanto47("heunggong");
+            Expect(rOff.candidateVisible && rOff.candidateAnnotations.empty(),
+                   "Section 47b: Default ShowCantonesePronunciation=false leaves candidateAnnotations empty");
+
+            writeGeneral47(false, true);
+            writeCanto47("NewYale", true);
+            rt47.checkAndReloadConfigIfNeeded(true);
+
+            auto rHk = typeCanto47("heunggong");
+            Expect(findAnn(rHk, L"\u9999\u6E2F") == L"hoeng1 gong2",
+                   "Section 47b: `heunggong` annotates 香港 as canonical Jyutping `hoeng1 gong2`");
+
+            auto rAabaAma = typeCanto47("aabaaamaa");
+            Expect(findAnn(rAabaAma, L"\u963F\u7238\u963F\u5ABD") == L"aa3 baa4 aa3 maa1",
+                   "Section 47b: `aabaaamaa` honors @CP: compound changed tone 阿爸阿媽 -> `aa3 baa4 aa3 maa1`");
+
+            auto rHaang = typeCanto47("haang");
+            Expect(findAnn(rHaang, L"\u884C") == L"haang4",
+                   "Section 47b: Homograph `行` under `haang` resolves to `haang4`");
+
+            auto rHong = typeCanto47("hong");
+            Expect(findAnn(rHong, L"\u884C") == L"hong4",
+                   "Section 47b: Homograph `行` under `hong` resolves to `hong4`");
+
+            // Coexistence with EnableEnglishTranslation (`extra_en` still carries `· 英譯` alongside Jyutping choices).
+            auto rApple = typeCanto47("apple");
+            bool sawEnAnn = false;
+            for (const auto& a : rApple.candidateAnnotations) {
+                if (a.find(L"\u82F1\u8B6F") != std::wstring::npos) {
+                    sawEnAnn = true;
+                    break;
+                }
+            }
+            Expect(rApple.candidateVisible && sawEnAnn &&
+                       rApple.candidateAnnotations.size() == rApple.candidates.size(),
+                   "Section 47b: ShowCantonesePronunciation coexists with EnableEnglishTranslation annotations");
+
+            s47->deactivate();
+        }
+        std::filesystem::remove_all(u47, ec);
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {

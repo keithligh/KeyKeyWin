@@ -174,6 +174,7 @@ struct SmartCantoneseConfig {
     shift_key_always_commit_uppercase: bool,
     use_dynamic_frequency: bool,
     allow_numeric_tone_input: bool,
+    show_cantonese_pronunciation: bool,
     use_override_table: String,
 }
 
@@ -194,6 +195,7 @@ impl Default for SmartCantoneseConfig {
             shift_key_always_commit_uppercase: true,
             use_dynamic_frequency: true,
             allow_numeric_tone_input: false,
+            show_cantonese_pronunciation: false,
             use_override_table: String::new(),
         }
     }
@@ -1110,6 +1112,12 @@ impl EngineRuntime {
         )
     }
 
+    pub fn associated_phrase_space_pages(&self) -> bool {
+        self.loader_plist
+            .root()
+            .get_bool("AssociatedPhraseSpacePages", false)
+    }
+
     fn load_custom_associated_phrases_file(path: &Path) -> CustomAssocFileLoad {
         let meta = match fs::metadata(path) {
             Ok(m) => m,
@@ -1586,6 +1594,8 @@ impl EngineRuntime {
                 root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
             cfg.use_dynamic_frequency = root.get_bool("UseDynamicFrequency", true);
             cfg.allow_numeric_tone_input = root.get_bool("AllowNumericToneInput", false);
+            cfg.show_cantonese_pronunciation =
+                root.get_bool("ShowCantonesePronunciation", false);
             if let Some(ov) = root.get_str("UseOverrideTable") {
                 cfg.use_override_table = ov.trim().to_string();
             }
@@ -2836,6 +2846,7 @@ enum CandidateState {
     Smart(Vec<CandidateChoice>),
     Cantonese {
         choices: Vec<CantoneseCandidateChoice>,
+        annotations: Vec<String>,
         focused: bool,
         extra_en: Vec<(String, String)>,
     },
@@ -2914,12 +2925,21 @@ impl CandidateState {
     fn all_annotations(&self) -> Vec<String> {
         match self {
             Self::Cantonese {
-                choices, extra_en, ..
+                choices,
+                annotations,
+                extra_en,
+                ..
             } => {
-                if extra_en.is_empty() {
+                let has_choice_ann =
+                    annotations.len() == choices.len() && annotations.iter().any(|a| !a.is_empty());
+                if !has_choice_ann && extra_en.is_empty() {
                     Vec::new()
                 } else {
-                    let mut v = vec![String::new(); choices.len()];
+                    let mut v = if has_choice_ann {
+                        annotations.clone()
+                    } else {
+                        vec![String::new(); choices.len()]
+                    };
                     v.extend(extra_en.iter().map(|(_, a)| a.clone()));
                     v
                 }
@@ -3826,6 +3846,12 @@ impl EngineSession {
                             && !alt
                             && !shift
                             && matches!(key_code, KEY_LEFT | KEY_RIGHT))
+                        || (key_code == KEY_SPACE
+                            && !ctrl
+                            && !alt
+                            && !shift
+                            && rt.associated_phrase_space_pages()
+                            && self.page_count() > 1)
                     {
                         return true;
                     }
@@ -5417,6 +5443,18 @@ impl EngineSession {
                     self.state_changed = true;
                     return Some(true);
                 }
+                KEY_SPACE
+                    if !ctrl
+                        && !alt
+                        && !shift
+                        && rt.associated_phrase_space_pages()
+                        && pc > 1 =>
+                {
+                    self.cand_page = (self.cand_page + 1) % pc;
+                    self.cand_highlight = 0;
+                    self.state_changed = true;
+                    return Some(true);
+                }
                 _ => {}
             }
             if shift && !ctrl && !alt && (33..=126).contains(&key_code) {
@@ -6272,14 +6310,30 @@ impl EngineSession {
             return;
         }
         let cfg = rt.smart_cantonese_config();
+        let annotations = Self::build_cantonese_annotations(rt, &cfg, &choices);
         self.candidates = CandidateState::Cantonese {
             choices,
+            annotations,
             focused,
             extra_en,
         };
         self.cand_sel_keys = cfg.selection_keys;
         self.cand_page = 0;
         self.cand_highlight = 0;
+    }
+
+    fn build_cantonese_annotations(
+        rt: &EngineRuntime,
+        cfg: &SmartCantoneseConfig,
+        choices: &[CantoneseCandidateChoice],
+    ) -> Vec<String> {
+        if !cfg.show_cantonese_pronunciation || choices.is_empty() {
+            return Vec::new();
+        }
+        choices
+            .iter()
+            .map(|c| crate::cantonese::format_cantonese_candidate_jyutping(&rt.lexicon, c))
+            .collect()
     }
 
     fn handle_cantonese_candidate_panel_key(
@@ -7018,6 +7072,7 @@ impl EngineSession {
                 choices,
                 focused,
                 extra_en,
+                ..
             } => {
                 let was_focused = *focused;
                 let kept_extra_en = extra_en.clone();
@@ -7086,8 +7141,11 @@ impl EngineSession {
                 if new_choices.is_empty() && kept_extra_en.is_empty() {
                     self.close_candidates();
                 } else {
+                    let cfg = rt.smart_cantonese_config();
+                    let new_annotations = Self::build_cantonese_annotations(rt, &cfg, &new_choices);
                     self.candidates = CandidateState::Cantonese {
                         choices: new_choices,
+                        annotations: new_annotations,
                         focused: was_focused,
                         extra_en: kept_extra_en,
                     };
@@ -20301,6 +20359,320 @@ abc 乙
             !rt.appearance_settings().toggle_full_width_with_shift_space,
             "explicit ToggleFullWidthWithShiftSpace=false must reload cleanly"
         );
+
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v114_associated_phrase_space_pages_and_single_page_passthrough() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_test_v114_assoc_space_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let simplex_cin = CinTable::parse_str(
+            "Generic-simplex-cin",
+            "%gen_inp\n%ename Quick\n%cname 速成三代\n%selkey 123456789\n%keyname begin\nn 弓\nl 中\nh 竹\ni 戈\n%keyname end\n%chardef begin\nnl 心\nnl 陣\nhi 龍\nhi 凡\n%chardef end\n",
+        )
+        .unwrap();
+
+        let mut assoc: BTreeMap<String, String> = BTreeMap::new();
+        // Multi-page head (> 9 tails => 2 pages of 9 + 3 = 12).
+        assoc.insert(
+            "心".into(),
+            "情,理,態,願,得,意,思,聲,動,跳,臟,血".into(),
+        );
+        // Single-page head (<= 9 tails => 1 page of 2).
+        assoc.insert("龍".into(), "年,船".into());
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.1.4-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc,
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![simplex_cin],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        let plist_path = user_dir.join("com.keykeywin.KeyKey.plist");
+        fs::write(
+            &plist_path,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\n\
+               <key>PrimaryInputMethod</key><string>Generic-simplex-cin</string>\n\
+               <key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n\
+             </dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt =
+            EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        assert!(
+            !rt.associated_phrase_space_pages(),
+            "AssociatedPhraseSpacePages must default to false"
+        );
+
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+
+        let trigger_heart = |sess: &mut EngineSession, rt: &mut EngineRuntime| {
+            sess.clear();
+            sess.handle_ov_key(rt, b'n' as u32, 0, "");
+            sess.handle_ov_key(rt, b'l' as u32, 0, "");
+            sess.handle_ov_key(rt, b'1' as u32, 0, "")
+        };
+        let trigger_dragon = |sess: &mut EngineSession, rt: &mut EngineRuntime| {
+            sess.clear();
+            sess.handle_ov_key(rt, b'h' as u32, 0, "");
+            sess.handle_ov_key(rt, b'i' as u32, 0, "");
+            sess.handle_ov_key(rt, b'1' as u32, 0, "")
+        };
+
+        // 1. Default false: bare Space on multi-page Associated popup dismisses and passes through,
+        //    with exact test_ov_key == handle_ov_key.handled bijection.
+        let s0 = trigger_heart(&mut sess, &mut rt);
+        assert_eq!(s0.committed_text, "心");
+        assert!(s0.candidate_visible && s0.page_count == 2 && s0.current_page == 0);
+        let test_default = sess.test_ov_key(&mut rt, KEY_SPACE, 0);
+        let res_default = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(test_default, res_default.handled);
+        assert!(!res_default.handled, "default false must pass Space through");
+        assert!(!res_default.candidate_visible, "default false must dismiss Associated popup");
+
+        // 2. Opt-in true: bare Space on multi-page popup cycles 0 -> 1 -> 0; Shift+Space does not hijack.
+        fs::write(
+            &plist_path,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\n\
+               <key>PrimaryInputMethod</key><string>Generic-simplex-cin</string>\n\
+               <key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n\
+               <key>AssociatedPhraseSpacePages</key><string>true</string>\n\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, true));
+        assert!(rt.associated_phrase_space_pages());
+
+        let s1 = trigger_heart(&mut sess, &mut rt);
+        assert!(s1.candidate_visible && s1.page_count == 2 && s1.current_page == 0);
+        let test_p1 = sess.test_ov_key(&mut rt, KEY_SPACE, 0);
+        let res_p1 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(test_p1, res_p1.handled);
+        assert!(res_p1.handled && res_p1.candidate_visible && res_p1.current_page == 1);
+        assert_eq!(res_p1.candidates[0], "跳");
+
+        let test_wrap = sess.test_ov_key(&mut rt, KEY_SPACE, 0);
+        let res_wrap = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(test_wrap, res_wrap.handled);
+        assert!(res_wrap.handled && res_wrap.candidate_visible && res_wrap.current_page == 0);
+        assert_eq!(res_wrap.candidates[0], "情");
+
+        // Shift+Space must NOT be treated as Space page-cycling.
+        assert!(!sess.test_ov_key(&mut rt, KEY_SPACE, MOD_SHIFT));
+        let res_shift = sess.handle_ov_key(&mut rt, KEY_SPACE, MOD_SHIFT, "");
+        assert!(!res_shift.handled && !res_shift.candidate_visible);
+
+        // 3. Opt-in true on single-page popup (`page_count == 1`): dismisses and passes Space through
+        //    so typing a normal space is never trapped.
+        let s_single = trigger_dragon(&mut sess, &mut rt);
+        assert_eq!(s_single.committed_text, "龍");
+        assert!(s_single.candidate_visible && s_single.page_count == 1);
+        let test_single = sess.test_ov_key(&mut rt, KEY_SPACE, 0);
+        let res_single = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(test_single, res_single.handled);
+        assert!(
+            !res_single.handled && !res_single.candidate_visible,
+            "single-page Associated popup must dismiss and pass Space through even when AssociatedPhraseSpacePages=true"
+        );
+
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v114_cantonese_inline_jyutping_annotations_extra_en_and_delete() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_test_v114_canto_jyutping_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert(
+            "@C:haang".into(),
+            vec![("行".into(), -2.0, 0.0), ("坑".into(), -3.0, 0.0)],
+        );
+        unigrams.insert(
+            "@C:hong".into(),
+            vec![("行".into(), -2.0, 0.0), ("康".into(), -3.0, 0.0)],
+        );
+        unigrams.insert("@C:aa".into(), vec![("阿".into(), -2.5, 0.0)]);
+        unigrams.insert("@C:baa".into(), vec![("爸".into(), -2.5, 0.0)]);
+        unigrams.insert("@C:aa-baa".into(), vec![("阿爸".into(), -1.5, 0.0)]);
+        unigrams.insert("@CR:行".into(), vec![("haang4 hong4".into(), -1.0, 0.0)]);
+        unigrams.insert("@CR:坑".into(), vec![("haang1".into(), -1.0, 0.0)]);
+        unigrams.insert("@CR:康".into(), vec![("hong1".into(), -1.0, 0.0)]);
+        unigrams.insert("@CR:阿".into(), vec![("aa3".into(), -1.0, 0.0)]);
+        unigrams.insert("@CR:爸".into(), vec![("baa1".into(), -1.0, 0.0)]);
+        unigrams.insert("@CP:aa-baa".into(), vec![("阿爸:34".into(), -1.0, 0.0)]);
+        // English translation entry sharing raw ASCII `hong` to test `extra_en` coexistence.
+        unigrams.insert("@E:hong".into(), vec![("香港公司".into(), -1.0, 0.0)]);
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.1.4-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: Vec::new(),
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        let general_plist = user_dir.join("com.keykeywin.KeyKey.plist");
+        fs::write(
+            &general_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\n\
+               <key>PrimaryInputMethod</key><string>SmartCantonese</string>\n\
+               <key>EnableEnglishTranslation</key><string>true</string>\n\
+             </dict></plist>\n",
+        )
+        .unwrap();
+
+        let canto_plist = user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist");
+        fs::write(
+            &canto_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\n\
+               <key>RomanizationScheme</key><string>Jyutping</string>\n\
+             </dict></plist>\n",
+        )
+        .unwrap();
+
+        let mut rt =
+            EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string()).unwrap();
+        assert!(
+            !rt.smart_cantonese_config().show_cantonese_pronunciation,
+            "ShowCantonesePronunciation must default to false"
+        );
+
+        // 1. Default false: Cantonese choices carry empty annotations (only extra_en annotated if present).
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+        for ch in "haang".chars() {
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        let snap_off = sess.snapshot(&rt, true);
+        assert!(snap_off.candidate_visible);
+        assert!(
+            snap_off.candidate_annotations.is_empty(),
+            "default false must not attach Jyutping annotations, got {:?}",
+            snap_off.candidate_annotations
+        );
+
+        // 2. Enable ShowCantonesePronunciation=true: homograph `行` resolves to `haang4` on `haang`,
+        //    and `hong4` on `hong` alongside `extra_en` (`hong · 英譯`).
+        fs::write(
+            &canto_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\n\
+               <key>RomanizationScheme</key><string>Jyutping</string>\n\
+               <key>ShowCantonesePronunciation</key><string>true</string>\n\
+             </dict></plist>\n",
+        )
+        .unwrap();
+        assert!(rt.check_and_reload_config_if_needed(true, true));
+        assert!(rt.smart_cantonese_config().show_cantonese_pronunciation);
+
+        sess.clear();
+        for ch in "haang".chars() {
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        let snap_haang = sess.snapshot(&rt, true);
+        assert_eq!(snap_haang.candidates.len(), snap_haang.candidate_annotations.len());
+        let idx_hang = snap_haang
+            .candidates
+            .iter()
+            .position(|c| c == "行")
+            .expect("`haang` must list `行`");
+        assert_eq!(snap_haang.candidate_annotations[idx_hang], "haang4");
+
+        // 3. Compound changed-tone `@CP:` (`aabaa` -> `阿爸` annotated `aa3 baa4`).
+        sess.clear();
+        for ch in "aabaa".chars() {
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        let snap_aaba = sess.snapshot(&rt, true);
+        let idx_aaba = snap_aaba
+            .candidates
+            .iter()
+            .position(|c| c == "阿爸")
+            .expect("`aabaa` must list `阿爸`");
+        assert_eq!(snap_aaba.candidate_annotations[idx_aaba], "aa3 baa4");
+
+        // 4. Coexistence with `extra_en` AND preservation across `Ctrl+Backspace` candidate exclusion.
+        sess.clear();
+        for ch in "hong".chars() {
+            sess.handle_ov_key(&mut rt, ch as u32, 0, "");
+        }
+        let snap_hong = sess.snapshot(&rt, true);
+        assert_eq!(snap_hong.candidates.len(), snap_hong.candidate_annotations.len());
+        let idx_hong_char = snap_hong
+            .candidates
+            .iter()
+            .position(|c| c == "行")
+            .expect("`hong` must list `行`");
+        assert_eq!(snap_hong.candidate_annotations[idx_hong_char], "hong4");
+        let idx_en = snap_hong
+            .candidates
+            .iter()
+            .position(|c| c == "香港公司")
+            .expect("`hong` must list English translation `香港公司`");
+        assert_eq!(snap_hong.candidate_annotations[idx_en], "hong · 英譯");
+
+        // Exclude highlighted #1 (`行`) via `Ctrl+Backspace` and verify annotations rebuild cleanly!
+        let snap_after_del = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, MOD_CTRL, "");
+        assert!(snap_after_del.handled && snap_after_del.candidate_visible);
+        assert_eq!(
+            snap_after_del.candidates.len(),
+            snap_after_del.candidate_annotations.len(),
+            "annotations must stay length-aligned after candidate exclusion"
+        );
+        let idx_kang = snap_after_del
+            .candidates
+            .iter()
+            .position(|c| c == "康")
+            .expect("`康` must remain after excluding `行`");
+        assert_eq!(snap_after_del.candidate_annotations[idx_kang], "hong1");
+        let idx_en2 = snap_after_del
+            .candidates
+            .iter()
+            .position(|c| c == "香港公司")
+            .expect("`extra_en` must remain after excluding `行`");
+        assert_eq!(snap_after_del.candidate_annotations[idx_en2], "hong · 英譯");
 
         drop(rt);
         let _ = fs::remove_dir_all(&root);
