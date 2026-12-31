@@ -4,6 +4,35 @@ if(POLICY CMP0091)
 endif()
 project(KeyKeyWin VERSION 1.1.4 LANGUAGES CXX)
 
+# Single Source of Truth for build-time version metadata across C++ RC, C# assemblies, and manifests.
+set(KEYKEY_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${KEYKEY_GENERATED_DIR}")
+configure_file(
+    "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyVersion.h.in"
+    "${KEYKEY_GENERATED_DIR}/KeyKeyVersion.h"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyVersionInfo.g.cs.in"
+    "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.manifest.in"
+    "${KEYKEY_GENERATED_DIR}/KeyKeyUIHost.manifest"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_SOURCE_DIR}/WindowsModern/Preferences/app.manifest.in"
+    "${KEYKEY_GENERATED_DIR}/KeyKeyPreferences.app.manifest"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_SOURCE_DIR}/WindowsModern/Installer/app.manifest.in"
+    "${KEYKEY_GENERATED_DIR}/KeyKeyInstaller.app.manifest"
+    @ONLY
+)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -145,11 +174,16 @@ endif()
 # ---------------------------------------------------------------------------
 # 3. User Phrase C-ABI DLL (KeyKeyPhraseHelper.dll) for KeyKeyPreferences.exe
 # ---------------------------------------------------------------------------
+set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
+    PROPERTIES OBJECT_DEPENDS "${KEYKEY_GENERATED_DIR}/KeyKeyVersion.h"
+)
 add_library(KeyKeyPhraseHelper SHARED
     $<TARGET_OBJECTS:KeyKeyPhraseBridgeObj>
     "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.def"
     "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
 )
+target_include_directories(KeyKeyPhraseHelper PRIVATE "${KEYKEY_GENERATED_DIR}")
 target_link_libraries(KeyKeyPhraseHelper PRIVATE KeyKeyCore)
 if(MSVC)
     target_link_options(KeyKeyPhraseHelper PRIVATE /RELEASE)
@@ -160,7 +194,7 @@ endif()
 # ---------------------------------------------------------------------------
 set_source_files_properties(
     "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyTSF.rc"
-    PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
+    PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico;${KEYKEY_GENERATED_DIR}/KeyKeyVersion.h"
 )
 add_library(KeyKeyTSF SHARED
     "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/ComServer.cpp"
@@ -183,7 +217,10 @@ add_library(KeyKeyTSF SHARED
 set_target_properties(KeyKeyTSF PROPERTIES
     OUTPUT_NAME "KeyKeyTSF${KEYKEY_ARCH_SUFFIX}"
 )
-target_include_directories(KeyKeyTSF PRIVATE "${CMAKE_SOURCE_DIR}/WindowsModern/TSF")
+target_include_directories(KeyKeyTSF PRIVATE
+    "${CMAKE_SOURCE_DIR}/WindowsModern/TSF"
+    "${KEYKEY_GENERATED_DIR}"
+)
 target_link_libraries(KeyKeyTSF PRIVATE
     KeyKeyCore
     ole32
@@ -259,16 +296,18 @@ if(KEYKEY_IS_X64)
                 /optimize+
                 /utf8output
                 ${KEYKEY_CSC_DETERMINISTIC_FLAG}
-                "/win32manifest:${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.manifest"
+                "/win32manifest:${KEYKEY_GENERATED_DIR}/KeyKeyUIHost.manifest"
                 "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "/out:${UIHOST_OUT_EXE}"
                 /r:System.dll
+                "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
                 "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cs"
             ${KEYKEY_STAMP_UIHOST_CMD}
             DEPENDS
                 KeyKeyTSF
                 "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
-                "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.manifest"
+                "${KEYKEY_GENERATED_DIR}/KeyKeyUIHost.manifest"
+                "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
                 "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cs"
             COMMENT "Compiling KeyKeyUIHost.exe (.NET Framework 4.8 launcher -> KeyKeyTSF64.dll!KeyKeyRunUiHostW)"
             VERBATIM
@@ -284,7 +323,7 @@ if(KEYKEY_IS_X64)
                 /optimize+
                 /utf8output
                 ${KEYKEY_CSC_DETERMINISTIC_FLAG}
-                "/win32manifest:${PREF_SRC_DIR}/app.manifest"
+                "/win32manifest:${KEYKEY_GENERATED_DIR}/KeyKeyPreferences.app.manifest"
                 "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "/resource:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico,KeyKey.ico"
                 "/out:${PREF_OUT_EXE}"
@@ -293,6 +332,7 @@ if(KEYKEY_IS_X64)
                 /r:System.Runtime.Serialization.dll
                 /r:System.Windows.Forms.dll
                 /r:System.Xml.dll
+                "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
                 "${PREF_SRC_DIR}/Program.cs"
                 "${PREF_SRC_DIR}/PlistStore.cs"
                 "${PREF_SRC_DIR}/PhraseNative.cs"
@@ -300,11 +340,13 @@ if(KEYKEY_IS_X64)
                 "${PREF_SRC_DIR}/WinFormsDpiHelper.cs"
                 "${PREF_SRC_DIR}/UpdateChecker.cs"
                 "${PREF_SRC_DIR}/PreferencesForm.cs"
+                "${PREF_SRC_DIR}/PreferencesForm.SelfTest.cs"
             ${KEYKEY_STAMP_PREF_CMD}
             DEPENDS
                 KeyKeyPhraseHelper
                 "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
-                "${PREF_SRC_DIR}/app.manifest"
+                "${KEYKEY_GENERATED_DIR}/KeyKeyPreferences.app.manifest"
+                "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
                 "${PREF_SRC_DIR}/Program.cs"
                 "${PREF_SRC_DIR}/PlistStore.cs"
                 "${PREF_SRC_DIR}/PhraseNative.cs"
@@ -312,6 +354,7 @@ if(KEYKEY_IS_X64)
                 "${PREF_SRC_DIR}/WinFormsDpiHelper.cs"
                 "${PREF_SRC_DIR}/UpdateChecker.cs"
                 "${PREF_SRC_DIR}/PreferencesForm.cs"
+                "${PREF_SRC_DIR}/PreferencesForm.SelfTest.cs"
             COMMENT "Compiling KeyKeyPreferences.exe (.NET Framework 4.8, Per-Monitor DPI V2)"
             VERBATIM
         )
@@ -328,13 +371,14 @@ if(KEYKEY_IS_X64)
                 /optimize+
                 /utf8output
                 ${KEYKEY_CSC_DETERMINISTIC_FLAG}
-                "/win32manifest:${INST_SRC_DIR}/app.manifest"
+                "/win32manifest:${KEYKEY_GENERATED_DIR}/KeyKeyInstaller.app.manifest"
                 "/win32icon:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
                 "/resource:${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico,KeyKey.ico"
                 "/out:${UNINST_OUT_EXE}"
                 /r:System.dll
                 /r:System.Drawing.dll
                 /r:System.Windows.Forms.dll
+                "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
                 "${INST_SRC_DIR}/KeyKeyUninstall.cs"
                 "${INST_SRC_DIR}/TsfHotSwapInterop.cs"
                 "${PREF_SRC_DIR}/WinFormsDpiHelper.cs"
@@ -342,7 +386,8 @@ if(KEYKEY_IS_X64)
             DEPENDS
                 KeyKeyPhraseHelper
                 "${CMAKE_SOURCE_DIR}/WindowsModern/Resources/KeyKey.ico"
-                "${INST_SRC_DIR}/app.manifest"
+                "${KEYKEY_GENERATED_DIR}/KeyKeyInstaller.app.manifest"
+                "${KEYKEY_GENERATED_DIR}/KeyKeyVersionInfo.g.cs"
                 "${INST_SRC_DIR}/KeyKeyUninstall.cs"
                 "${INST_SRC_DIR}/TsfHotSwapInterop.cs"
                 "${PREF_SRC_DIR}/WinFormsDpiHelper.cs"

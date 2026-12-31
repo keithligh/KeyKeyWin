@@ -36,7 +36,30 @@ if ([IntPtr]::Size -eq 4) {
     }
 }
 
-$installDisplayVersion = "1.1.4"
+function Resolve-KeyKeyDisplayVersion {
+    param([string]$BaseDir = $PSScriptRoot)
+    foreach ($candidate in @("KeyKeyTSF64.dll", "KeyKeyPreferences.exe", "KeyKeyUninstall.exe")) {
+        $p = Join-Path $BaseDir $candidate
+        if (Test-Path -LiteralPath $p) {
+            try {
+                $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p)
+                if ($vi) {
+                    if (-not [string]::IsNullOrWhiteSpace($vi.ProductVersion) -and
+                        $vi.ProductVersion -match '^(\d+\.\d+\.\d+)\b') {
+                        return $Matches[1]
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($vi.FileVersion) -and
+                        $vi.FileVersion -match '^(\d+\.\d+\.\d+)(?:\.\d+)?$') {
+                        return $Matches[1]
+                    }
+                }
+            } catch { }
+        }
+    }
+    throw "Unable to resolve KeyKeyWin display version from staged binaries in '$BaseDir'."
+}
+
+$installDisplayVersion = Resolve-KeyKeyDisplayVersion -BaseDir $PSScriptRoot
 $tipClsid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C101}"
 $tipProfileGuid = "{B87C6A12-3D49-4B7E-9A51-7F2B4E91C102}"
 $tipId = "0404:$tipClsid$tipProfileGuid"

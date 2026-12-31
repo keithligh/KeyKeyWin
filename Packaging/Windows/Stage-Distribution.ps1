@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Assembles the self-contained Windows 11 portable bundle (dist\KeyKeyWin), single-file GUI
-    installer (dist\KeyKeyWin-Setup-1.1.4.exe), portable zip, and SHA256SUMS.txt.
+    installer (dist\KeyKeyWin-Setup-<ver>.exe), portable zip, and SHA256SUMS.txt.
 #>
 [CmdletBinding()]
 param(
@@ -10,13 +10,22 @@ param(
     [string]$BuildX86 = "",
     [string]$DataDir = "",
     [string]$OutDir = "",
-    [string]$ReleaseVersion = "1.1.4"
+    [string]$ReleaseVersion = "",
+    [switch]$SkipStagedSelfTests
 )
 
 $ErrorActionPreference = "Stop"
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $RepoRoot) { $RepoRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path }
+
+if ([string]::IsNullOrWhiteSpace($ReleaseVersion)) {
+    $cmakeTxt = Get-Content -LiteralPath (Join-Path $RepoRoot "CMakeLists.txt") -Raw -Encoding UTF8
+    if ($cmakeTxt -notmatch 'project\(KeyKeyWin VERSION (\d+\.\d+\.\d+)\s') {
+        throw "Unable to parse KeyKeyWin project version from CMakeLists.txt"
+    }
+    $ReleaseVersion = $Matches[1]
+}
 
 if (-not $BuildX64) { $BuildX64 = Join-Path $RepoRoot "build-x64" }
 if (-not $BuildX86) { $BuildX86 = Join-Path $RepoRoot "build-x86" }
@@ -29,6 +38,9 @@ $OutDir = [System.IO.Path]::GetFullPath($OutDir).TrimEnd('\', '/')
 
 $distRoot = Split-Path -Parent $OutDir
 
+$genVerCs = Join-Path $BuildX64 "generated\KeyKeyVersionInfo.g.cs"
+$genInstManifest = Join-Path $BuildX64 "generated\KeyKeyInstaller.app.manifest"
+
 $requiredFiles = @(
     (Join-Path $BuildX64 "KeyKeyTSF64.dll"),
     (Join-Path $BuildX86 "KeyKeyTSF32.dll"),
@@ -36,6 +48,8 @@ $requiredFiles = @(
     (Join-Path $BuildX64 "KeyKeyPreferences.exe"),
     (Join-Path $BuildX64 "KeyKeyUIHost.exe"),
     (Join-Path $BuildX64 "KeyKeyUninstall.exe"),
+    $genVerCs,
+    $genInstManifest,
     (Join-Path $DataDir  "Databases\KeyKeyLexicon.klm"),
     (Join-Path $RepoRoot "DataTables\Relaxhk.cin"),
     (Join-Path $RepoRoot "DataTables\NewYale.cin"),
@@ -54,29 +68,15 @@ foreach ($f in $requiredFiles) {
     }
 }
 
-# SSOT version consistency gate: fail staging if ANY of the 21 version owners or sync ledgers drifts from $ReleaseVersion.
+# SSOT version consistency gate: verify the 6 canonical source/doc owners + generated CMake metadata.
+# All C++ RC, C# assemblies, manifests, and Install-KeyKeyWin.ps1 derive from CMakeLists.txt at build time
+# and are verified below against compiled PE FileVersionInfo (zero manual 21-file churn or forced KLM recook).
 $verEsc = [regex]::Escape($ReleaseVersion)
-$verCommaEsc = [regex]::Escape((($ReleaseVersion -replace '\.', ',') + ",0"))
 $verChecks = @(
     @{ Path = "CMakeLists.txt";                               Pattern = "project\(KeyKeyWin VERSION $verEsc " },
     @{ Path = "EngineRust\Cargo.toml";                        Pattern = "(?m)^version\s*=\s*""$verEsc""" },
     @{ Path = "EngineRust\Cargo.lock";                        Pattern = "name\s*=\s*""keykey_engine""\r?\nversion\s*=\s*""$verEsc""" },
-    @{ Path = "EngineRust\src\bin\cooker.rs";                 Pattern = """$verEsc-win11-2026""" },
-    @{ Path = "EngineRust\src\klm.rs";                        Pattern = "String::from\(""$verEsc-win11""\)" },
-    @{ Path = "Tools\BuildDatabase.py";                       Pattern = "default=""$verEsc-win11-2026""" },
-    @{ Path = "Packaging\Windows\Install-KeyKeyWin.ps1";      Pattern = '\$installDisplayVersion\s*=\s*"' + $verEsc + '"' },
-    @{ Path = "Packaging\Windows\Stage-Distribution.ps1";     Pattern = "\[string\]\`$ReleaseVersion\s*=\s*""$verEsc""" },
     @{ Path = "Packaging\Windows\ReleaseNotes.md";            Pattern = "(?m)^## KeyKey for Windows 11 v$verEsc\r?$[\s\S]*^### \u7E41\u9AD4\u4E2D\u6587\r?$[\s\S]*^### English\r?$[\s\S]*KeyKeyWin-Setup-$verEsc\.exe[\s\S]*KeyKeyWin-Portable-$verEsc-win11\.zip" },
-    @{ Path = "WindowsModern\Core\KeyKeyPhraseHelper.rc";     Pattern = "FILEVERSION $verCommaEsc[\s\S]*PRODUCTVERSION $verCommaEsc[\s\S]*""FileVersion"",\s*""$verEsc\.0""[\s\S]*""ProductVersion"",\s*""$verEsc-win11-2026""" },
-    @{ Path = "WindowsModern\TSF\KeyKeyTSF.rc";               Pattern = "FILEVERSION $verCommaEsc[\s\S]*PRODUCTVERSION $verCommaEsc[\s\S]*""FileVersion"",\s*""$verEsc\.0""[\s\S]*""ProductVersion"",\s*""$verEsc-win11-2026""" },
-    @{ Path = "WindowsModern\TSF\KeyKeyUIHost.cs";            Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)" },
-    @{ Path = "WindowsModern\TSF\KeyKeyUIHost.manifest";      Pattern = "assemblyIdentity\s+version=""$verEsc\.0""" },
-    @{ Path = "WindowsModern\Installer\KeyKeySetup.cs";       Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)[\s\S]*const string ReleaseVersion\s*=\s*""$verEsc""" },
-    @{ Path = "WindowsModern\Installer\KeyKeyUninstall.cs";   Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)" },
-    @{ Path = "WindowsModern\Installer\app.manifest";         Pattern = "assemblyIdentity\s+version=""$verEsc\.0""" },
-    @{ Path = "WindowsModern\Preferences\Program.cs";         Pattern = "AssemblyVersion\(""$verEsc\.0""\)[\s\S]*AssemblyFileVersion\(""$verEsc\.0""\)[\s\S]*AssemblyInformationalVersion\(""$verEsc-win11-2026""\)" },
-    @{ Path = "WindowsModern\Preferences\app.manifest";       Pattern = "assemblyIdentity\s+version=""$verEsc\.0""" },
-    @{ Path = "WindowsModern\Preferences\PreferencesForm.cs"; Pattern = "Text\s*=\s*""KeyKey  $verEsc""" },
     @{ Path = "docs\CROSS_PLATFORM_SYNC.md";                  Pattern = "(?m)^## v$verEsc \(\d{4}-\d{2}-\d{2}\)\r?$" },
     @{ Path = "docs\assets\badge-release.svg";                Pattern = "aria-label=""Release: v$verEsc""[\s\S]*<title>Release: v$verEsc</title>[\s\S]*>v$verEsc</text>" }
 )
@@ -86,6 +86,14 @@ foreach ($vc in $verChecks) {
     if ($txt -notmatch $vc.Pattern) {
         throw "SSOT version mismatch in '$($vc.Path)': expected ReleaseVersion '$ReleaseVersion' matching /$($vc.Pattern)/"
     }
+}
+$genVerCsTxt = Get-Content -LiteralPath $genVerCs -Raw -Encoding UTF8
+if ($genVerCsTxt -notmatch "ReleaseVersion\s*=\s*""$verEsc""") {
+    throw "Generated '$genVerCs' is stale (expected ReleaseVersion '$ReleaseVersion'). Re-run Build-KeyKeyWin.bat x64."
+}
+$genInstManifestTxt = Get-Content -LiteralPath $genInstManifest -Raw -Encoding UTF8
+if ($genInstManifestTxt -notmatch "assemblyIdentity\s+version=""$verEsc\.0""") {
+    throw "Generated '$genInstManifest' is stale (expected version '$ReleaseVersion.0'). Re-run Build-KeyKeyWin.bat x64."
 }
 $releaseNotesTxt = Get-Content -LiteralPath (Join-Path $scriptDir "ReleaseNotes.md") -Raw -Encoding UTF8
 if ($releaseNotesTxt.IndexOf([char]0x2014) -ge 0) {
@@ -211,7 +219,7 @@ if ($cscExe -match 'Roslyn') {
     $cscArgs += "/deterministic"
 }
 $cscArgs += @(
-    "/win32manifest:$instSrc\app.manifest",
+    "/win32manifest:$genInstManifest",
     "/win32icon:$iconPath",
     "/resource:$iconPath,KeyKey.ico",
     "/out:$setupOut",
@@ -221,6 +229,7 @@ $cscArgs += @(
     "/r:System.Xml.dll",
     "/r:System.IO.Compression.dll",
     "/r:System.IO.Compression.FileSystem.dll",
+    $genVerCs,
     "$instSrc\KeyKeySetup.cs",
     "$instSrc\TsfHotSwapInterop.cs",
     "$prefSrc\PlistStore.cs",
@@ -292,8 +301,28 @@ if ($LASTEXITCODE -ne 0) {
 
 Invoke-OptionalCodeSign -TargetPath $setupOut
 
+# Compiled-PE FileVersionInfo SSOT gate: verify every staged x64/x86 DLL/EXE and freshly built Setup
+# actually embeds the exact $ReleaseVersion compiled from CMakeLists.txt (catches stale build-x64 / build-x86).
+$expectedFileVer = "$ReleaseVersion.0"
+$expectedProdVer = "$ReleaseVersion-win11-2026"
+$peVersionTargets = @(
+    (Join-Path $OutDir "KeyKeyTSF64.dll"),
+    (Join-Path $OutDir "KeyKeyTSF32.dll"),
+    (Join-Path $OutDir "KeyKeyPhraseHelper.dll"),
+    (Join-Path $OutDir "KeyKeyPreferences.exe"),
+    (Join-Path $OutDir "KeyKeyUIHost.exe"),
+    (Join-Path $OutDir "KeyKeyUninstall.exe"),
+    $setupOut
+)
+foreach ($pePath in $peVersionTargets) {
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($pePath)
+    if ($vi.FileVersion -ne $expectedFileVer -or $vi.ProductVersion -ne $expectedProdVer) {
+        throw "Compiled PE version mismatch on '$pePath': FileVersion='$($vi.FileVersion)' (expected '$expectedFileVer'), ProductVersion='$($vi.ProductVersion)' (expected '$expectedProdVer'). Rebuild x64/x86."
+    }
+}
+
 # Build-time self-test gate: verify KKTG2026 PE EOF overlay, zero ZipSfx EOCD, SHA-256, zero-script payload, valid PE checksums,
-# low section entropy, localization, .cin validation, and multi-DPI zero-clip layout.
+# low section entropy, localization, .cin validation, and multi-DPI zero-clip layout. Always runs (even with -SkipStagedSelfTests).
 $setupSelfTestDir = Join-Path $env:TEMP ("KeyKeySetupStageTest_" + [Guid]::NewGuid().ToString("N"))
 $setupStdOut = Join-Path $env:TEMP ("KeyKeySetupStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
 $setupStdErr = Join-Path $env:TEMP ("KeyKeySetupStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
@@ -311,46 +340,51 @@ try {
 }
 
 # Build-time synchronous WinExe self-test gates for staged KeyKeyUninstall.exe and KeyKeyPreferences.exe
-# (matching .github/workflows/ci-release.yml; PowerShell does not wait on bare /target:winexe invocations).
-$stagedUninstExe = Join-Path $OutDir "KeyKeyUninstall.exe"
-$uninstSelfTestDir = Join-Path $env:TEMP ("KeyKeyUninstStageTest_" + [Guid]::NewGuid().ToString("N"))
-$uninstStdOut = Join-Path $env:TEMP ("KeyKeyUninstStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
-$uninstStdErr = Join-Path $env:TEMP ("KeyKeyUninstStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
-try {
-    $uProc = Start-Process -FilePath $stagedUninstExe -ArgumentList "--self-test `"$uninstSelfTestDir`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $uninstStdOut -RedirectStandardError $uninstStdErr
-    if ($uProc.ExitCode -ne 0) {
-        $uErr = "$(Get-Content -LiteralPath $uninstStdErr -Raw -ErrorAction SilentlyContinue)".Trim()
-        if (-not $uErr) {
-            $uErr = "$(Get-Content -LiteralPath $uninstStdOut -Raw -ErrorAction SilentlyContinue)".Trim()
+# (PowerShell does not wait on bare /target:winexe invocations; -SkipStagedSelfTests skips only these two
+# redundant runs when the caller already verified build-x64 via ctest).
+if ($SkipStagedSelfTests) {
+    Write-Host "[Stage-Distribution] -SkipStagedSelfTests set: skipping redundant staged KeyKeyUninstall & KeyKeyPreferences self-tests (Setup self-test already passed)."
+} else {
+    $stagedUninstExe = Join-Path $OutDir "KeyKeyUninstall.exe"
+    $uninstSelfTestDir = Join-Path $env:TEMP ("KeyKeyUninstStageTest_" + [Guid]::NewGuid().ToString("N"))
+    $uninstStdOut = Join-Path $env:TEMP ("KeyKeyUninstStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
+    $uninstStdErr = Join-Path $env:TEMP ("KeyKeyUninstStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
+    try {
+        $uProc = Start-Process -FilePath $stagedUninstExe -ArgumentList "--self-test `"$uninstSelfTestDir`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $uninstStdOut -RedirectStandardError $uninstStdErr
+        if ($uProc.ExitCode -ne 0) {
+            $uErr = "$(Get-Content -LiteralPath $uninstStdErr -Raw -ErrorAction SilentlyContinue)".Trim()
+            if (-not $uErr) {
+                $uErr = "$(Get-Content -LiteralPath $uninstStdOut -Raw -ErrorAction SilentlyContinue)".Trim()
+            }
+            throw "Staged KeyKeyUninstall self-test gate FAILED (exit $($uProc.ExitCode)): $uErr"
         }
-        throw "Staged KeyKeyUninstall self-test gate FAILED (exit $($uProc.ExitCode)): $uErr"
+    } finally {
+        Remove-Item -LiteralPath $uninstSelfTestDir, $uninstStdOut, $uninstStdErr -Recurse -Force -ErrorAction SilentlyContinue
     }
-} finally {
-    Remove-Item -LiteralPath $uninstSelfTestDir, $uninstStdOut, $uninstStdErr -Recurse -Force -ErrorAction SilentlyContinue
-}
 
-$stagedPrefExe = Join-Path $OutDir "KeyKeyPreferences.exe"
-$prefSelfTestDir = Join-Path $env:TEMP ("KeyKeyPrefStageTest_" + [Guid]::NewGuid().ToString("N"))
-$prefStdOut = Join-Path $env:TEMP ("KeyKeyPrefStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
-$prefStdErr = Join-Path $env:TEMP ("KeyKeyPrefStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
-$prevKeyKeyDataDir = $env:KEYKEYWIN_DATA_DIR
-try {
-    $env:KEYKEYWIN_DATA_DIR = $OutDir
-    $pProc = Start-Process -FilePath $stagedPrefExe -ArgumentList "--self-test `"$prefSelfTestDir`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $prefStdOut -RedirectStandardError $prefStdErr
-    if ($pProc.ExitCode -ne 0) {
-        $pErr = "$(Get-Content -LiteralPath $prefStdErr -Raw -ErrorAction SilentlyContinue)".Trim()
-        if (-not $pErr) {
-            $pErr = "$(Get-Content -LiteralPath $prefStdOut -Raw -ErrorAction SilentlyContinue)".Trim()
+    $stagedPrefExe = Join-Path $OutDir "KeyKeyPreferences.exe"
+    $prefSelfTestDir = Join-Path $env:TEMP ("KeyKeyPrefStageTest_" + [Guid]::NewGuid().ToString("N"))
+    $prefStdOut = Join-Path $env:TEMP ("KeyKeyPrefStageOut_" + [Guid]::NewGuid().ToString("N") + ".txt")
+    $prefStdErr = Join-Path $env:TEMP ("KeyKeyPrefStageErr_" + [Guid]::NewGuid().ToString("N") + ".txt")
+    $prevKeyKeyDataDir = $env:KEYKEYWIN_DATA_DIR
+    try {
+        $env:KEYKEYWIN_DATA_DIR = $OutDir
+        $pProc = Start-Process -FilePath $stagedPrefExe -ArgumentList "--self-test `"$prefSelfTestDir`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $prefStdOut -RedirectStandardError $prefStdErr
+        if ($pProc.ExitCode -ne 0) {
+            $pErr = "$(Get-Content -LiteralPath $prefStdErr -Raw -ErrorAction SilentlyContinue)".Trim()
+            if (-not $pErr) {
+                $pErr = "$(Get-Content -LiteralPath $prefStdOut -Raw -ErrorAction SilentlyContinue)".Trim()
+            }
+            throw "Staged KeyKeyPreferences self-test gate FAILED (exit $($pProc.ExitCode)): $pErr"
         }
-        throw "Staged KeyKeyPreferences self-test gate FAILED (exit $($pProc.ExitCode)): $pErr"
+    } finally {
+        if ($null -eq $prevKeyKeyDataDir) {
+            Remove-Item Env:\KEYKEYWIN_DATA_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:KEYKEYWIN_DATA_DIR = $prevKeyKeyDataDir
+        }
+        Remove-Item -LiteralPath $prefSelfTestDir, $prefStdOut, $prefStdErr -Recurse -Force -ErrorAction SilentlyContinue
     }
-} finally {
-    if ($null -eq $prevKeyKeyDataDir) {
-        Remove-Item Env:\KEYKEYWIN_DATA_DIR -ErrorAction SilentlyContinue
-    } else {
-        $env:KEYKEYWIN_DATA_DIR = $prevKeyKeyDataDir
-    }
-    Remove-Item -LiteralPath $prefSelfTestDir, $prefStdOut, $prefStdErr -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # Build-time AST regression gate: keep Install-KeyKeyWin.ps1 Ensure-SmartCantonesePlistDefaults in lockstep with KeyKeySetup.cs.
@@ -364,6 +398,15 @@ if ($parseErrors -and $parseErrors.Count -gt 0) {
 $fnAst = $installAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Ensure-SmartCantonesePlistDefaults" }, $true)
 if ($null -eq $fnAst) {
     throw "Ensure-SmartCantonesePlistDefaults not found in Install-KeyKeyWin.ps1."
+}
+$verFnAst = $installAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Resolve-KeyKeyDisplayVersion" }, $true)
+if ($null -eq $verFnAst) {
+    throw "Resolve-KeyKeyDisplayVersion not found in Install-KeyKeyWin.ps1."
+}
+. ([scriptblock]::Create($verFnAst.Extent.Text))
+$resolvedInstallVer = Resolve-KeyKeyDisplayVersion -BaseDir $OutDir
+if ($resolvedInstallVer -ne $ReleaseVersion) {
+    throw "Install-KeyKeyWin.ps1 Resolve-KeyKeyDisplayVersion returned '$resolvedInstallVer' (expected '$ReleaseVersion')."
 }
 $fnDef = [scriptblock]::Create($fnAst.Extent.Text)
 . $fnDef

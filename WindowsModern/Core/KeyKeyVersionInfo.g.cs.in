@@ -1,0 +1,15 @@
+using System.Reflection;
+
+[assembly: AssemblyVersion("@PROJECT_VERSION@.0")]
+[assembly: AssemblyFileVersion("@PROJECT_VERSION@.0")]
+[assembly: AssemblyInformationalVersion("@PROJECT_VERSION@-win11-2026")]
+
+namespace KeyKeyWinVersion
+{
+    internal static class KeyKeyVersionInfo
+    {
+        public const string ReleaseVersion = "@PROJECT_VERSION@";
+        public const string FileVersion = "@PROJECT_VERSION@.0";
+        public const string ProductVersion = "@PROJECT_VERSION@-win11-2026";
+    }
+}

@@ -72,25 +72,6 @@ jobs:
           }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File Packaging\Windows\Stage-Distribution.ps1 -ReleaseVersion $ver
 
-      - name: Run headless Setup, Uninstaller, and Preferences self-tests on staged outputs
-        shell: pwsh
-        run: |
-          $setupExe = Get-ChildItem dist\KeyKeyWin-Setup-*.exe | Select-Object -First 1
-          if (-not $setupExe) { throw "KeyKeyWin-Setup executable not found in dist/" }
-
-          $tmpSetup = Join-Path $env:RUNNER_TEMP "kk_setup_selftest"
-          $p1 = Start-Process -FilePath $setupExe.FullName -ArgumentList @("--self-test", $tmpSetup) -Wait -PassThru -NoNewWindow
-          if ($p1.ExitCode -ne 0) { throw "Setup --self-test failed: $($p1.ExitCode)" }
-
-          $tmpUninst = Join-Path $env:RUNNER_TEMP "kk_uninst_selftest"
-          $p2 = Start-Process -FilePath "dist\KeyKeyWin\KeyKeyUninstall.exe" -ArgumentList @("--self-test", $tmpUninst) -Wait -PassThru -NoNewWindow
-          if ($p2.ExitCode -ne 0) { throw "Uninstaller --self-test failed: $($p2.ExitCode)" }
-
-          $tmpPref = Join-Path $env:RUNNER_TEMP "kk_pref_selftest"
-          $env:KEYKEYWIN_DATA_DIR = (Resolve-Path "dist\KeyKeyWin").Path
-          $p3 = Start-Process -FilePath "dist\KeyKeyWin\KeyKeyPreferences.exe" -ArgumentList @("--self-test", $tmpPref) -Wait -PassThru -NoNewWindow
-          if ($p3.ExitCode -ne 0) { throw "Staged Preferences --self-test failed: $($p3.ExitCode)" }
-
       - name: Scan staged artifacts with Microsoft Defender (MpCmdRun)
         shell: pwsh
         run: |

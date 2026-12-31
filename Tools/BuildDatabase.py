@@ -720,6 +720,22 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
     )
 
 
+def resolve_default_version(repo_root: str) -> str:
+    cmake_path = os.path.join(repo_root, "CMakeLists.txt")
+    if os.path.isfile(cmake_path):
+        with open(cmake_path, "r", encoding="utf-8") as fh:
+            m = re.search(r"project\(KeyKeyWin VERSION (\d+\.\d+\.\d+)\s", fh.read())
+            if m:
+                return f"{m.group(1)}-win11-2026"
+    cargo_path = os.path.join(repo_root, "EngineRust", "Cargo.toml")
+    if os.path.isfile(cargo_path):
+        with open(cargo_path, "r", encoding="utf-8") as fh:
+            m = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"', fh.read())
+            if m:
+                return f"{m.group(1)}-win11-2026"
+    return "2026-win11"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build 2026 KeyKey.db + KeyKeyLexicon.klm for KeyKeyWin")
     parser.add_argument("--cooker", required=True, help="Path to pure-Rust KeyKeyDbCooker.exe")
@@ -727,9 +743,10 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Output path for KeyKey.db")
     parser.add_argument("--klm-output", default=None, help="Output path for KeyKeyLexicon.klm")
     parser.add_argument("--cache-dir", default=None, help="Cache directory for pinned corpus artifacts")
-    parser.add_argument("--version", default="1.1.4-win11-2026", help="Cooked lexicon version string")
+    parser.add_argument("--version", default=None, help="Cooked lexicon version string (default: derived from CMakeLists.txt / Cargo.toml)")
     parser.add_argument("--from-source-only", action="store_true", help="Skip network corpus; cook strictly from built-in MIT fallback tables")
     args = parser.parse_args()
+    version_str = args.version or resolve_default_version(args.repo_root)
 
     cache_dir = args.cache_dir or os.path.join(args.repo_root, ".cache", "lexicon")
 
@@ -854,7 +871,7 @@ def main() -> int:
     cmd = [
         args.cooker,
         tmp_db,
-        args.version,
+        version_str,
         "--klm-out",
         tmp_klm,
     ] + extra_flags

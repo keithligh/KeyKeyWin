@@ -1,9 +1,10 @@
 #include <windows.h>
 #pragma code_page(65001)
+#include "KeyKeyVersion.h"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,4,0
- PRODUCTVERSION 1,1,4,0
+ FILEVERSION KEYKEY_VERSION_COMMA
+ PRODUCTVERSION KEYKEY_VERSION_COMMA
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -16,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "KeyKeyWin"
             VALUE "FileDescription", "KeyKey User Phrase Helper Library"
-            VALUE "FileVersion", "1.1.4.0"
+            VALUE "FileVersion", KEYKEY_VERSION_STR_4
             VALUE "InternalName", "KeyKeyPhraseHelper"
             VALUE "LegalCopyright", "KeyKeyWin created by Keith Li. MIT License."
             VALUE "ProductName", "KeyKey for Windows 11"
-            VALUE "ProductVersion", "1.1.4-win11-2026"
+            VALUE "ProductVersion", KEYKEY_PRODUCT_VERSION_STR
         END
     END
     BLOCK "VarFileInfo"

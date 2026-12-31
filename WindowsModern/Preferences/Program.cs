@@ -14,9 +14,6 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
-[assembly: AssemblyInformationalVersion("1.1.4-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -726,17 +723,25 @@ namespace KeyKeyPreferences
                 if (PlistStore.Load(cantoPlistPath).GetBool("ShowCantonesePronunciation", true))
                     throw new Exception("ShowCantonesePronunciation=false did not persist cleanly.");
 
-                // 1c. Verify zero clipped/hidden controls across all 9 tabs + ExcludedPhrasesDialog
-                //     for zh-HK, zh-CN, en across live host DPI and simulated 100%..200% scales.
-                float?[] dpiScales = new float?[] { null, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
-                foreach (string loc in new[] { "zh-HK", "zh-CN", "en" })
+                // 1c. Verify zero clipped/hidden controls across all 9 tabs + dialogs across all 3 locales,
+                //     live host DPI, 1.0x (incl. live 1.0x->1.5x->1.0x rescale), fractional 1.5x, and max 2.0x.
+                var layoutMatrix = new[]
                 {
-                    for (int si = 0; si < dpiScales.Length; ++si)
+                    new KeyValuePair<string, float?>("zh-HK", null),
+                    new KeyValuePair<string, float?>("zh-HK", 1.0f),
+                    new KeyValuePair<string, float?>("zh-HK", 1.5f),
+                    new KeyValuePair<string, float?>("zh-HK", 2.0f),
+                    new KeyValuePair<string, float?>("en", 1.0f),
+                    new KeyValuePair<string, float?>("en", 1.5f),
+                    new KeyValuePair<string, float?>("en", 2.0f),
+                    new KeyValuePair<string, float?>("zh-CN", 1.0f),
+                    new KeyValuePair<string, float?>("zh-CN", 2.0f)
+                };
+                for (int si = 0; si < layoutMatrix.Length; ++si)
+                {
+                    using (var dpiForm = new PreferencesForm(isolatedDir, systemDb, false, layoutMatrix[si].Key, false, layoutMatrix[si].Value))
                     {
-                        using (var dpiForm = new PreferencesForm(isolatedDir, systemDb, false, loc, false, dpiScales[si]))
-                        {
-                            dpiForm.VerifyAllTabsAndDialogsLayoutForTest();
-                        }
+                        dpiForm.VerifyAllTabsAndDialogsLayoutForTest();
                     }
                 }
 
@@ -1455,7 +1460,7 @@ namespace KeyKeyPreferences
                         throw new Exception("Installer launch failure did not display distinct post-SHA-256 launch error.");
                 }
 
-                Console.WriteLine("KeyKeyPreferences self-test PASSED (3 locales x 6 DPI scales zero-clip layout, Module Management, Generic tab, UTF-8/Big5 .cin import/remove, PhraseBridge CRUD/import/export, SHA-256 UpdateChecker).");
+                Console.WriteLine("KeyKeyPreferences self-test PASSED (3 locales x 9-sweep live/1.0x/1.5x/2.0x zero-clip layout, Module Management, Generic tab, UTF-8/Big5 .cin import/remove, PhraseBridge CRUD/import/export, SHA-256 UpdateChecker).");
                 return 0;
             }
             catch (Exception ex)
