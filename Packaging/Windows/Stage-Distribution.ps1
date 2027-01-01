@@ -421,7 +421,7 @@ try {
     $freshDir = Join-Path $psSeedTestRoot "fresh"
     Ensure-SmartCantonesePlistDefaults -UserDataDir $freshDir
     $freshMap = & $readPlistMap (Join-Path $freshDir "com.keykeywin.KeyKey.SmartCantonese.plist")
-    if ($freshMap["RomanizationScheme"] -ne "NewYale" -or $freshMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $freshMap["FuzzyLazySounds"] -ne "false" -or $freshMap["EnablePhonologicalAbbreviations"] -ne "false" -or $freshMap["EnableMixedPhonologicalAbbreviations"] -ne "false" -or $freshMap.ContainsKey("EnableInitialAbbreviations")) {
+    if ($freshMap["RomanizationScheme"] -ne "NewYale" -or $freshMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $freshMap["FuzzyLazySounds"] -ne "true" -or $freshMap["EnablePhonologicalAbbreviations"] -ne "true" -or $freshMap["EnableMixedPhonologicalAbbreviations"] -ne "true" -or $freshMap.ContainsKey("EnableInitialAbbreviations")) {
         throw "Install-KeyKeyWin.ps1 fresh seed mismatch: $($freshMap | ConvertTo-Json -Compress)"
     }
     $legacyDir = Join-Path $psSeedTestRoot "legacy"
@@ -430,16 +430,16 @@ try {
     [System.IO.File]::WriteAllText($legacyPlist, '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ShowCandidateListWithSpace</key><string>true</string><key>EnableInitialAbbreviations</key><string>true</string></dict></plist>', (New-Object System.Text.UTF8Encoding($false)))
     Ensure-SmartCantonesePlistDefaults -UserDataDir $legacyDir
     $legacyMap = & $readPlistMap $legacyPlist
-    if ($legacyMap.ContainsKey("ShowCandidateListWithSpace") -or $legacyMap.ContainsKey("EnableInitialAbbreviations") -or $legacyMap["RomanizationScheme"] -ne "NewYale" -or $legacyMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $legacyMap["FuzzyLazySounds"] -ne "false" -or $legacyMap["EnablePhonologicalAbbreviations"] -ne "false" -or $legacyMap["EnableMixedPhonologicalAbbreviations"] -ne "false") {
+    if ($legacyMap.ContainsKey("ShowCandidateListWithSpace") -or $legacyMap.ContainsKey("EnableInitialAbbreviations") -or $legacyMap["RomanizationScheme"] -ne "NewYale" -or $legacyMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $legacyMap["FuzzyLazySounds"] -ne "true" -or $legacyMap["EnablePhonologicalAbbreviations"] -ne "true" -or $legacyMap["EnableMixedPhonologicalAbbreviations"] -ne "true") {
         throw "Install-KeyKeyWin.ps1 legacy seed mismatch: $($legacyMap | ConvertTo-Json -Compress)"
     }
-    $explicitDir = Join-Path $psSeedTestRoot "explicit_true"
+    $explicitDir = Join-Path $psSeedTestRoot "explicit_false"
     New-Item -ItemType Directory -Path $explicitDir -Force | Out-Null
     $explicitPlist = Join-Path $explicitDir "com.keykeywin.KeyKey.SmartCantonese.plist"
-    [System.IO.File]::WriteAllText($explicitPlist, '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>RomanizationScheme</key><string>Yale</string><key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string><key>FuzzyLazySounds</key><string>true</string><key>EnablePhonologicalAbbreviations</key><string>true</string><key>EnableMixedPhonologicalAbbreviations</key><string>true</string></dict></plist>', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($explicitPlist, '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>RomanizationScheme</key><string>Yale</string><key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string><key>FuzzyLazySounds</key><string>false</string><key>EnablePhonologicalAbbreviations</key><string>false</string><key>EnableMixedPhonologicalAbbreviations</key><string>false</string></dict></plist>', (New-Object System.Text.UTF8Encoding($false)))
     Ensure-SmartCantonesePlistDefaults -UserDataDir $explicitDir
     $explicitMap = & $readPlistMap $explicitPlist
-    if ($explicitMap["RomanizationScheme"] -ne "Yale" -or $explicitMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "true" -or $explicitMap["FuzzyLazySounds"] -ne "true" -or $explicitMap["EnablePhonologicalAbbreviations"] -ne "true" -or $explicitMap["EnableMixedPhonologicalAbbreviations"] -ne "true" -or $explicitMap.ContainsKey("EnableInitialAbbreviations")) {
+    if ($explicitMap["RomanizationScheme"] -ne "Yale" -or $explicitMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "true" -or $explicitMap["FuzzyLazySounds"] -ne "false" -or $explicitMap["EnablePhonologicalAbbreviations"] -ne "false" -or $explicitMap["EnableMixedPhonologicalAbbreviations"] -ne "false" -or $explicitMap.ContainsKey("EnableInitialAbbreviations")) {
         throw "Install-KeyKeyWin.ps1 overwrote explicit user-saved SmartCantonese defaults: $($explicitMap | ConvertTo-Json -Compress)"
     }
 } finally {

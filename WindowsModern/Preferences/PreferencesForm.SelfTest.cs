@@ -851,12 +851,10 @@ namespace KeyKeyPreferences
                     return false;
                 }
             }
-            string rhkModLabel = _chkModules.Items.Count > 1 && _chkModules.Items[1] != null ? _chkModules.Items[1].ToString() : string.Empty;
-            if ((rhkModLabel.IndexOf("鬆馳耶魯", StringComparison.Ordinal) < 0 &&
-                 rhkModLabel.IndexOf("松驰耶鲁", StringComparison.Ordinal) < 0 &&
-                 rhkModLabel.IndexOf("RelaxHK", StringComparison.Ordinal) < 0) ||
-                rhkModLabel.IndexOf("鬆馳粵拼", StringComparison.Ordinal) >= 0 ||
-                rhkModLabel.IndexOf("松驰粤拼", StringComparison.Ordinal) >= 0)
+            string mixModLabel = _chkModules.Items.Count > 1 && _chkModules.Items[1] != null ? _chkModules.Items[1].ToString() : string.Empty;
+            if (mixModLabel.IndexOf("混合輸入", StringComparison.Ordinal) < 0 &&
+                mixModLabel.IndexOf("混合输入", StringComparison.Ordinal) < 0 &&
+                mixModLabel.IndexOf("Mixed", StringComparison.Ordinal) < 0)
             {
                 return false;
             }
@@ -864,6 +862,16 @@ namespace KeyKeyPreferences
             string nyModLabel = _chkModules.Items.Count > 2 && _chkModules.Items[2] != null ? _chkModules.Items[2].ToString() : string.Empty;
             string expectedNyTag = T("單字碼表", "单字码表", "Single-Char Table");
             if (nyModLabel.IndexOf(expectedNyTag, StringComparison.Ordinal) < 0)
+            {
+                return false;
+            }
+
+            string rhkModLabel = _chkModules.Items.Count > 3 && _chkModules.Items[3] != null ? _chkModules.Items[3].ToString() : string.Empty;
+            if ((rhkModLabel.IndexOf("鬆馳耶魯", StringComparison.Ordinal) < 0 &&
+                 rhkModLabel.IndexOf("松驰耶鲁", StringComparison.Ordinal) < 0 &&
+                 rhkModLabel.IndexOf("RelaxHK", StringComparison.Ordinal) < 0) ||
+                rhkModLabel.IndexOf("鬆馳粵拼", StringComparison.Ordinal) >= 0 ||
+                rhkModLabel.IndexOf("松驰粤拼", StringComparison.Ordinal) >= 0)
             {
                 return false;
             }
@@ -896,9 +904,15 @@ namespace KeyKeyPreferences
             }
 
             // 3. Verify 1st-time safe global shortcut defaults (Shift toggle, Ctrl+Alt+S, Ctrl+Alt+G, OneKey all OFF)
-            //    and Cantonese/Mixed/Pinyin defaults (NewYale #1 default, Jyutping last #5, ReverseLookup Jyutping last built-in,
-            //    Fuzzy default OFF, Shift+Letter uppercase, dynamic frequency, per-IME Space=NextPage, floating bar, Phrases scope note)
-            if (_chkShiftToggle.Checked || _chkCapsLockAlpha.Checked ||
+            //    and SmartCantonese/Mixed/Pinyin defaults (Smart Cantonese Settings heading, NewYale #1 default, Jyutping last #5,
+            //    ReverseLookup Jyutping last built-in, all 3 SmartCantonese helpers default ON, Shift+Letter uppercase,
+            //    dynamic frequency, per-IME Space=NextPage, floating bar, Phrases scope note)
+            Label cantoHeadingLbl = (_tabCantonese.Controls.Count > 0 && _tabCantonese.Controls[0].Controls.Count > 0)
+                ? (_tabCantonese.Controls[0].Controls[0] as Label)
+                : null;
+            string expectedCantoHeading = T("智慧粵語設定", "智慧粤语设置", "Smart Cantonese Settings");
+            if (cantoHeadingLbl == null || !string.Equals(cantoHeadingLbl.Text, expectedCantoHeading, StringComparison.Ordinal) ||
+                _chkShiftToggle.Checked || _chkCapsLockAlpha.Checked ||
                 SelectedComboKey(_cmbSimpToggleKey, "BAD") != "" ||
                 SelectedComboKey(_cmbRepeatCommitKey, "BAD") != "" ||
                 SelectedComboKey(_cmbOneKeyTrigger, "BAD") != "" ||
@@ -906,7 +920,9 @@ namespace KeyKeyPreferences
                 !string.Equals(((KeyValuePair<string, string>)_cmbCantoScheme.Items[0]).Key, "NewYale", StringComparison.Ordinal) ||
                 !string.Equals(((KeyValuePair<string, string>)_cmbCantoScheme.Items[4]).Key, "Jyutping", StringComparison.Ordinal) ||
                 SelectedComboKey(_cmbCantoScheme, "") != "NewYale" ||
-                _chkCantoFuzzy.Checked ||
+                !_chkCantoFuzzy.Checked ||
+                !_chkCantoInitialAbbrev.Checked ||
+                !_chkCantoMixedAbbrev.Checked ||
                 !_chkCantoShiftUppercase.Checked || !_chkCantoDynamicFreq.Checked ||
                 _chkCantoNumericTones.Checked || !_chkShowFloatingBar.Checked ||
                 SelectedComboKey(_cmbCantoSpaceMode, "") != "NextPage" ||

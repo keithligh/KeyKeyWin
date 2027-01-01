@@ -1506,7 +1506,7 @@ namespace KeyKeyPreferences
             var navSpecs = new[]
             {
                 Tuple.Create(0, T("一般", "常规", "General"), _tabGeneral),
-                Tuple.Create(1, T("粵語", "粤语", "Cantonese"), _tabCantonese),
+                Tuple.Create(1, T("智慧粵語", "智慧粤语", "Smart Cantonese"), _tabCantonese),
                 Tuple.Create(3, T("倉頡／速成", "仓颉／速成", "Cangjie"), _tabCangjieSimplex),
                 Tuple.Create(4, T("通用", "通用", "Generic"), _tabGeneric),
                 Tuple.Create(2, T("拼音／注音", "拼音／注音", "Pinyin / Phonetic"), _tabPhonetic),
@@ -2069,7 +2069,7 @@ namespace KeyKeyPreferences
 
             stack.Controls.Add(new Label
             {
-                Text = T("粵語設定", "粤语设置", "Cantonese Settings"),
+                Text = T("智慧粵語設定", "智慧粤语设置", "Smart Cantonese Settings"),
                 Font = F(11.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
@@ -5926,6 +5926,26 @@ namespace KeyKeyPreferences
             return SelectedComboKey(cmb, string.Empty);
         }
 
+        private string GetBuiltInModuleDisplayName(string moduleId)
+        {
+            switch (moduleId)
+            {
+                case "SmartCantonese": return T("智慧粵語（新耶魯／耶魯）", "智慧粤语（新耶鲁／耶鲁）", "Smart Cantonese (NewYale / Yale)");
+                case "BlendedMixed": return T("混合輸入（倉頡＋粵語＋英譯）", "混合输入（仓颉＋粤语＋英译）", "Mixed (Cangjie + Cantonese + EN)");
+                case "Generic-NewYale-cin": return T("新耶魯（單字碼表）", "新耶鲁（单字码表）", "NewYale (Single-Char Table)");
+                case "Generic-Relaxhk-cin": return T("鬆馳耶魯 (RelaxHK)", "松驰耶鲁 (RelaxHK)", "RelaxHK Cantonese (鬆馳耶魯)");
+                case "Generic-simplex-cin": return T("速成三代", "速成三代", "Quick 3");
+                case "Generic-cj-cin": return T("倉頡三代", "仓颉三代", "Cangjie 3");
+                case "Generic-simplex5-hk-cin": return T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)");
+                case "Generic-cj5-hk-cin": return T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)");
+                case "Generic-stroke5-cin": return T("五筆畫", "五笔画", "5-Stroke");
+                case "HanyuPinyin": return T("漢語拼音", "汉语拼音", "Hanyu Pinyin");
+                case "SmartMandarin": return T("好打注音", "好打注音", "Smart Phonetic");
+                case "TraditionalMandarin": return T("傳統注音", "传统注音", "Traditional Phonetic");
+                default: return moduleId;
+            }
+        }
+
         private List<ModuleListItem> BuildAllModuleItems()
         {
             var list = new List<ModuleListItem>();
@@ -5938,18 +5958,11 @@ namespace KeyKeyPreferences
                 }
             };
 
-            add("SmartCantonese", T("智慧粵語（新耶魯／耶魯）", "智慧粤语（新耶鲁／耶鲁）", "Smart Cantonese (NewYale / Yale)"));
-            add("Generic-Relaxhk-cin", T("鬆馳耶魯 (RelaxHK)", "松驰耶鲁 (RelaxHK)", "RelaxHK Cantonese (鬆馳耶魯)"));
-            add("Generic-NewYale-cin", T("新耶魯（單字碼表）", "新耶鲁（单字码表）", "NewYale (Single-Char Table)"));
-            add("Generic-simplex-cin", T("速成三代", "速成三代", "Quick 3"));
-            add("Generic-cj-cin", T("倉頡三代", "仓颉三代", "Cangjie 3"));
-            add("Generic-simplex5-hk-cin", T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)"));
-            add("Generic-cj5-hk-cin", T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)"));
-            add("BlendedMixed", T("混合輸入（倉頡＋粵語＋英譯）", "混合输入（仓颉＋粤语＋英译）", "Mixed (Cangjie + Cantonese + EN)"));
-            add("Generic-stroke5-cin", T("五筆畫", "五笔画", "5-Stroke"));
-            add("HanyuPinyin", T("漢語拼音", "汉语拼音", "Hanyu Pinyin"));
-            add("SmartMandarin", T("好打注音", "好打注音", "Smart Phonetic"));
-            add("TraditionalMandarin", T("傳統注音", "传统注音", "Traditional Phonetic"));
+            for (int i = 0; i < CinHelper.BuiltInOrderedModuleIds.Length; ++i)
+            {
+                string id = CinHelper.BuiltInOrderedModuleIds[i];
+                add(id, GetBuiltInModuleDisplayName(id));
+            }
 
             for (int i = 0; i < _installedGenericCins.Count; ++i)
             {
@@ -6595,9 +6608,9 @@ namespace KeyKeyPreferences
 
             // Cantonese
             SelectComboByKey(_cmbCantoScheme, _cantoneseDoc.GetString("RomanizationScheme", "NewYale"));
-            _chkCantoFuzzy.Checked = _cantoneseDoc.GetBool("FuzzyLazySounds", false);
-            _chkCantoInitialAbbrev.Checked = _cantoneseDoc.GetBool("EnablePhonologicalAbbreviations", false);
-            _chkCantoMixedAbbrev.Checked = _cantoneseDoc.GetBool("EnableMixedPhonologicalAbbreviations", false);
+            _chkCantoFuzzy.Checked = _cantoneseDoc.GetBool("FuzzyLazySounds", PlistStore.DefaultSmartCantoneseFuzzyLazySounds);
+            _chkCantoInitialAbbrev.Checked = _cantoneseDoc.GetBool("EnablePhonologicalAbbreviations", PlistStore.DefaultSmartCantonesePhonologicalAbbrev);
+            _chkCantoMixedAbbrev.Checked = _cantoneseDoc.GetBool("EnableMixedPhonologicalAbbreviations", PlistStore.DefaultSmartCantoneseMixedAbbrev);
             string cantoSelKeys = _cantoneseDoc.GetString("CandidateSelectionKeys", "1234567890");
             if (!string.IsNullOrEmpty(cantoSelKeys) && _cmbCantoSelKeys.Items.IndexOf(cantoSelKeys) < 0)
             {

@@ -545,15 +545,15 @@ namespace KeyKeyPreferences
                     throw new Exception("Fresh Preferences save should suppress Generic-NewYale-cin by default when PrimaryInputMethod != Generic-NewYale-cin.");
                 var cantoDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "SmartCantonese"));
                 if (cantoDefaults.GetString("RomanizationScheme", "") != "NewYale" ||
-                    cantoDefaults.GetBool("FuzzyLazySounds", true) ||
-                    cantoDefaults.GetBool("EnablePhonologicalAbbreviations", true) ||
-                    cantoDefaults.GetBool("EnableMixedPhonologicalAbbreviations", true) ||
+                    !cantoDefaults.GetBool("FuzzyLazySounds", false) ||
+                    !cantoDefaults.GetBool("EnablePhonologicalAbbreviations", false) ||
+                    !cantoDefaults.GetBool("EnableMixedPhonologicalAbbreviations", false) ||
                     cantoDefaults.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     !cantoDefaults.GetBool("UseDynamicFrequency", false) ||
                     cantoDefaults.GetBool("AllowNumericToneInput", true) ||
                     cantoDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) ||
                     cantoDefaults.GetString("CandidateSelectionKeys", "") != "1234567890")
-                    throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=false, and CandidateSelectionKeys=1234567890.");
+                    throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=true, EnablePhonologicalAbbreviations=true, EnableMixedPhonologicalAbbreviations=true, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=false, and CandidateSelectionKeys=1234567890.");
                 var blendedDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "BlendedMixed"));
                 if (blendedDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
                     throw new Exception("BlendedMixed defaults should have UseSpaceAsFirstCandidateSelectionKey=false.");
@@ -1179,7 +1179,7 @@ namespace KeyKeyPreferences
                     customForm.SetShowFloatingBarForTest(false);
                     if (!customForm.IsApplyEnabledForTest())
                         throw new Exception("Apply button did not enable after modifying settings.");
-                    customForm.SetCantoneseOptionsForTest("Yale", true, true, true);
+                    customForm.SetCantoneseOptionsForTest("Yale", false, false, false);
                     customForm.SetCantoneseAdvancedForTest(true, true);
                     // Verify per-IME Space Key independence across Cantonese, Mixed Input, and Hanyu Pinyin:
                     customForm.SetPerImSpaceModesForTest(false, true, true);
@@ -1247,14 +1247,14 @@ namespace KeyKeyPreferences
                     throw new Exception("TraditionalMandarin independent KeyboardLayout=Hsu / BIG-5 did not persist.");
                 var cantoDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "SmartCantonese"));
                 if (cantoDocCheck.GetString("RomanizationScheme", "") != "Yale" ||
-                    !cantoDocCheck.GetBool("FuzzyLazySounds", false) ||
-                    !cantoDocCheck.GetBool("EnablePhonologicalAbbreviations", false) ||
-                    !cantoDocCheck.GetBool("EnableMixedPhonologicalAbbreviations", false) ||
+                    cantoDocCheck.GetBool("FuzzyLazySounds", true) ||
+                    cantoDocCheck.GetBool("EnablePhonologicalAbbreviations", true) ||
+                    cantoDocCheck.GetBool("EnableMixedPhonologicalAbbreviations", true) ||
                     cantoDocCheck.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     !cantoDocCheck.GetBool("UseDynamicFrequency", false) ||
                     !cantoDocCheck.GetBool("AllowNumericToneInput", false) ||
                     !cantoDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
-                    throw new Exception("SmartCantonese plist did not round-trip Yale/fuzzy/phonological-abbrev/mixed-abbrev/frequency/numeric-tone/space-mode settings cleanly.");
+                    throw new Exception("SmartCantonese plist did not round-trip Yale with explicit false fuzzy/phonological-abbrev/mixed-abbrev and true frequency/numeric-tone/space-mode settings cleanly.");
                 var pinyinDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "HanyuPinyin"));
                 if (pinyinDocCheck.GetString("CandidateSelectionKeys", "") != "234567890" ||
                     pinyinDocCheck.GetString("UseOverrideTable", "") != "Punctuations-cj-halfwidth-cin" ||

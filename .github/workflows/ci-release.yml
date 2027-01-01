@@ -122,7 +122,7 @@ jobs:
         id: release_meta
         shell: bash
         run: |
-          TITLE=$(head -n 1 dist/ReleaseNotes.md | sed -E 's/^#+[[:space:]]+//; s/\r$//')
+          TITLE=$(head -n 1 dist/ReleaseNotes.md | sed -E 's/^\xef\xbb\xbf//; s/^#+[[:space:]]+//; s/\r$//')
           if [ -z "$TITLE" ]; then
             TITLE="KeyKey for Windows 11 ${{ github.ref_name }}"
           fi

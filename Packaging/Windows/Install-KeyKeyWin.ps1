@@ -209,9 +209,9 @@ function Ensure-SmartCantonesePlistDefaults {
         foreach ($seed in @(
             @("RomanizationScheme", $hasScheme, "NewYale"),
             @("UseSpaceAsFirstCandidateSelectionKey", $hasUseSpace, "false"),
-            @("FuzzyLazySounds", $hasFuzzy, "false"),
-            @("EnablePhonologicalAbbreviations", $hasPhonAbbrev, "false"),
-            @("EnableMixedPhonologicalAbbreviations", $hasMixedPhonAbbrev, "false")
+            @("FuzzyLazySounds", $hasFuzzy, "true"),
+            @("EnablePhonologicalAbbreviations", $hasPhonAbbrev, "true"),
+            @("EnableMixedPhonologicalAbbreviations", $hasMixedPhonAbbrev, "true")
         )) {
             if (-not $seed[1]) {
                 $k = $doc.CreateElement("key")

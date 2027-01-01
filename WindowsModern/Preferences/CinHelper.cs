@@ -644,18 +644,18 @@ namespace KeyKeyPreferences
             {
                 new CinTableInfo
                 {
-                    ModuleId = "Generic-Relaxhk-cin",
-                    TCName = "鬆馳耶魯",
-                    SCName = "松驰耶鲁",
-                    EName = "RelaxHK Cantonese (鬆馳耶魯)",
-                    IsBuiltIn = true
-                },
-                new CinTableInfo
-                {
                     ModuleId = "Generic-NewYale-cin",
                     TCName = "新耶魯（單字碼表）",
                     SCName = "新耶鲁（单字码表）",
                     EName = "NewYale (Single-Char Table)",
+                    IsBuiltIn = true
+                },
+                new CinTableInfo
+                {
+                    ModuleId = "Generic-Relaxhk-cin",
+                    TCName = "鬆馳耶魯",
+                    SCName = "松驰耶鲁",
+                    EName = "RelaxHK Cantonese (鬆馳耶魯)",
                     IsBuiltIn = true
                 },
                 new CinTableInfo
@@ -1133,13 +1133,13 @@ namespace KeyKeyPreferences
         public static readonly string[] BuiltInOrderedModuleIds = new[]
         {
             "SmartCantonese",
-            "Generic-Relaxhk-cin",
+            "BlendedMixed",
             "Generic-NewYale-cin",
+            "Generic-Relaxhk-cin",
             "Generic-simplex-cin",
             "Generic-cj-cin",
             "Generic-simplex5-hk-cin",
             "Generic-cj5-hk-cin",
-            "BlendedMixed",
             "Generic-stroke5-cin",
             "HanyuPinyin",
             "SmartMandarin",

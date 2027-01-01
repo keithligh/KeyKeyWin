@@ -114,6 +114,9 @@ namespace KeyKeyPreferences
         public const string VendorId = "com.keykeywin.KeyKey";
         public const string DefaultPrimaryInputMethod = "SmartCantonese";
         public const bool DefaultUseSpaceAsFirstCandidate = false;
+        public const bool DefaultSmartCantoneseFuzzyLazySounds = true;
+        public const bool DefaultSmartCantonesePhonologicalAbbrev = true;
+        public const bool DefaultSmartCantoneseMixedAbbrev = true;
         public const string ReloadEventName = @"Local\KeyKeyWinConfigReloadEvent";
         public const string ReloadGenMarkerFileName = ".keykey_reload_gen";
         private static int s_reloadGenPadSeq = 0;

@@ -969,8 +969,8 @@ namespace KeyKeyInstaller
                 cantoDoc.SetString("RomanizationScheme", "NewYale");
             }
             // Strip legacy ShowCandidateListWithSpace and retired EnableInitialAbbreviations residue
-            // and explicitly seed Space=NextPage (Cantonese multi-page default) and
-            // FuzzyLazySounds=false when unset (preserving any explicit user-saved choice).
+            // and explicitly seed Space=NextPage (Cantonese multi-page default) and the 3 SmartCantonese
+            // helper toggles (true) when unset (preserving any explicit user-saved choice).
             cantoDoc.Strings.Remove("ShowCandidateListWithSpace");
             cantoDoc.Strings.Remove("EnableInitialAbbreviations");
             if (!cantoDoc.Strings.ContainsKey("UseSpaceAsFirstCandidateSelectionKey"))
@@ -979,15 +979,15 @@ namespace KeyKeyInstaller
             }
             if (!cantoDoc.Strings.ContainsKey("FuzzyLazySounds"))
             {
-                cantoDoc.SetBool("FuzzyLazySounds", false);
+                cantoDoc.SetBool("FuzzyLazySounds", PlistStore.DefaultSmartCantoneseFuzzyLazySounds);
             }
             if (!cantoDoc.Strings.ContainsKey("EnablePhonologicalAbbreviations"))
             {
-                cantoDoc.SetBool("EnablePhonologicalAbbreviations", false);
+                cantoDoc.SetBool("EnablePhonologicalAbbreviations", PlistStore.DefaultSmartCantonesePhonologicalAbbrev);
             }
             if (!cantoDoc.Strings.ContainsKey("EnableMixedPhonologicalAbbreviations"))
             {
-                cantoDoc.SetBool("EnableMixedPhonologicalAbbreviations", false);
+                cantoDoc.SetBool("EnableMixedPhonologicalAbbreviations", PlistStore.DefaultSmartCantoneseMixedAbbrev);
             }
             PlistStore.SaveAtomic(cantoPath, cantoDoc);
         }
@@ -1660,11 +1660,11 @@ namespace KeyKeyInstaller
                 PlistDocument cantoDoc = PlistStore.Load(PlistStore.PathForModule(userCfgDir, "SmartCantonese"));
                 if (cantoDoc.GetString("RomanizationScheme") != "Yale" ||
                     cantoDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) != false ||
-                    cantoDoc.GetBool("FuzzyLazySounds", true) != false ||
-                    cantoDoc.GetBool("EnablePhonologicalAbbreviations", true) != false ||
-                    cantoDoc.GetBool("EnableMixedPhonologicalAbbreviations", true) != false ||
+                    cantoDoc.GetBool("FuzzyLazySounds", false) != true ||
+                    cantoDoc.GetBool("EnablePhonologicalAbbreviations", false) != true ||
+                    cantoDoc.GetBool("EnableMixedPhonologicalAbbreviations", false) != true ||
                     cantoDoc.Strings.ContainsKey("EnableInitialAbbreviations"))
-                    throw new Exception("SmartCantonese personalization did not persist Yale with Space=NextPage, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, and stripped retired abbrev key.");
+                    throw new Exception("SmartCantonese personalization did not persist Yale with Space=NextPage, FuzzyLazySounds=true, EnablePhonologicalAbbreviations=true, EnableMixedPhonologicalAbbreviations=true, and stripped retired abbrev key.");
 
                 // 3b. Verify TF_INPUTPROCESSORPROFILE struct marshaling size matches Windows SDK msctf.h
                 int expectedProfileSize = (IntPtr.Size == 8) ? 88 : 68;
@@ -1673,8 +1673,8 @@ namespace KeyKeyInstaller
                     throw new Exception("TF_INPUTPROCESSORPROFILE size mismatch: expected " + expectedProfileSize + ", got " + actualProfileSize);
 
                 // 3c. Verify EnsureSmartCantoneseDefaults strips legacy ShowCandidateListWithSpace & retired
-                //     EnableInitialAbbreviations, seeds Space=false / Fuzzy=false when absent even for
-                //     non-Cantonese primary IMs, and preserves explicit user-saved values.
+                //     EnableInitialAbbreviations, seeds Space=false and the 3 Cantonese helpers=true when absent
+                //     even for non-Cantonese primary IMs, and preserves explicit user-saved values (including false).
                 string legacyDir = Path.Combine(isolatedDir, "user_legacy_canto");
                 Directory.CreateDirectory(legacyDir);
                 string legacyCantoPath = PlistStore.PathForModule(legacyDir, "SmartCantonese");
@@ -1691,26 +1691,26 @@ namespace KeyKeyInstaller
                     !legacyAfter.Strings.ContainsKey("UseSpaceAsFirstCandidateSelectionKey") ||
                     legacyAfter.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) != false ||
                     !legacyAfter.Strings.ContainsKey("FuzzyLazySounds") ||
-                    legacyAfter.GetBool("FuzzyLazySounds", true) != false ||
+                    legacyAfter.GetBool("FuzzyLazySounds", false) != true ||
                     !legacyAfter.Strings.ContainsKey("EnablePhonologicalAbbreviations") ||
-                    legacyAfter.GetBool("EnablePhonologicalAbbreviations", true) != false ||
+                    legacyAfter.GetBool("EnablePhonologicalAbbreviations", false) != true ||
                     !legacyAfter.Strings.ContainsKey("EnableMixedPhonologicalAbbreviations") ||
-                    legacyAfter.GetBool("EnableMixedPhonologicalAbbreviations", true) != false)
-                    throw new Exception("EnsureSmartCantoneseDefaults failed to strip legacy keys or seed RomanizationScheme=NewYale / Space=false / FuzzyLazySounds=false / EnablePhonologicalAbbreviations=false / EnableMixedPhonologicalAbbreviations=false.");
+                    legacyAfter.GetBool("EnableMixedPhonologicalAbbreviations", false) != true)
+                    throw new Exception("EnsureSmartCantoneseDefaults failed to strip legacy keys or seed RomanizationScheme=NewYale / Space=false / FuzzyLazySounds=true / EnablePhonologicalAbbreviations=true / EnableMixedPhonologicalAbbreviations=true.");
 
                 legacyAfter.SetString("RomanizationScheme", "Yale");
                 legacyAfter.SetBool("UseSpaceAsFirstCandidateSelectionKey", true);
-                legacyAfter.SetBool("FuzzyLazySounds", true);
-                legacyAfter.SetBool("EnablePhonologicalAbbreviations", true);
-                legacyAfter.SetBool("EnableMixedPhonologicalAbbreviations", true);
+                legacyAfter.SetBool("FuzzyLazySounds", false);
+                legacyAfter.SetBool("EnablePhonologicalAbbreviations", false);
+                legacyAfter.SetBool("EnableMixedPhonologicalAbbreviations", false);
                 PlistStore.SaveAtomic(legacyCantoPath, legacyAfter);
                 ApplyUserPersonalization(legacyDir, "zh-HK", "Generic-simplex5-hk-cin", "", "Auto", "", out unusedLegacy);
                 PlistDocument legacyPreserved = PlistStore.Load(legacyCantoPath);
                 if (legacyPreserved.GetString("RomanizationScheme", "") != "Yale" ||
                     legacyPreserved.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) != true ||
-                    !legacyPreserved.GetBool("FuzzyLazySounds", false) ||
-                    legacyPreserved.GetBool("EnablePhonologicalAbbreviations", false) != true ||
-                    legacyPreserved.GetBool("EnableMixedPhonologicalAbbreviations", false) != true ||
+                    legacyPreserved.GetBool("FuzzyLazySounds", true) != false ||
+                    legacyPreserved.GetBool("EnablePhonologicalAbbreviations", true) != false ||
+                    legacyPreserved.GetBool("EnableMixedPhonologicalAbbreviations", true) != false ||
                     legacyPreserved.Strings.ContainsKey("EnableInitialAbbreviations"))
                     throw new Exception("EnsureSmartCantoneseDefaults overwrote explicit user-saved SmartCantonese preferences.");
 
@@ -3397,14 +3397,14 @@ namespace KeyKeyInstaller
                         _userChangedIm = true;
                     }
                 };
-                foreach (var rb in new[] { _rbNewYale, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbBlendedMixed, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
+                foreach (var rb in new[] { _rbNewYale, _rbYale, _rbBlendedMixed, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
                 {
                     rb.CheckedChanged += onImRadioChanged;
                 }
                 imGrid.Controls.Add(_rbNewYale, 0, 0);
                 imGrid.Controls.Add(_rbYale, 1, 0);
-                imGrid.Controls.Add(_rbRelaxHk, 0, 1);
-                imGrid.Controls.Add(_rbBlendedMixed, 1, 1);
+                imGrid.Controls.Add(_rbBlendedMixed, 0, 1);
+                imGrid.Controls.Add(_rbRelaxHk, 1, 1);
                 imGrid.Controls.Add(_rbQuick3, 0, 2);
                 imGrid.Controls.Add(_rbCj3, 1, 2);
                 imGrid.Controls.Add(_rbQuick5, 0, 3);

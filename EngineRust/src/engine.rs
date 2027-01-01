@@ -182,9 +182,9 @@ impl Default for SmartCantoneseConfig {
     fn default() -> Self {
         Self {
             scheme: CantoneseScheme::NewYale,
-            fuzzy_lazy_sounds: false,
-            enable_phonological_abbreviations: false,
-            enable_mixed_phonological_abbreviations: false,
+            fuzzy_lazy_sounds: true,
+            enable_phonological_abbreviations: true,
+            enable_mixed_phonological_abbreviations: true,
             selection_keys: "1234567890".chars().collect(),
             buffer_size: 15,
             show_candidate_list_with_space: false,
@@ -917,9 +917,14 @@ impl EngineRuntime {
             .to_string();
         push_im(&mut list, "SmartCantonese", canto_name);
 
-        if let Some(rhk_name) = self.cin_localized_name_without_decode("Generic-Relaxhk-cin", loc) {
-            push_im(&mut list, "Generic-Relaxhk-cin", rhk_name);
-        }
+        let blended_name = ui_loc
+            .pick(
+                "混合輸入（倉頡＋粵語＋英譯）",
+                "混合输入（仓颉＋粤语＋英译）",
+                "Mixed (Cangjie + Cantonese + EN)",
+            )
+            .to_string();
+        push_im(&mut list, BLENDED_MIXED_ID, blended_name);
 
         if self
             .cin_localized_name_without_decode("Generic-NewYale-cin", loc)
@@ -933,6 +938,10 @@ impl EngineRuntime {
                 )
                 .to_string();
             push_im(&mut list, "Generic-NewYale-cin", ny_name);
+        }
+
+        if let Some(rhk_name) = self.cin_localized_name_without_decode("Generic-Relaxhk-cin", loc) {
+            push_im(&mut list, "Generic-Relaxhk-cin", rhk_name);
         }
 
         if let Some(sx_name) = self.cin_localized_name_without_decode("Generic-simplex-cin", loc) {
@@ -950,15 +959,6 @@ impl EngineRuntime {
         if let Some(cj5_name) = self.cin_localized_name_without_decode("Generic-cj5-hk-cin", loc) {
             push_im(&mut list, "Generic-cj5-hk-cin", cj5_name);
         }
-
-        let blended_name = ui_loc
-            .pick(
-                "混合輸入（倉頡＋粵語＋英譯）",
-                "混合输入（仓颉＋粤语＋英译）",
-                "Mixed (Cangjie + Cantonese + EN)",
-            )
-            .to_string();
-        push_im(&mut list, BLENDED_MIXED_ID, blended_name);
 
         if let Some(st5_name) = self.cin_localized_name_without_decode("Generic-stroke5-cin", loc) {
             push_im(&mut list, "Generic-stroke5-cin", st5_name);
@@ -1597,11 +1597,15 @@ impl EngineRuntime {
             if let Some(sc) = root.get_str("RomanizationScheme") {
                 cfg.scheme = CantoneseScheme::from_name(sc);
             }
-            cfg.fuzzy_lazy_sounds = root.get_bool("FuzzyLazySounds", false);
-            cfg.enable_phonological_abbreviations =
-                root.get_bool("EnablePhonologicalAbbreviations", false);
-            cfg.enable_mixed_phonological_abbreviations =
-                root.get_bool("EnableMixedPhonologicalAbbreviations", false);
+            cfg.fuzzy_lazy_sounds = root.get_bool("FuzzyLazySounds", cfg.fuzzy_lazy_sounds);
+            cfg.enable_phonological_abbreviations = root.get_bool(
+                "EnablePhonologicalAbbreviations",
+                cfg.enable_phonological_abbreviations,
+            );
+            cfg.enable_mixed_phonological_abbreviations = root.get_bool(
+                "EnableMixedPhonologicalAbbreviations",
+                cfg.enable_mixed_phonological_abbreviations,
+            );
             if let Some(sk) = root.get_str("CandidateSelectionKeys") {
                 let chars: Vec<char> = sk.chars().collect();
                 if chars.len() >= 4 {
@@ -12050,12 +12054,15 @@ aA 大小混合
         let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string())
             .expect("init zh_HK rt");
         assert_eq!(rt.available_input_methods().len(), 11);
-        assert_eq!(rt.available_input_methods()[1].identifier, "Generic-Relaxhk-cin");
-        assert_eq!(rt.available_input_methods()[1].localized_name, "鬆馳耶魯");
-        assert_eq!(rt.available_input_methods()[6].identifier, "BlendedMixed");
+        assert_eq!(rt.available_input_methods()[1].identifier, "BlendedMixed");
+        assert_eq!(rt.available_input_methods()[2].identifier, "Generic-Relaxhk-cin");
+        assert_eq!(rt.available_input_methods()[2].localized_name, "鬆馳耶魯");
         assert_eq!(rt.available_input_methods()[8].identifier, "HanyuPinyin");
 
-        // 1. SmartCantonese (default Yale): continuous sentence + low-h + default-OFF fuzzy/abbrev + opt-in + OneKey `y`
+        // 1. SmartCantonese (default NewYale): continuous sentence + low-h + default-ON fuzzy/abbrev + explicit-OFF + OneKey `y`
+        assert!(rt.smart_cantonese_config().fuzzy_lazy_sounds);
+        assert!(rt.smart_cantonese_config().enable_phonological_abbreviations);
+        assert!(rt.smart_cantonese_config().enable_mixed_phonological_abbreviations);
         assert!(rt.set_primary_input_method("SmartCantonese"));
         let mut sess = EngineSession::new();
         sess.activate(&mut rt);
@@ -12073,27 +12080,29 @@ aA 大小混合
         let yaht = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
         assert_eq!(yaht.committed_text, "日");
 
-        // Experimental `@CI:` initial abbreviations default OFF (even if legacy `EnableInitialAbbreviations=true`
-        // is present in plist) and activate cleanly when opted in via `EnablePhonologicalAbbreviations=true`.
-        for (seq, disabled) in [("jhy", "張學友"), ("mgs", "唔該晒")] {
+        // `@CI:` initial abbreviations default ON out of the box, stay disabled when explicitly set OFF
+        // (even if retired `EnableInitialAbbreviations=true` is present), and re-activate on `true`.
+        for (seq, expected) in [("jhy", "張學友"), ("mgs", "唔該晒")] {
             for b in seq.as_bytes() {
                 sess.handle_ov_key(&mut rt, *b as u32, 0, "");
             }
             let ab_default = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
-            assert_ne!(ab_default.committed_text, disabled, "default-OFF @CI: `{seq}`");
+            assert_eq!(ab_default.committed_text, expected, "default-ON @CI: `{seq}`");
         }
 
         fs::write(
             user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>FuzzyLazySounds</key><string>true</string><key>EnableInitialAbbreviations</key><string>true</string></dict></plist>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>FuzzyLazySounds</key><string>true</string><key>EnablePhonologicalAbbreviations</key><string>false</string><key>EnableInitialAbbreviations</key><string>true</string></dict></plist>\n",
         )
         .unwrap();
         rt.check_and_reload_config_if_needed(true, false);
-        for b in b"jhy" {
-            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        for (seq, disabled) in [("jhy", "張學友"), ("mgs", "唔該晒")] {
+            for b in seq.as_bytes() {
+                sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+            }
+            let ab_off = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
+            assert_ne!(ab_off.committed_text, disabled, "explicit-OFF @CI: `{seq}`");
         }
-        let ab_legacy = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
-        assert_ne!(ab_legacy.committed_text, "張學友");
 
         fs::write(
             user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
@@ -12180,9 +12189,26 @@ aA 大小混合
             ok_ycyun.candidates
         );
         sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
-        // Verify independent `EnableMixedPhonologicalAbbreviations` plist loading (default OFF,
-        // opt-in ON decodes `hgong` -> `香港` without enabling pure all-onset `mgs` -> `唔該晒`).
+        // Verify independent `EnableMixedPhonologicalAbbreviations` plist loading (default ON,
+        // explicit OFF disables `hgong` -> `香港`, and mixed-only ON decodes `hgong` -> `香港`
+        // without enabling pure all-onset `mgs` -> `唔該晒`).
+        assert!(rt.smart_cantonese_config().enable_mixed_phonological_abbreviations);
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>EnablePhonologicalAbbreviations</key><string>false</string><key>EnableMixedPhonologicalAbbreviations</key><string>false</string></dict></plist>\n",
+        )
+        .unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
         assert!(!rt.smart_cantonese_config().enable_mixed_phonological_abbreviations);
+        let mut mixed_off_hk = StepSnapshot::default();
+        for b in b"hgong" {
+            mixed_off_hk = sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        assert_ne!(
+            mixed_off_hk.composing_text, "香港",
+            "Explicit EnableMixedPhonologicalAbbreviations=false must disable `hgong` -> `香港`"
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
         fs::write(
             user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>EnablePhonologicalAbbreviations</key><string>false</string><key>EnableMixedPhonologicalAbbreviations</key><string>true</string></dict></plist>\n",
@@ -14066,8 +14092,9 @@ go 哥
             "available_input_methods must not decode Relaxhk.cin at startup"
         );
         let ims = rt.available_input_methods();
-        assert_eq!(ims[1].identifier, "Generic-Relaxhk-cin");
-        assert_eq!(ims[1].localized_name, "鬆馳耶魯");
+        assert_eq!(ims[1].identifier, "BlendedMixed");
+        assert_eq!(ims[2].identifier, "Generic-Relaxhk-cin");
+        assert_eq!(ims[2].localized_name, "鬆馳耶魯");
         assert_eq!(rt.lexicon.decoded_system_cin_count(), 0);
 
         assert!(rt.set_primary_input_method("Generic-Relaxhk-cin"));
@@ -14230,18 +14257,19 @@ go 哥
             "available_input_methods must not decode NewYale.cin at startup"
         );
         let ims = rt.available_input_methods();
-        assert_eq!(ims[1].identifier, "Generic-NewYale-cin");
-        assert_eq!(ims[1].localized_name, "新耶魯（單字碼表）");
+        assert_eq!(ims[1].identifier, "BlendedMixed");
+        assert_eq!(ims[2].identifier, "Generic-NewYale-cin");
+        assert_eq!(ims[2].localized_name, "新耶魯（單字碼表）");
         assert!(
-            ims[1].suppressed,
+            ims[2].suppressed,
             "Generic-NewYale-cin must be suppressed by default when ModulesSuppressedFromUI is absent"
         );
         assert_eq!(rt.lexicon.decoded_system_cin_count(), 0);
 
         let cn_rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_CN".to_string()).unwrap();
-        assert_eq!(cn_rt.available_input_methods()[1].localized_name, "新耶鲁（单字码表）");
+        assert_eq!(cn_rt.available_input_methods()[2].localized_name, "新耶鲁（单字码表）");
         let en_rt = EngineRuntime::initialize(data_dir, user_dir, "en".to_string()).unwrap();
-        assert_eq!(en_rt.available_input_methods()[1].localized_name, "NewYale (Single-Char Table)");
+        assert_eq!(en_rt.available_input_methods()[2].localized_name, "NewYale (Single-Char Table)");
 
         assert!(rt.set_primary_input_method("Generic-NewYale-cin"));
         let mut sess = EngineSession::new();
@@ -18428,10 +18456,23 @@ abc 乙
         assert_eq!(rt.primary_input_method(), "SmartCantonese");
         let ims = rt.available_input_methods();
         assert_eq!(ims.len(), 12);
-        assert_eq!(ims[0].identifier, "SmartCantonese");
-        assert_eq!(ims[7].identifier, "BlendedMixed");
-        assert_eq!(ims[8].identifier, "Generic-stroke5-cin");
-        assert_eq!(ims[9].identifier, "HanyuPinyin");
+        let expected_ids = [
+            "SmartCantonese",
+            "BlendedMixed",
+            "Generic-NewYale-cin",
+            "Generic-Relaxhk-cin",
+            "Generic-simplex-cin",
+            "Generic-cj-cin",
+            "Generic-simplex5-hk-cin",
+            "Generic-cj5-hk-cin",
+            "Generic-stroke5-cin",
+            "HanyuPinyin",
+            "SmartMandarin",
+            "TraditionalMandarin",
+        ];
+        for (idx, exp_id) in expected_ids.iter().enumerate() {
+            assert_eq!(ims[idx].identifier, *exp_id, "IM slot {idx} mismatch");
+        }
         assert_eq!(ims[9].localized_name, "漢語拼音");
 
         assert!(rt.set_primary_input_method("HanyuPinyin"));
@@ -20113,7 +20154,7 @@ abc 乙
 
         // 1. `rrr`: exact `#1 品` stays locked, Layer 3.5 appends all 9 BIG5-HKSCS prefix completions
         //    (up to cap 12, never truncated at 6), trailing `"rrr"` (`EN`) stays last,
-        //    `Enter` commits `"rrr"` directly from Page 1, and `Space` commits `"品"`.
+        //    `Enter` commits `"rrr"` directly from Page 1, and `Space` flips 2-page list to Page 2.
         type_str(&mut sess, &mut rt, "rrr");
         let rrr_snap = sess.snapshot(&rt, false);
         assert_eq!(rrr_snap.all_candidates.first().map(|s| s.as_str()), Some("品"));
