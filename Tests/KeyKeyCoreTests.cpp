@@ -2585,8 +2585,12 @@ int main(int argc, char* argv[]) {
         //              trilingual localized names, reverse lookup, live auto-compose, Page-1 colloquial/morpheme/HK-variant rankings.
         {
             std::wstring nyHk, nyCn, nyEn;
+            bool nySuppressedDefault = false;
             for (const auto& m : cRt.availableInputMethods()) {
-                if (m.identifier == "Generic-NewYale-cin") nyHk = m.localizedName;
+                if (m.identifier == "Generic-NewYale-cin") {
+                    nyHk = m.localizedName;
+                    nySuppressedDefault = m.suppressed;
+                }
             }
             {
                 KeyKeyEngineRuntime cnNyRt(dataDir, cantoUser.wstring(), "zh_CN", false);
@@ -2598,10 +2602,11 @@ int main(int argc, char* argv[]) {
                     if (m.identifier == "Generic-NewYale-cin") nyEn = m.localizedName;
                 }
             }
-            Expect(nyHk == L"\u65B0\u8036\u9B6F" &&
-                   nyCn == L"\u65B0\u8036\u9C81" &&
-                   nyEn == L"NewYale",
-                   "Section 23c-newyale: Localized names resolve cleanly (新耶魯 / 新耶鲁 / NewYale)");
+            Expect(nyHk == L"\u65B0\u8036\u9B6F\uFF08\u55AE\u5B57\u78BC\u8868\uFF09" &&
+                   nyCn == L"\u65B0\u8036\u9C81\uFF08\u5355\u5B57\u7801\u8868\uFF09" &&
+                   nyEn == L"NewYale (Single-Char Table)" &&
+                   nySuppressedDefault,
+                   "Section 23c-newyale: Localized names resolve cleanly and default-suppress Generic-NewYale-cin when absent");
 
             Expect(cRt.setReverseLookup("ReverseLookup-Generic-NewYale-cin"),
                    "Section 23c-newyale: Enable ReverseLookup-Generic-NewYale-cin");
@@ -7076,6 +7081,73 @@ int main(int argc, char* argv[]) {
             s47->deactivate();
         }
         std::filesystem::remove_all(u47, ec);
+    }
+
+    // 48. v1.1.5 real cooked KLM: Generic-NewYale-cin default suppression + ReverseLookup immunity
+    //     and independent per-IME UseSpaceAsFirstCandidateSelectionKey (BlendedMixed & HanyuPinyin).
+    {
+        std::filesystem::path u48 = tempUser / "v115_product_unification";
+        std::filesystem::remove_all(u48, ec);
+        std::filesystem::create_directories(u48, ec);
+
+        KeyKeyEngineRuntime rt48(dataDir, u48.wstring(), "zh_HK", false);
+        Expect(rt48.isInitialized(), "Section 48: Initialize real cooked KLM runtime");
+        if (rt48.isInitialized()) {
+            bool nySup = false;
+            for (const auto& m : rt48.availableInputMethods()) {
+                if (m.identifier == "Generic-NewYale-cin") nySup = m.suppressed;
+            }
+            Expect(nySup && rt48.setReverseLookup("ReverseLookup-Generic-NewYale-cin"),
+                   "Section 48: Fresh runtime suppresses Generic-NewYale-cin while keeping ReverseLookup active");
+
+            {
+                std::ofstream gpl(u48 / "com.keykeywin.KeyKey.plist", std::ios::binary);
+                gpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+                    << "<key>PrimaryInputMethod</key><string>BlendedMixed</string>"
+                    << "<key>EnableEnglishTranslation</key><string>true</string></dict></plist>\n";
+                std::ofstream bpl(u48 / "com.keykeywin.KeyKey.BlendedMixed.plist", std::ios::binary);
+                bpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+                    << "<key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>\n";
+            }
+            rt48.checkAndReloadConfigIfNeeded(true);
+            auto s48 = rt48.createSession();
+            s48->activate();
+
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*s48, "ngo", committed, res);
+            KeyKeyStepResult mixP2 = s48->handleOVKey(OVKeyCode::Space, 0);
+            Expect(res.pageCount >= 2 && mixP2.candidateVisible && mixP2.currentPage == 1 && mixP2.committedText.empty(),
+                   "Section 48: BlendedMixed.plist Space=NextPage flips multi-page 'ngo' 0 -> 1");
+            s48->clearComposition();
+
+            committed.clear();
+            TypeKeys(*s48, "hqi", committed, res);
+            Expect(res.pageCount == 1 && s48->handleOVKey(OVKeyCode::Space, 0).committedText == L"\u6211",
+                   "Section 48: BlendedMixed single-page 'hqi' + Space commits 我");
+
+            Expect(rt48.setPrimaryInputMethod("HanyuPinyin"), "Section 48: Switch to HanyuPinyin");
+            s48->activate();
+            committed.clear();
+            TypeKeys(*s48, "ni", committed, res);
+            Expect(!s48->handleOVKey(OVKeyCode::Space, 0).committedText.empty(),
+                   "Section 48: HanyuPinyin stays SendCandidate independently of BlendedMixed=false");
+
+            {
+                std::ofstream ppl(u48 / "com.keykeywin.KeyKey.HanyuPinyin.plist", std::ios::binary);
+                ppl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+                    << "<key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>\n";
+            }
+            rt48.checkAndReloadConfigIfNeeded(true);
+            committed.clear();
+            TypeKeys(*s48, "ni", committed, res);
+            KeyKeyStepResult pyP2 = s48->handleOVKey(OVKeyCode::Space, 0);
+            Expect(pyP2.candidateVisible && pyP2.currentPage == 1 && pyP2.committedText.empty(),
+                   "Section 48: HanyuPinyin.plist Space=NextPage flips 'ni' 0 -> 1");
+            s48->clearComposition();
+            s48->deactivate();
+        }
+        std::filesystem::remove_all(u48, ec);
     }
 
     std::filesystem::remove_all(tempUser, ec);

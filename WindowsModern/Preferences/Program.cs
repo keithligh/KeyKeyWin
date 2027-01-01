@@ -541,6 +541,8 @@ namespace KeyKeyPreferences
                     throw new Exception("ShouldUseNotifyWindow should default to false (quiet mode switches).");
                 if (!reloaded.GetBool("ShouldShowFloatingBar", false))
                     throw new Exception("ShouldShowFloatingBar should default to true.");
+                if (!reloaded.GetArray("ModulesSuppressedFromUI").Contains("Generic-NewYale-cin"))
+                    throw new Exception("Fresh Preferences save should suppress Generic-NewYale-cin by default when PrimaryInputMethod != Generic-NewYale-cin.");
                 var cantoDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "SmartCantonese"));
                 if (cantoDefaults.GetString("RomanizationScheme", "") != "NewYale" ||
                     cantoDefaults.GetBool("FuzzyLazySounds", true) ||
@@ -552,6 +554,12 @@ namespace KeyKeyPreferences
                     !cantoDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) ||
                     cantoDefaults.GetString("CandidateSelectionKeys", "") != "1234567890")
                     throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=true, and CandidateSelectionKeys=1234567890.");
+                var blendedDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "BlendedMixed"));
+                if (!blendedDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
+                    throw new Exception("BlendedMixed defaults should have UseSpaceAsFirstCandidateSelectionKey=true.");
+                var pinyinDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "HanyuPinyin"));
+                if (!pinyinDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
+                    throw new Exception("HanyuPinyin defaults should have UseSpaceAsFirstCandidateSelectionKey=true.");
 
                 // 1b. Verify live UI language hot-swap on Apply, disabled ChineseConverterToggleKey, and auto-filled phrase reading.
                 using (var langForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
@@ -667,38 +675,28 @@ namespace KeyKeyPreferences
                 if (PlistStore.Load(generalPlist).GetBool("ToggleFullWidthWithShiftSpace", true))
                     throw new Exception("ToggleFullWidthWithShiftSpace=false did not persist cleanly.");
 
-                // 1b-4. Verify v1.1.4 AssociatedPhraseSpacePages (Tab 0 <-> Tab 2 sync, enable/disable gating,
-                //       and persistence) and ShowCantonesePronunciation (default=false + persistence round-trip).
+                // 1b-4. Verify v1.1.4 AssociatedPhraseSpacePages (single-home Tab 0 gating & persistence)
+                //       and ShowCantonesePronunciation (default=false + persistence round-trip).
                 string cantoPlistPath = PlistStore.PathForModule(isolatedDir, "SmartCantonese");
                 using (var v114Form = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
                     if (v114Form.IsAssociatedPhraseSpacePagesCheckedForTest() ||
-                        v114Form.IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest() ||
                         v114Form.IsCantoShowPronunciationCheckedForTest())
                     {
                         throw new Exception("v1.1.4 opt-in checkboxes must default to unchecked.");
                     }
-                    // Disable Associated Phrases -> both Space-paging checkboxes disable non-destructively.
+                    // Disable Associated Phrases -> Space-paging checkbox disables non-destructively.
                     v114Form.SetAssociatedPhraseEnabledForTest(false);
-                    if (v114Form.IsAssociatedPhraseSpacePagesEnabledForTest() ||
-                        v114Form.IsCjSimplexAssociatedPhraseSpacePagesEnabledForTest())
+                    if (v114Form.IsAssociatedPhraseSpacePagesEnabledForTest())
                     {
-                        throw new Exception("Disabling Associated Phrases must disable both Space-paging checkboxes.");
+                        throw new Exception("Disabling Associated Phrases must disable Space-paging checkbox.");
                     }
                     v114Form.SetAssociatedPhraseEnabledForTest(true);
-                    if (!v114Form.IsAssociatedPhraseSpacePagesEnabledForTest() ||
-                        !v114Form.IsCjSimplexAssociatedPhraseSpacePagesEnabledForTest())
+                    if (!v114Form.IsAssociatedPhraseSpacePagesEnabledForTest())
                     {
-                        throw new Exception("Enabling Associated Phrases must re-enable both Space-paging checkboxes.");
+                        throw new Exception("Enabling Associated Phrases must re-enable Space-paging checkbox.");
                     }
-                    // Tab 0 -> Tab 2 mirror & Tab 2 -> Tab 0 mirror.
                     v114Form.SetAssociatedPhraseSpacePagesForTest(true);
-                    if (!v114Form.IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest())
-                        throw new Exception("Tab 0 AssociatedPhraseSpacePages toggle did not mirror to Tab 2.");
-                    v114Form.SetCjSimplexAssociatedPhraseSpacePagesForTest(false);
-                    if (v114Form.IsAssociatedPhraseSpacePagesCheckedForTest())
-                        throw new Exception("Tab 2 AssociatedPhraseSpacePages toggle did not mirror to Tab 0.");
-                    v114Form.SetCjSimplexAssociatedPhraseSpacePagesForTest(true);
                     v114Form.SetCantoShowPronunciationForTest(true);
                     v114Form.SaveSettings();
                 }
@@ -709,7 +707,6 @@ namespace KeyKeyPreferences
                 using (var v114Reload = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
                     if (!v114Reload.IsAssociatedPhraseSpacePagesCheckedForTest() ||
-                        !v114Reload.IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest() ||
                         !v114Reload.IsCantoShowPronunciationCheckedForTest())
                     {
                         throw new Exception("Reloading PreferencesForm did not restore v1.1.4 opt-in checkboxes.");
@@ -1113,6 +1110,9 @@ namespace KeyKeyPreferences
 
                 using (var customForm = new PreferencesForm(isolatedDir, systemDb, false, "en", true))
                 {
+                    if (customForm.IsModuleEnabledForTest("Generic-NewYale-cin"))
+                        throw new Exception("Generic-NewYale-cin should start unchecked by default.");
+
                     if (!customForm.SetModuleEnabledForTest("SmartCantonese", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-Relaxhk-cin", false) ||
                         !customForm.SetModuleEnabledForTest("Generic-NewYale-cin", false) ||
@@ -1181,13 +1181,19 @@ namespace KeyKeyPreferences
                         throw new Exception("Apply button did not enable after modifying settings.");
                     customForm.SetCantoneseOptionsForTest("Yale", true, true, true);
                     customForm.SetCantoneseAdvancedForTest(true, true);
-                    customForm.SetCantoneseSpaceModeForTest(false);
+                    // Verify per-IME Space Key independence across Cantonese, Mixed Input, and Hanyu Pinyin:
+                    customForm.SetPerImSpaceModesForTest(false, true, false);
+                    if (!customForm.MatchesPerImSpaceModesForTest(false, true, false))
+                        throw new Exception("Per-IME Space Key combos unexpectedly cross-synced across tabs.");
+                    customForm.SetPerImSpaceModesForTest(true, false, false);
+                    if (!customForm.MatchesPerImSpaceModesForTest(true, false, false))
+                        throw new Exception("Per-IME Space Key combos failed to hold independent (true, false, false) state.");
                     customForm.SetHanyuPinyinOptionsForTest("234567890", "Punctuations-cj-halfwidth-cin", true, false, false, false);
-                    if (!customForm.IsEnableEnglishTranslationSyncedForTest(false))
-                        throw new Exception("EnableEnglishTranslation should default to false across General and Cangjie/Quick tabs.");
-                    customForm.SetEnableEnglishTranslationViaCangjieMirrorForTest(true);
-                    if (!customForm.IsEnableEnglishTranslationSyncedForTest(true))
-                        throw new Exception("EnableEnglishTranslation did not synchronize from Cangjie/Quick mirror to General tab.");
+                    if (customForm.IsEnableEnglishTranslationCheckedForTest())
+                        throw new Exception("EnableEnglishTranslation should default to false in General tab.");
+                    customForm.SetEnableEnglishTranslationForTest(true);
+                    if (!customForm.IsEnableEnglishTranslationCheckedForTest())
+                        throw new Exception("EnableEnglishTranslation toggle did not update General tab checkbox.");
                     customForm.SetBlendedMixedCangjieGenerationForTest("5");
                     string customEnSrc = Path.Combine(isolatedDir, "custom_en_import.txt");
                     File.WriteAllText(customEnSrc, "# comment\nbut\t點都好,但係\nmeeting=開會,會議\n", new UTF8Encoding(false));
@@ -1247,16 +1253,17 @@ namespace KeyKeyPreferences
                     cantoDocCheck.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     !cantoDocCheck.GetBool("UseDynamicFrequency", false) ||
                     !cantoDocCheck.GetBool("AllowNumericToneInput", false) ||
-                    cantoDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
+                    !cantoDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
                     throw new Exception("SmartCantonese plist did not round-trip Yale/fuzzy/phonological-abbrev/mixed-abbrev/frequency/numeric-tone/space-mode settings cleanly.");
                 var pinyinDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "HanyuPinyin"));
                 if (pinyinDocCheck.GetString("CandidateSelectionKeys", "") != "234567890" ||
                     pinyinDocCheck.GetString("UseOverrideTable", "") != "Punctuations-cj-halfwidth-cin" ||
                     !pinyinDocCheck.GetBool("AllowNumericToneInput", false) ||
                     pinyinDocCheck.GetBool("UseDynamicFrequency", true) ||
+                    pinyinDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) ||
                     pinyinDocCheck.GetBool("ClearComposingTextWithEsc", true) ||
                     pinyinDocCheck.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", true))
-                    throw new Exception("HanyuPinyin plist did not round-trip selection/punctuation/tone/frequency/esc/shift settings cleanly.");
+                    throw new Exception("HanyuPinyin plist did not round-trip selection/space/punctuation/tone/frequency/esc/shift settings cleanly.");
                 if (!afterCustomSave.GetArray("ActivatedAroundFilters").Contains("ReverseLookup-Cantonese-Yale"))
                     throw new Exception("ReverseLookup-Cantonese-Yale did not persist in ActivatedAroundFilters.");
                 var cannedCats = PlistStore.LoadUserCannedCategories(isolatedDir);
@@ -1278,8 +1285,9 @@ namespace KeyKeyPreferences
                 if (!afterCustomSave.GetBool("EnableEnglishTranslation", false))
                     throw new Exception("EnableEnglishTranslation=true did not persist to com.keykeywin.KeyKey.plist.");
                 var blendedDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "BlendedMixed"));
-                if (blendedDocCheck.GetString("CangjieGeneration", "") != "5")
-                    throw new Exception("BlendedMixed CangjieGeneration=5 did not persist.");
+                if (blendedDocCheck.GetString("CangjieGeneration", "") != "5" ||
+                    blendedDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
+                    throw new Exception("BlendedMixed CangjieGeneration=5 / UseSpaceAsFirstCandidateSelectionKey=false did not persist.");
                 string customEnOnDisk = PlistStore.PathForCustomEnglishTranslation(isolatedDir);
                 if (!File.Exists(customEnOnDisk) || !File.ReadAllText(customEnOnDisk, new UTF8Encoding(false)).Contains("but\t點都好,但係"))
                     throw new Exception("CustomEnglishTranslation.txt did not persist cleanly.");
@@ -1290,9 +1298,11 @@ namespace KeyKeyPreferences
                     throw new Exception("TryParseCustomEnglishTranslationBytes accepted non-ASCII-alpha key.");
                 using (var enReload = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", true))
                 {
-                    if (!enReload.IsEnableEnglishTranslationSyncedForTest(true) ||
+                    if (!enReload.IsEnableEnglishTranslationCheckedForTest() ||
                         enReload.GetCustomEnglishTranslationWordCountForTest() != 2)
                         throw new Exception("Reloaded PreferencesForm did not restore EnableEnglishTranslation / CustomEnglishTranslation state.");
+                    if (!enReload.MatchesPerImSpaceModesForTest(true, false, false))
+                        throw new Exception("Reloaded PreferencesForm did not restore independent per-IME Space Key modes.");
                     enReload.ClearCustomEnglishTranslationForTest();
                     enReload.SaveSettings();
                 }

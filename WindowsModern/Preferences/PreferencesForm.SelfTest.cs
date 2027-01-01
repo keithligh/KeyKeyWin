@@ -503,9 +503,18 @@ namespace KeyKeyPreferences
             _chkCantoNumericTones.Checked = numericTones;
         }
 
-        public void SetCantoneseSpaceModeForTest(bool sendFirst)
+        public void SetPerImSpaceModesForTest(bool cantoSendFirst, bool blendedSendFirst, bool pinyinSendFirst)
         {
-            SelectComboByKey(_cmbCantoSpaceMode, sendFirst ? "SendCandidate" : "NextPage");
+            SelectComboByKey(_cmbCantoSpaceMode, cantoSendFirst ? "SendCandidate" : "NextPage");
+            SelectComboByKey(_cmbBlendedSpaceMode, blendedSendFirst ? "SendCandidate" : "NextPage");
+            SelectComboByKey(_cmbPinyinSpaceMode, pinyinSendFirst ? "SendCandidate" : "NextPage");
+        }
+
+        public bool MatchesPerImSpaceModesForTest(bool cantoSendFirst, bool blendedSendFirst, bool pinyinSendFirst)
+        {
+            return string.Equals(SelectedComboKey(_cmbCantoSpaceMode, ""), cantoSendFirst ? "SendCandidate" : "NextPage", StringComparison.Ordinal) &&
+                   string.Equals(SelectedComboKey(_cmbBlendedSpaceMode, ""), blendedSendFirst ? "SendCandidate" : "NextPage", StringComparison.Ordinal) &&
+                   string.Equals(SelectedComboKey(_cmbPinyinSpaceMode, ""), pinyinSendFirst ? "SendCandidate" : "NextPage", StringComparison.Ordinal);
         }
 
         public void SelectCangjieGenerationForTest(string gen)
@@ -761,8 +770,7 @@ namespace KeyKeyPreferences
 
         public bool IsClearCustomAssociatedPhrasesEnabledForTest()
         {
-            return _btnClearCustomAssoc != null && _btnClearCustomAssoc.Enabled &&
-                   _btnCjClearCustomAssoc != null && _btnCjClearCustomAssoc.Enabled;
+            return _btnClearCustomAssoc != null && _btnClearCustomAssoc.Enabled;
         }
 
         public void ClearCustomAssociatedPhrasesForTest()
@@ -775,20 +783,17 @@ namespace KeyKeyPreferences
             return _pendingCustomAssocHeadCount;
         }
 
-        public void SetEnableEnglishTranslationViaCangjieMirrorForTest(bool enabled)
+        public void SetEnableEnglishTranslationForTest(bool enabled)
         {
-            if (_chkCjSimplexEnableEnglishTranslation != null)
+            if (_chkEnableEnglishTranslation != null)
             {
-                _chkCjSimplexEnableEnglishTranslation.Checked = enabled;
+                _chkEnableEnglishTranslation.Checked = enabled;
             }
         }
 
-        public bool IsEnableEnglishTranslationSyncedForTest(bool expected)
+        public bool IsEnableEnglishTranslationCheckedForTest()
         {
-            return _chkEnableEnglishTranslation != null &&
-                   _chkCjSimplexEnableEnglishTranslation != null &&
-                   _chkEnableEnglishTranslation.Checked == expected &&
-                   _chkCjSimplexEnableEnglishTranslation.Checked == expected;
+            return _chkEnableEnglishTranslation != null && _chkEnableEnglishTranslation.Checked;
         }
 
         public void SetBlendedMixedCangjieGenerationForTest(string gen)
@@ -856,9 +861,43 @@ namespace KeyKeyPreferences
                 return false;
             }
 
+            string nyModLabel = _chkModules.Items.Count > 2 && _chkModules.Items[2] != null ? _chkModules.Items[2].ToString() : string.Empty;
+            string expectedNyTag = T("單字碼表", "单字码表", "Single-Char Table");
+            if (nyModLabel.IndexOf(expectedNyTag, StringComparison.Ordinal) < 0)
+            {
+                return false;
+            }
+
+            // 2b. Verify Generic-NewYale-cin absent-key suppression, upgrade safety, and explicit empty []
+            PlistDocument savedGenDoc = _generalDoc;
+            string savedPrimaryIm = SelectedComboKey(_cmbPrimaryIm, PlistStore.DefaultPrimaryInputMethod);
+            bool prevSupDirty = _suppressDirty;
+            _suppressDirty = true;
+            try
+            {
+                _generalDoc = new PlistDocument();
+                PopulateModuleManagementList();
+                bool nySupFresh = !IsModuleEnabledForTest("Generic-NewYale-cin");
+                _generalDoc.SetString("PrimaryInputMethod", "Generic-NewYale-cin");
+                PopulateModuleManagementList();
+                bool nyUpgKept = IsModuleEnabledForTest("Generic-NewYale-cin");
+                _generalDoc = new PlistDocument();
+                _generalDoc.SetArray("ModulesSuppressedFromUI", new List<string>());
+                PopulateModuleManagementList();
+                bool nyEmptyKept = IsModuleEnabledForTest("Generic-NewYale-cin");
+                if (!nySupFresh || !nyUpgKept || !nyEmptyKept) return false;
+            }
+            finally
+            {
+                _generalDoc = savedGenDoc;
+                PopulateModuleManagementList();
+                SelectComboByKey(_cmbPrimaryIm, savedPrimaryIm);
+                _suppressDirty = prevSupDirty;
+            }
+
             // 3. Verify 1st-time safe global shortcut defaults (Shift toggle, Ctrl+Alt+S, Ctrl+Alt+G, OneKey all OFF)
-            //    and Cantonese defaults (NewYale #1 default, Jyutping last #5, ReverseLookup Jyutping last built-in,
-            //    Fuzzy default OFF, Shift+Letter uppercase, dynamic frequency, Space=SendCandidate, floating bar, Phrases scope note)
+            //    and Cantonese/Mixed/Pinyin defaults (NewYale #1 default, Jyutping last #5, ReverseLookup Jyutping last built-in,
+            //    Fuzzy default OFF, Shift+Letter uppercase, dynamic frequency, per-IME Space=SendCandidate, floating bar, Phrases scope note)
             if (_chkShiftToggle.Checked || _chkCapsLockAlpha.Checked ||
                 SelectedComboKey(_cmbSimpToggleKey, "BAD") != "" ||
                 SelectedComboKey(_cmbRepeatCommitKey, "BAD") != "" ||
@@ -871,6 +910,8 @@ namespace KeyKeyPreferences
                 !_chkCantoShiftUppercase.Checked || !_chkCantoDynamicFreq.Checked ||
                 _chkCantoNumericTones.Checked || !_chkShowFloatingBar.Checked ||
                 SelectedComboKey(_cmbCantoSpaceMode, "") != "SendCandidate" ||
+                _cmbBlendedSpaceMode == null || SelectedComboKey(_cmbBlendedSpaceMode, "") != "SendCandidate" ||
+                _cmbPinyinSpaceMode == null || SelectedComboKey(_cmbPinyinSpaceMode, "") != "SendCandidate" ||
                 _lblPhraseScopeNote == null || string.IsNullOrWhiteSpace(_lblPhraseScopeNote.Text)) return false;
             int revJpIdx = -1;
             int revCj3Idx = -1;
@@ -946,34 +987,31 @@ namespace KeyKeyPreferences
                 return false;
             }
 
-            // 4. Verify Cangjie/Quick tab binds live to active generation (5代 vs 3代) independently
-            //    and two-way mirrors the AssociatedPhrase toggle + lexicon mode selector with General.
-            SelectPage(_tabCangjieSimplex);
-            if (_chkCjSimplexAssociatedPhrase == null ||
-                _cmbAssociatedPhraseMode == null ||
-                _cmbCjSimplexAssociatedPhraseMode == null ||
-                _chkCjSimplexAssociatedPhrase.Checked != _chkAssociatedPhrase.Checked ||
-                SelectedComboKey(_cmbCjSimplexAssociatedPhraseMode, "") != SelectedComboKey(_cmbAssociatedPhraseMode, ""))
+            // 4. Verify single-home General Associated Phrases gating, Tab 2 -> Tab 0 jump link,
+            //    and Cangjie/Quick live generation binding (5代 vs 3代) independently.
+            SelectPage(_tabGeneral);
+            if (_chkAssociatedPhrase == null || _cmbAssociatedPhraseMode == null || _chkAssociatedPhraseSpacePages == null)
             {
                 return false;
             }
             bool origAssoc = _chkAssociatedPhrase.Checked;
             string origAssocMode = SelectedComboKey(_cmbAssociatedPhraseMode, "Cantonese");
-            _chkCjSimplexAssociatedPhrase.Checked = true;
-            bool assocEnabledSynced = _chkAssociatedPhrase.Checked &&
-                                      _cmbAssociatedPhraseMode.Enabled &&
-                                      _cmbCjSimplexAssociatedPhraseMode.Enabled;
-            SelectComboByKey(_cmbCjSimplexAssociatedPhraseMode, "Written");
-            bool modeMirroredToGeneral = SelectedComboKey(_cmbAssociatedPhraseMode, "") == "Written";
-            SelectComboByKey(_cmbAssociatedPhraseMode, "Cantonese");
-            bool modeMirroredToQuick = SelectedComboKey(_cmbCjSimplexAssociatedPhraseMode, "") == "Cantonese";
-            _chkCjSimplexAssociatedPhrase.Checked = false;
-            bool assocDisabledSynced = !_chkAssociatedPhrase.Checked &&
-                                       !_cmbAssociatedPhraseMode.Enabled &&
-                                       !_cmbCjSimplexAssociatedPhraseMode.Enabled;
+            _chkAssociatedPhrase.Checked = true;
+            bool assocEnabledOk = _cmbAssociatedPhraseMode.Enabled && _chkAssociatedPhraseSpacePages.Enabled;
+            SelectComboByKey(_cmbAssociatedPhraseMode, "Written");
+            bool assocModeChanged = SelectedComboKey(_cmbAssociatedPhraseMode, "") == "Written";
+            _chkAssociatedPhrase.Checked = false;
+            bool assocDisabledOk = !_cmbAssociatedPhraseMode.Enabled && !_chkAssociatedPhraseSpacePages.Enabled;
             _chkAssociatedPhrase.Checked = origAssoc;
             SelectComboByKey(_cmbAssociatedPhraseMode, origAssocMode);
-            if (!assocEnabledSynced || !modeMirroredToGeneral || !modeMirroredToQuick || !assocDisabledSynced)
+            if (!assocEnabledOk || !assocModeChanged || !assocDisabledOk)
+                return false;
+            SelectPage(_tabCangjieSimplex);
+            if (_lnkGeneralAssocEn == null || !_lnkGeneralAssocEn.Enabled || _lnkGeneralAssocEn.UseMnemonic ||
+                _lnkGeneralAssocEn.Links.Count != 1 || !_tabCangjieSimplex.Contains(_lnkGeneralAssocEn) ||
+                string.IsNullOrWhiteSpace(_lnkGeneralAssocEn.Text) ||
+                _lnkGeneralAssocEn.Text.IndexOf("&&", StringComparison.Ordinal) >= 0 ||
+                (string.Equals(_lang, "en", StringComparison.Ordinal) && _lnkGeneralAssocEn.Text.IndexOf('&') < 0))
                 return false;
             // Default generation selector must start on Classic Gen 3 ("3") with BIG5-HKSCS selected first
             if (!IsCangjieGenerationBoundToForTest("3") ||
@@ -1645,24 +1683,6 @@ namespace KeyKeyPreferences
         public bool IsAssociatedPhraseSpacePagesEnabledForTest()
         {
             return _chkAssociatedPhraseSpacePages != null && _chkAssociatedPhraseSpacePages.Enabled;
-        }
-
-        public void SetCjSimplexAssociatedPhraseSpacePagesForTest(bool enabled)
-        {
-            if (_chkCjSimplexAssociatedPhraseSpacePages != null)
-            {
-                _chkCjSimplexAssociatedPhraseSpacePages.Checked = enabled;
-            }
-        }
-
-        public bool IsCjSimplexAssociatedPhraseSpacePagesCheckedForTest()
-        {
-            return _chkCjSimplexAssociatedPhraseSpacePages != null && _chkCjSimplexAssociatedPhraseSpacePages.Checked;
-        }
-
-        public bool IsCjSimplexAssociatedPhraseSpacePagesEnabledForTest()
-        {
-            return _chkCjSimplexAssociatedPhraseSpacePages != null && _chkCjSimplexAssociatedPhraseSpacePages.Enabled;
         }
 
         public void SetCantoShowPronunciationForTest(bool enabled)

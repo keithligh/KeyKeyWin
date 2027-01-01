@@ -1067,8 +1067,11 @@ namespace KeyKeyInstaller
             if (!generalDoc.Strings.ContainsKey("RepeatLastCommitTextKey"))
                 generalDoc.SetString("RepeatLastCommitTextKey", "");
 
-            // Ensure chosen primary IM is never suppressed
-            var sup = generalDoc.GetArray("ModulesSuppressedFromUI");
+            // On fresh setup (absent ModulesSuppressedFromUI), hide legacy single-char Generic-NewYale-cin
+            // unless it is the chosen/preserved primary IM; honor existing saved lists unchanged on upgrades.
+            List<string> sup = generalDoc.Arrays.ContainsKey("ModulesSuppressedFromUI")
+                ? generalDoc.GetArray("ModulesSuppressedFromUI")
+                : new List<string> { "Generic-NewYale-cin" };
             sup.RemoveAll(x => string.Equals(x, effectivePrimary, StringComparison.OrdinalIgnoreCase));
             generalDoc.SetArray("ModulesSuppressedFromUI", sup);
 
@@ -1645,6 +1648,9 @@ namespace KeyKeyInstaller
                     genDoc.GetString("RepeatLastCommitTextKey", "BAD") != "")
                     throw new Exception("Personalization plist values mismatch.");
 
+                if (!genDoc.GetArray("ModulesSuppressedFromUI").Contains("Generic-NewYale-cin"))
+                    throw new Exception("Fresh personalization did not suppress Generic-NewYale-cin by default.");
+
                 PlistDocument myHkDoc = PlistStore.Load(PlistStore.PathForModule(userCfgDir, "Generic-MyHK-cin"));
                 if (myHkDoc.GetBool("ComposeWhileTyping", true) ||
                     myHkDoc.GetInt("MaximumRadicalLength", 0) != 20)
@@ -1713,11 +1719,25 @@ namespace KeyKeyInstaller
                 ApplyUserPersonalization(rhkDir, "zh-HK", "Generic-Relaxhk-cin", "", "Auto", "", out unusedRhk);
                 if (PlistStore.Load(PlistStore.PathForModule(rhkDir)).GetString("PrimaryInputMethod") != "Generic-Relaxhk-cin")
                     throw new Exception("RelaxHK personalization did not set PrimaryInputMethod=Generic-Relaxhk-cin.");
-                string nyDir = Path.Combine(isolatedDir, "user_newyale");
+                string nyAppData = Path.Combine(isolatedDir, "user_newyale_appdata");
+                string nyDir = Path.Combine(nyAppData, "KeyKey");
+                Directory.CreateDirectory(nyDir);
+                PlistDocument nyUpgSeed = new PlistDocument();
+                nyUpgSeed.SetString("PrimaryInputMethod", "Generic-NewYale-cin");
+                PlistStore.SaveAtomic(PlistStore.PathForModule(nyDir), nyUpgSeed);
+                using (var nyUpgWiz = new SetupWizardForm(isolatedDir, "S-1-5-21-0", nyAppData, null, 1.0f))
+                {
+                    string selIm, selScheme, selTheme;
+                    nyUpgWiz.GetResolvedPersonalizationForTest(out selIm, out selScheme, out selTheme);
+                    if (selIm != "Generic-NewYale-cin")
+                        throw new Exception("Upgrade SetupWizardForm did not preserve Generic-NewYale-cin: " + selIm);
+                }
                 string unusedNy;
                 ApplyUserPersonalization(nyDir, "zh-HK", "Generic-NewYale-cin", "", "Auto", "", out unusedNy);
-                if (PlistStore.Load(PlistStore.PathForModule(nyDir)).GetString("PrimaryInputMethod") != "Generic-NewYale-cin")
-                    throw new Exception("NewYale personalization did not set PrimaryInputMethod=Generic-NewYale-cin.");
+                PlistDocument nySaved = PlistStore.Load(PlistStore.PathForModule(nyDir));
+                if (nySaved.GetString("PrimaryInputMethod") != "Generic-NewYale-cin" ||
+                    nySaved.GetArray("ModulesSuppressedFromUI").Contains("Generic-NewYale-cin"))
+                    throw new Exception("NewYale personalization did not preserve PrimaryInputMethod=Generic-NewYale-cin without suppressing it.");
                 string q3Dir = Path.Combine(isolatedDir, "user_quick3");
                 string unusedQ3;
                 ApplyUserPersonalization(q3Dir, "zh-HK", "Generic-simplex-cin", "", "Auto", "", out unusedQ3);
@@ -2757,7 +2777,6 @@ namespace KeyKeyInstaller
             private Panel _stepPersonalize;
             private GroupBox _grpIm;
             private RadioButton _rbNewYale;
-            private RadioButton _rbNewYaleCin;
             private RadioButton _rbYale;
             private RadioButton _rbRelaxHk;
             private RadioButton _rbQuick5;
@@ -2920,7 +2939,6 @@ namespace KeyKeyInstaller
                     {
                         _preservedPrimaryIm = existingIm;
                         _rbNewYale.Checked = false;
-                        _rbNewYaleCin.Checked = false;
                         _rbYale.Checked = false;
                         _rbRelaxHk.Checked = false;
                         _rbQuick3.Checked = false;
@@ -2954,8 +2972,6 @@ namespace KeyKeyInstaller
                                 _rbNewYale.Checked = true;
                             }
                         }
-                        else if (string.Equals(existingIm, "Generic-NewYale-cin", StringComparison.Ordinal))
-                            _rbNewYaleCin.Checked = true;
                         else if (string.Equals(existingIm, "Generic-Relaxhk-cin", StringComparison.Ordinal))
                             _rbRelaxHk.Checked = true;
                         else if (string.Equals(existingIm, "Generic-simplex-cin", StringComparison.Ordinal))
@@ -3031,8 +3047,7 @@ namespace KeyKeyInstaller
                 {
                     primaryIm = "SmartCantonese";
                     cantoScheme = "NewYale";
-                    if (_rbNewYaleCin.Checked) { primaryIm = "Generic-NewYale-cin"; cantoScheme = ""; }
-                    else if (_rbYale.Checked) { primaryIm = "SmartCantonese"; cantoScheme = "Yale"; }
+                    if (_rbYale.Checked) { primaryIm = "SmartCantonese"; cantoScheme = "Yale"; }
                     else if (_rbRelaxHk.Checked) { primaryIm = "Generic-Relaxhk-cin"; cantoScheme = ""; }
                     else if (_rbQuick3.Checked) { primaryIm = "Generic-simplex-cin"; cantoScheme = ""; }
                     else if (_rbCj3.Checked) { primaryIm = "Generic-cj-cin"; cantoScheme = ""; }
@@ -3075,7 +3090,7 @@ namespace KeyKeyInstaller
                 int pyOrder = grid.GetRow(_rbHanyuPinyin) * 2 + grid.GetColumn(_rbHanyuPinyin);
                 int jpOrder = grid.GetRow(_rbJyutping) * 2 + grid.GetColumn(_rbJyutping);
                 int mixOrder = grid.GetRow(_rbBlendedMixed) * 2 + grid.GetColumn(_rbBlendedMixed);
-                return mixOrder < jpOrder && pyOrder < jpOrder && jpOrder == 12;
+                return mixOrder < jpOrder && pyOrder < jpOrder && jpOrder == 11;
             }
 
             private string T(string hk, string cn, string en)
@@ -3352,10 +3367,9 @@ namespace KeyKeyInstaller
                 pStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
                 _grpIm = new WinFormsDpiHelper.WidthAwareGroupBox { Dock = DockStyle.Top, AutoSize = true, Padding = SPad(12, 8, 12, 10), Margin = SPad(0, 0, 0, 10) };
-                var imGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 7 };
+                var imGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 6 };
                 imGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
                 imGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-                imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -3363,7 +3377,6 @@ namespace KeyKeyInstaller
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 _rbNewYale = new RadioButton { AutoSize = true, Checked = true, Margin = SPad(4, 2, 8, 2) };
-                _rbNewYaleCin = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbYale = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbRelaxHk = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
                 _rbQuick5 = new RadioButton { AutoSize = true, Margin = SPad(4, 2, 8, 2) };
@@ -3383,23 +3396,22 @@ namespace KeyKeyInstaller
                         _userChangedIm = true;
                     }
                 };
-                foreach (var rb in new[] { _rbNewYale, _rbNewYaleCin, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbBlendedMixed, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
+                foreach (var rb in new[] { _rbNewYale, _rbYale, _rbRelaxHk, _rbQuick3, _rbCj3, _rbQuick5, _rbCj5, _rbBlendedMixed, _rbStroke5, _rbBpmf, _rbHanyuPinyin, _rbJyutping })
                 {
                     rb.CheckedChanged += onImRadioChanged;
                 }
                 imGrid.Controls.Add(_rbNewYale, 0, 0);
-                imGrid.Controls.Add(_rbNewYaleCin, 1, 0);
-                imGrid.Controls.Add(_rbYale, 0, 1);
-                imGrid.Controls.Add(_rbRelaxHk, 1, 1);
+                imGrid.Controls.Add(_rbYale, 1, 0);
+                imGrid.Controls.Add(_rbRelaxHk, 0, 1);
+                imGrid.Controls.Add(_rbBlendedMixed, 1, 1);
                 imGrid.Controls.Add(_rbQuick3, 0, 2);
                 imGrid.Controls.Add(_rbCj3, 1, 2);
                 imGrid.Controls.Add(_rbQuick5, 0, 3);
                 imGrid.Controls.Add(_rbCj5, 1, 3);
-                imGrid.Controls.Add(_rbBlendedMixed, 0, 4);
-                imGrid.Controls.Add(_rbStroke5, 1, 4);
-                imGrid.Controls.Add(_rbBpmf, 0, 5);
-                imGrid.Controls.Add(_rbHanyuPinyin, 1, 5);
-                imGrid.Controls.Add(_rbJyutping, 0, 6);
+                imGrid.Controls.Add(_rbStroke5, 0, 4);
+                imGrid.Controls.Add(_rbBpmf, 1, 4);
+                imGrid.Controls.Add(_rbHanyuPinyin, 0, 5);
+                imGrid.Controls.Add(_rbJyutping, 1, 5);
                 _grpIm.Controls.Add(imGrid);
                 pStack.Controls.Add(_grpIm, 0, 0);
 
@@ -3609,7 +3621,6 @@ namespace KeyKeyInstaller
 
                 _grpIm.Text = T("選擇您的預設主要輸入法（可隨時在偏好設定新增或切換）", "选择您的默认主要输入法（可随时在偏好设置新增或切换）", "Choose Your Default Primary Input Method");
                 _rbNewYale.Text = T("智慧粵語：新耶魯（跨習慣，推薦）", "智慧粤语：新耶鲁（跨习惯，推荐）", "Smart Cantonese: NewYale (Recommended)");
-                _rbNewYaleCin.Text = T("新耶魯（單字 .cin 碼表）", "新耶鲁（单字 .cin 码表）", "NewYale (Single-char .cin)");
                 _rbYale.Text = T("智慧粵語：傳統耶魯 (Yale)", "智慧粤语：传统耶鲁 (Yale)", "Smart Cantonese: Classic Yale");
                 _rbRelaxHk.Text = T("鬆馳耶魯 (RelaxHK .cin)", "松驰耶鲁 (RelaxHK .cin)", "RelaxHK Cantonese (.cin)");
                 _rbQuick3.Text = T("速成三代（經典 KeyKey）", "速成三代（经典 KeyKey）", "Quick 3 (Classic KeyKey)");

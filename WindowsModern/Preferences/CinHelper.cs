@@ -653,9 +653,9 @@ namespace KeyKeyPreferences
                 new CinTableInfo
                 {
                     ModuleId = "Generic-NewYale-cin",
-                    TCName = "新耶魯",
-                    SCName = "新耶鲁",
-                    EName = "NewYale Cantonese (新耶魯)",
+                    TCName = "新耶魯（單字碼表）",
+                    SCName = "新耶鲁（单字码表）",
+                    EName = "NewYale (Single-Char Table)",
                     IsBuiltIn = true
                 },
                 new CinTableInfo

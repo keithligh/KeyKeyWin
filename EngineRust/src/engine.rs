@@ -254,6 +254,7 @@ struct HanyuPinyinConfig {
     use_dynamic_frequency: bool,
     use_override_table: String,
     use_encoding: String,
+    use_space_as_first_candidate: bool,
     clear_composing_text_with_esc: bool,
     shift_key_always_commit_uppercase: bool,
 }
@@ -266,6 +267,7 @@ impl Default for HanyuPinyinConfig {
             use_dynamic_frequency: true,
             use_override_table: String::new(),
             use_encoding: String::new(),
+            use_space_as_first_candidate: true,
             clear_composing_text_with_esc: true,
             shift_key_always_commit_uppercase: true,
         }
@@ -277,6 +279,7 @@ struct BlendedMixedConfig {
     cangjie_generation: String, // "3" (default) or "5"
     use_encoding: String,       // "BIG5-HKSCS" (default)
     use_dynamic_frequency: bool,
+    use_space_as_first_candidate: bool,
     clear_composing_text_with_esc: bool,
     shift_key_always_commit_uppercase: bool,
     selection_keys: Vec<char>,
@@ -288,6 +291,7 @@ impl Default for BlendedMixedConfig {
             cangjie_generation: "3".to_string(),
             use_encoding: "BIG5-HKSCS".to_string(),
             use_dynamic_frequency: true,
+            use_space_as_first_candidate: true,
             clear_composing_text_with_esc: true,
             shift_key_always_commit_uppercase: true,
             selection_keys: "123456789".chars().collect(),
@@ -879,12 +883,21 @@ impl EngineRuntime {
     }
 
     pub fn available_input_methods(&self) -> Vec<InputMethodInfo> {
-        let suppressed: HashSet<String> = self
-            .loader_plist
-            .root()
+        let root = self.loader_plist.root();
+        let has_suppressed_key = root.get("ModulesSuppressedFromUI").is_some();
+        let mut suppressed: HashSet<String> = root
             .get_string_array("ModulesSuppressedFromUI")
             .into_iter()
             .collect();
+        if !has_suppressed_key {
+            let persisted_primary = root
+                .get_str("PrimaryInputMethod")
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_PRIMARY_INPUT_METHOD);
+            if !persisted_primary.eq_ignore_ascii_case("Generic-NewYale-cin") {
+                suppressed.insert("Generic-NewYale-cin".to_string());
+            }
+        }
 
         let mut list = Vec::new();
         let loc = self.locale.as_str();
@@ -908,7 +921,17 @@ impl EngineRuntime {
             push_im(&mut list, "Generic-Relaxhk-cin", rhk_name);
         }
 
-        if let Some(ny_name) = self.cin_localized_name_without_decode("Generic-NewYale-cin", loc) {
+        if self
+            .cin_localized_name_without_decode("Generic-NewYale-cin", loc)
+            .is_some()
+        {
+            let ny_name = ui_loc
+                .pick(
+                    "新耶魯（單字碼表）",
+                    "新耶鲁（单字码表）",
+                    "NewYale (Single-Char Table)",
+                )
+                .to_string();
             push_im(&mut list, "Generic-NewYale-cin", ny_name);
         }
 
@@ -1539,6 +1562,15 @@ impl EngineRuntime {
         }
     }
 
+    fn active_im_use_space_as_first_candidate(&self, module_id: &str) -> bool {
+        match module_id {
+            "SmartCantonese" => self.smart_cantonese_config().use_space_as_first_candidate,
+            "HanyuPinyin" => self.hanyu_pinyin_config().use_space_as_first_candidate,
+            BLENDED_MIXED_ID => self.blended_mixed_config().use_space_as_first_candidate,
+            _ => true,
+        }
+    }
+
     pub fn flush_user_cache(&mut self) {
         let db_path = self.user_phrase_db_path();
         let _ = user_db::flush_or_reload_user_cache(&db_path, &mut self.user_cache);
@@ -1673,6 +1705,8 @@ impl EngineRuntime {
             if let Some(enc) = root.get_str("UseCharactersSupportedByEncoding") {
                 cfg.use_encoding = enc.trim().to_string();
             }
+            cfg.use_space_as_first_candidate =
+                root.get_bool("UseSpaceAsFirstCandidateSelectionKey", true);
             cfg.clear_composing_text_with_esc =
                 root.get_bool("ClearComposingTextWithEsc", true);
             cfg.shift_key_always_commit_uppercase =
@@ -1694,6 +1728,8 @@ impl EngineRuntime {
                 cfg.use_encoding = enc.trim().to_string();
             }
             cfg.use_dynamic_frequency = root.get_bool("UseDynamicFrequency", true);
+            cfg.use_space_as_first_candidate =
+                root.get_bool("UseSpaceAsFirstCandidateSelectionKey", true);
             cfg.clear_composing_text_with_esc = root.get_bool("ClearComposingTextWithEsc", true);
             cfg.shift_key_always_commit_uppercase =
                 root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
@@ -5594,8 +5630,16 @@ impl EngineSession {
             }
             KEY_SPACE => match &self.candidates {
                 CandidateState::Blended { .. } => {
-                    let global = self.cand_page * self.per_page() + self.cand_highlight;
-                    Some(self.apply_candidate_index(rt, global))
+                    if !rt.active_im_use_space_as_first_candidate(&self.active_im) && pc > 1 {
+                        self.lock_generic_live_compose_if_any();
+                        self.cand_page = (self.cand_page + 1) % pc;
+                        self.cand_highlight = 0;
+                        self.state_changed = true;
+                        Some(true)
+                    } else {
+                        let global = self.cand_page * self.per_page() + self.cand_highlight;
+                        Some(self.apply_candidate_index(rt, global))
+                    }
                 }
                 CandidateState::Smart(_) => {
                     if rt.smart_mandarin_config().use_space_as_first_candidate {
@@ -5609,10 +5653,6 @@ impl EngineSession {
                         self.state_changed = true;
                         Some(true)
                     }
-                }
-                CandidateState::Pinyin { .. } => {
-                    let global = self.cand_page * self.per_page() + self.cand_highlight;
-                    Some(self.apply_candidate_index(rt, global))
                 }
                 CandidateState::Generic {
                     items,
@@ -6789,8 +6829,18 @@ impl EngineSession {
                 }
             }
             KEY_SPACE => {
-                let global = self.cand_page * self.per_page() + self.cand_highlight;
-                Some(self.apply_candidate_index(rt, global))
+                if !rt.hanyu_pinyin_config().use_space_as_first_candidate && pc > 1 {
+                    if let CandidateState::Pinyin { focused: f, .. } = &mut self.candidates {
+                        *f = true;
+                    }
+                    self.cand_page = (self.cand_page + 1) % pc;
+                    self.cand_highlight = 0;
+                    self.state_changed = true;
+                    Some(true)
+                } else {
+                    let global = self.cand_page * self.per_page() + self.cand_highlight;
+                    Some(self.apply_candidate_index(rt, global))
+                }
             }
             KEY_TAB => {
                 if self.pinyin.cycle_tab_tone() {
@@ -8021,6 +8071,13 @@ impl EngineSession {
             }
             KEY_SPACE => {
                 if !self.pinyin.is_empty() {
+                    if !cfg.use_space_as_first_candidate {
+                        self.refresh_pinyin_live_candidates(rt, true);
+                        if self.candidates.is_visible() && self.page_count() > 1 {
+                            self.state_changed = true;
+                            return true;
+                        }
+                    }
                     let cands = self.pinyin.collect_candidates(
                         &rt.lexicon,
                         &rt.user_cache,
@@ -9900,13 +9957,20 @@ impl EngineSession {
             }
             KEY_SPACE => {
                 if !self.generic_keys.is_empty() {
+                    if !self.candidates.is_visible() {
+                        self.refresh_blended_mixed_candidates(rt);
+                    }
                     if self.candidates.is_visible() {
+                        let pc = self.page_count().max(1);
+                        if !cfg.use_space_as_first_candidate && pc > 1 {
+                            self.lock_generic_live_compose_if_any();
+                            self.cand_page = (self.cand_page + 1) % pc;
+                            self.cand_highlight = 0;
+                            self.state_changed = true;
+                            return true;
+                        }
                         let global = self.cand_page * self.per_page() + self.cand_highlight;
                         return self.apply_candidate_index(rt, global);
-                    }
-                    self.refresh_blended_mixed_candidates(rt);
-                    if self.candidates.is_visible() {
-                        return self.apply_candidate_index(rt, 0);
                     }
                     self.beep = true;
                     self.state_changed = true;
@@ -14161,13 +14225,17 @@ go 哥
         );
         let ims = rt.available_input_methods();
         assert_eq!(ims[1].identifier, "Generic-NewYale-cin");
-        assert_eq!(ims[1].localized_name, "新耶魯");
+        assert_eq!(ims[1].localized_name, "新耶魯（單字碼表）");
+        assert!(
+            ims[1].suppressed,
+            "Generic-NewYale-cin must be suppressed by default when ModulesSuppressedFromUI is absent"
+        );
         assert_eq!(rt.lexicon.decoded_system_cin_count(), 0);
 
         let cn_rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_CN".to_string()).unwrap();
-        assert_eq!(cn_rt.available_input_methods()[1].localized_name, "新耶鲁");
+        assert_eq!(cn_rt.available_input_methods()[1].localized_name, "新耶鲁（单字码表）");
         let en_rt = EngineRuntime::initialize(data_dir, user_dir, "en".to_string()).unwrap();
-        assert_eq!(en_rt.available_input_methods()[1].localized_name, "NewYale");
+        assert_eq!(en_rt.available_input_methods()[1].localized_name, "NewYale (Single-Char Table)");
 
         assert!(rt.set_primary_input_method("Generic-NewYale-cin"));
         let mut sess = EngineSession::new();
@@ -20674,6 +20742,147 @@ abc 乙
             .expect("`extra_en` must remain after excluding `行`");
         assert_eq!(snap_after_del.candidate_annotations[idx_en2], "hong · 英譯");
 
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v115_per_ime_space_key_independence_and_newyale_default_suppression() {
+        use crate::klm::{build_klm_bytes, KlmBuildInput};
+        let root = std::env::temp_dir().join(format!(
+            "keykey_v115_per_ime_space_and_newyale_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert(
+            "@C:ngo".into(),
+            (0..14).map(|i| (format!("粵{i}"), -1.0 - (i as f32) * 0.1, 0.0)).collect(),
+        );
+        unigrams.insert(
+            "@P:ni".into(),
+            (0..14).map(|i| (format!("拼{i}"), -1.0 - (i as f32) * 0.1, 0.0)).collect(),
+        );
+        unigrams.insert("@P:zhuang".into(), vec![("裝".into(), -1.0, 0.0)]);
+        unigrams.insert(
+            "@E:forget".into(),
+            (0..12).map(|i| (format!("英{i}"), -1.0 - (i as f32) * 0.1, 0.0)).collect(),
+        );
+
+        let cj3 = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie\n%cname 倉頡\n%selkey 123456789\n%keyname begin\nh 竹\nq 手\ni 戈\n%keyname end\n%chardef begin\nhqi 我\n%chardef end\n",
+        )
+        .unwrap();
+        let newyale = CinTable::parse_str(
+            "Generic-NewYale-cin",
+            "%gen_inp\n%ename NewYale\n%cname 新耶魯\n%tcname 新耶魯\n%scname 新耶鲁\n%selkey 1234567890\n%auto_compose true\n%keyname begin\nn n\ng g\no o\nz z\na a\n%keyname end\n%chardef begin\nngo 我\nzaa 𠻝\n%chardef end\n",
+        )
+        .unwrap();
+
+        let klm_bytes = build_klm_bytes(&KlmBuildInput {
+            version: "1.1.5-test".into(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![cj3, newyale],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        // 1. Fresh user (absent ModulesSuppressedFromUI): Generic-NewYale-cin is suppressed by default,
+        //    while ReverseLookup-Generic-NewYale-cin and SmartCantonese rare-char lookup (`zaa` -> `𠻝`) stay active.
+        let mut rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string())
+            .expect("init rt");
+        assert!(rt.available_input_methods().iter().find(|m| m.identifier == "Generic-NewYale-cin").unwrap().suppressed);
+        assert!(rt.set_reverse_lookup("ReverseLookup-Generic-NewYale-cin"));
+        assert!(rt.compute_reverse_lookup_tooltip("我", "Generic-cj-cin").contains("ngo"));
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+        for b in b"zaa" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert!(sess.snapshot(&rt, true).candidates.iter().any(|c| c == "𠻝"));
+        sess.clear();
+
+        // 2. Per-IME Space Key independence (`BlendedMixed`, `HanyuPinyin`, `SmartCantonese` + `english_fallback_keys`):
+        let space_false = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>";
+        fs::write(
+            user_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>BlendedMixed</string><key>EnableEnglishTranslation</key><string>true</string></dict></plist>",
+        ).unwrap();
+        fs::write(user_dir.join("com.keykeywin.KeyKey.BlendedMixed.plist"), space_false).unwrap();
+        rt.check_and_reload_config_if_needed(true, true);
+        sess.activate(&mut rt);
+
+        for b in b"ngo" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        let mix_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(mix_p2.candidate_visible && mix_p2.current_page == 1 && mix_p2.committed_text.is_empty());
+        sess.clear();
+        for b in b"hqi" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "我");
+        for b in b"v1.1" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "v1.1");
+
+        // SmartCantonese & HanyuPinyin stay SendCandidate (true) independently of BlendedMixed=false.
+        assert!(rt.set_primary_input_method("SmartCantonese"));
+        sess.activate(&mut rt);
+        for b in b"ngo" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "粵0");
+
+        assert!(rt.set_primary_input_method("HanyuPinyin"));
+        sess.activate(&mut rt);
+        for b in b"ni" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "拼0");
+
+        fs::write(user_dir.join("com.keykeywin.KeyKey.HanyuPinyin.plist"), space_false).unwrap();
+        rt.check_and_reload_config_if_needed(true, true);
+        for b in b"ni" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        let py_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(py_p2.candidate_visible && py_p2.current_page == 1 && py_p2.committed_text.is_empty());
+        sess.clear();
+        for b in b"zhuang" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "裝");
+
+        fs::write(user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"), space_false).unwrap();
+        assert!(rt.set_primary_input_method("SmartCantonese"));
+        rt.check_and_reload_config_if_needed(true, true);
+        sess.activate(&mut rt);
+        for b in b"forget" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        let en_fb_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(en_fb_p2.candidate_visible && en_fb_p2.current_page == 1 && en_fb_p2.committed_text.is_empty());
+        sess.clear();
+
+        // 3. Upgrade safety & explicit empty <array/> for Generic-NewYale-cin:
+        let upg_dir = root.join("user_upg_ny");
+        fs::create_dir_all(&upg_dir).unwrap();
+        fs::write(
+            upg_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>Generic-NewYale-cin</string></dict></plist>",
+        ).unwrap();
+        let rt_upg = EngineRuntime::initialize(data_dir.clone(), upg_dir, "zh_HK".to_string()).unwrap();
+        assert_eq!(rt_upg.primary_input_method(), "Generic-NewYale-cin");
+        assert!(!rt_upg.available_input_methods().iter().find(|m| m.identifier == "Generic-NewYale-cin").unwrap().suppressed);
+
+        let explicit_dir = root.join("user_explicit_empty");
+        fs::create_dir_all(&explicit_dir).unwrap();
+        fs::write(
+            explicit_dir.join("com.keykeywin.KeyKey.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>SmartCantonese</string><key>ModulesSuppressedFromUI</key><array/></dict></plist>",
+        ).unwrap();
+        let rt_exp = EngineRuntime::initialize(data_dir, explicit_dir, "zh_HK".to_string()).unwrap();
+        assert!(!rt_exp.available_input_methods().iter().find(|m| m.identifier == "Generic-NewYale-cin").unwrap().suppressed);
+
+        drop(rt_exp);
+        drop(rt_upg);
         drop(rt);
         let _ = fs::remove_dir_all(&root);
     }
