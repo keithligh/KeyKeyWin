@@ -3,16 +3,18 @@
 BuildDatabase.py
 Reproducible 2026 open-source lexicon builder for KeyKeyWin (Clean-room Windows 11 TSF IME, MIT License).
 
-Default mode fetches and SHA-256 verifies 27 strictly permissive (MIT, CC0-1.0,
-Apache-2.0, CC-BY-4.0, Unicode-3.0; zero BSD-3-Clause) plain-text/archive corpus artifacts:
+Default mode fetches and SHA-256 verifies 36 strictly permissive (MIT, CC0-1.0,
+Apache-2.0, CC-BY-4.0, Unicode-3.0, WordNet; zero BSD-3-Clause) plain-text/archive corpus artifacts:
   - MIT OpenVanilla classic `.cin` tables (`cj.cin`, `cj-ext.cin`, `simplex-ext.cin`, `bpmf-ext.cin`, `bpmf.cin`, `punctuations.cin`)
   - MIT McBopomofo 2026 Traditional Chinese corpus (`BPMFBase.txt`, `BPMFMappings.txt`, `phrase.occ`, `exclusion.txt`)
   - CC0-1.0 OpenFormosa Common Voice 25 Traditional Chinese bigrams (`bigrams.tsv`)
-  - Apache-2.0 OpenCC TC->SC & HK variant dictionaries (`TWVariantsRevPhrases.txt`, `TSPhrases.txt`, `TSCharacters.txt`, `HKVariants.txt`, `HKVariantsPhrases.txt`)
+  - Apache-2.0 OpenCC TC->SC, SC->TC & HK variant dictionaries (`TWVariantsRevPhrases.txt`, `TSPhrases.txt`, `TSCharacters.txt`, `STCharacters.txt`, `STPhrases.txt`, `HKPhrases.txt`, `HKVariants.txt`, `HKVariantsPhrases.txt`)
   - Unicode-3.0 Unicode 16.0.0 Unihan Database (`Unihan.zip`: `Unihan_Readings.txt` + `Unihan_DictionaryLikeData.txt` `kHKGlyph`)
+  - Unicode-3.0 Unicode CLDR `release-49-1` annotations (`en.xml`, `yue.xml`, `zh_Hant_HK.xml`)
+  - WordNet Permissive License Open Multilingual Wordnet (`omw-data`: `wn-data-eng.tab`, `wn-data-qcn.tab` CWN, `wn-data-cmn.tab` COW)
   - CC0-1.0 YuetYam Cantonese frequency & 5-stroke datasets (`jyutping.txt`, `stroke.txt`; excludes `wordshk.txt`)
   - CC-BY-4.0 Rime Cantonese (CanCLID) character & phrase dictionaries (`jyut6ping3.chars.dict.yaml`, `jyut6ping3.words.dict.yaml`; excludes `ODbL` maps and `LGPL`/`GPL` `essay-cantonese.txt`)
-  - CC-BY-4.0 Hong Kong Cantonese Corpus (`HKCanCor` `hkcancor-utf8.zip`) spoken conversational token counts
+  - CC-BY-4.0 Hong Kong Cantonese Corpus (`HKCanCor` `hkcancor-utf8.zip`) spoken conversational token counts & sentence bigrams
   - CC0-1.0 Cantonese-Traditional Chinese Parallel Corpus (`CTCPC` `sents.json` via `jacksonllee/pycantonese`; excludes `MPL-2.0` `common_voice`)
   - CC0-1.0 CanCLID Cantonese Expressions (`constructions/list3.txt`, `list4.txt`, `negation.txt`)
   - MIT Jackchows Cangjie 5 Hong Kong character table (`Cangjie5_HK.txt`)
@@ -34,6 +36,7 @@ Default mode fails fast (non-zero exit) if any pinned corpus artifact cannot be 
 """
 
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -44,8 +47,10 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 OPENVANILLA_COMMIT = "4a5ccb74df46db6872353456acd6dae8de73651b"
@@ -58,6 +63,8 @@ CANGJIE5_COMMIT = "c9b64e77951cba48bdfa5de8eaedd1a908666b9b"
 HKCANCOR_COMMIT = "39aeadf920e0b5ca93d0ad7792c59e740e7bdd65"
 PYCANTONESE_CTCPC_COMMIT = "3d729c01e53f6056cb1c6c527953837e9a106147"
 CANCLID_EXPRESSIONS_COMMIT = "16a80e6c14b9f00c767dff4910b04579f8ee136c"
+OMW_COMMIT = "406bf83b3c507a3d1f26e88252d5d66893fd36bf"
+CLDR_COMMIT = "1b98531561a28455c66522b7fdff24718433472a"
 # Vendored from standalone `github.com/keithligh/NewYale` (release `v1.0.0` / commit `1ac9401`, MIT compilation / CC-BY-4.0 Adapted Material).
 EXPECTED_NEWYALE_CIN_SHA256 = "96490cf63fdc0b373b754fbd6c2f7742d8b5972221b3bed51484ffe2b99e2b1a"
 
@@ -159,6 +166,60 @@ PINNED_ARTIFACTS = {
         "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/HKVariantsPhrases.txt",
         "sha256": "d2ff94b01932473237415a3c12d2736968abd36079bad01393371168df8a2306",
     },
+    "opencc_st_chars": {
+        "relpath": os.path.join("opencc", "STCharacters.txt"),
+        "license": "Apache-2.0",
+        "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/STCharacters.txt",
+        "sha256": "a0ca1601c70648cf48b33c3c6210ccbecc5c7eead4b4c3daf76587ba2c03582b",
+    },
+    "opencc_st_phrases": {
+        "relpath": os.path.join("opencc", "STPhrases.txt"),
+        "license": "Apache-2.0",
+        "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/STPhrases.txt",
+        "sha256": "0a429c3c4cdba6d7a6fb773f20dca4d53c167c7d019bea05e14b5d24a22dea61",
+    },
+    "opencc_hk_regional_phrases": {
+        "relpath": os.path.join("opencc", "HKPhrases.txt"),
+        "license": "Apache-2.0",
+        "url": f"https://raw.githubusercontent.com/BYVoid/OpenCC/{OPENCC_COMMIT}/data/dictionary/HKPhrases.txt",
+        "sha256": "eaaa5f725384aced0f8d8300d9da45a1cc00a9a988141a5e16705f7ee222a20a",
+    },
+    "omw_eng": {
+        "relpath": os.path.join("english", "wn-data-eng.tab"),
+        "license": "WordNet",
+        "url": f"https://raw.githubusercontent.com/omwn/omw-data/{OMW_COMMIT}/wns/eng/wn-data-eng.tab",
+        "sha256": "d1409d88addcdb890b1606dd280b558cca4258b1f33bd580d54ed949daad1ede",
+    },
+    "omw_cwn": {
+        "relpath": os.path.join("english", "wn-data-qcn.tab"),
+        "license": "WordNet",
+        "url": f"https://raw.githubusercontent.com/omwn/omw-data/{OMW_COMMIT}/wns/cwn/wn-data-qcn.tab",
+        "sha256": "ffbd78a9c390a5c06538e7e431db8b1c5949787fb07611adfa230a22e6f8ca11",
+    },
+    "omw_cow": {
+        "relpath": os.path.join("english", "wn-data-cmn.tab"),
+        "license": "WordNet",
+        "url": f"https://raw.githubusercontent.com/omwn/omw-data/{OMW_COMMIT}/wns/cow/wn-data-cmn.tab",
+        "sha256": "379fd2e41d3e1395f9f27cf23a39c6181849ffb4020c14a07ed2a4d4dd651122",
+    },
+    "cldr_en": {
+        "relpath": os.path.join("english", "cldr_en.xml"),
+        "license": "Unicode-3.0",
+        "url": f"https://raw.githubusercontent.com/unicode-org/cldr/{CLDR_COMMIT}/common/annotations/en.xml",
+        "sha256": "14d0e9bb5003c085250df4ac7bd7ba1e26d92e74174d7a3a2f42dc16e07fb155",
+    },
+    "cldr_yue": {
+        "relpath": os.path.join("english", "cldr_yue.xml"),
+        "license": "Unicode-3.0",
+        "url": f"https://raw.githubusercontent.com/unicode-org/cldr/{CLDR_COMMIT}/common/annotations/yue.xml",
+        "sha256": "fb6fcfe4daf3a4dfd3a53f41551a65a84e56f3596f81c5eb5aa6698327d2945f",
+    },
+    "cldr_zh_hant_hk": {
+        "relpath": os.path.join("english", "cldr_zh_hant_hk.xml"),
+        "license": "Unicode-3.0",
+        "url": f"https://raw.githubusercontent.com/unicode-org/cldr/{CLDR_COMMIT}/common/annotations/zh_Hant_HK.xml",
+        "sha256": "95fb5bb683035b459a1f45636fc19900cf405c793ad9e0a2e37ef3b8b1536ca5",
+    },
     "unihan_zip": {
         "relpath": os.path.join("unihan", "Unihan.zip"),
         "license": "Unicode-3.0",
@@ -248,6 +309,54 @@ def sha256_lf_normalized_file(path: str) -> str:
     return hashlib.sha256(raw).hexdigest().lower()
 
 
+def _atomic_replace_with_retry(src_path: str, dest_path: str, retries: int = 8) -> None:
+    """Retry-bounded atomic replace tolerant of transient Windows AV/indexer file locks."""
+    for attempt in range(retries):
+        try:
+            os.replace(src_path, dest_path)
+            return
+        except OSError as exc:
+            winerr = getattr(exc, "winerror", None)
+            if attempt + 1 >= retries or (not isinstance(exc, PermissionError) and winerr not in (5, 32)):
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _atomic_write_file(
+    dest_path: str,
+    write_fn,
+    *,
+    binary: bool = False,
+    validate_fn=None,
+    validate_non_empty: bool = True,
+) -> None:
+    """Single canonical atomic file writer: extension-preserving sibling temp, validate, retry replace, BaseException cleanup."""
+    parent = os.path.dirname(os.path.abspath(dest_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    base, ext = os.path.splitext(dest_path)
+    tmp_path = f"{base}.tmp.{os.getpid()}{ext}"
+    try:
+        mode = "wb" if binary else "w"
+        kwargs = {} if binary else {"encoding": "utf-8", "newline": "\n"}
+        with open(tmp_path, mode, **kwargs) as fh:
+            write_fn(fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if validate_non_empty and os.path.getsize(tmp_path) <= 0:
+            raise RuntimeError(f"Refusing to commit empty atomic file: {dest_path}")
+        if validate_fn is not None:
+            validate_fn(tmp_path)
+        _atomic_replace_with_retry(tmp_path, dest_path)
+    except BaseException:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def fetch_verified_artifact(cache_dir: str, spec: dict) -> str:
     dest_path = os.path.join(cache_dir, spec["relpath"])
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
@@ -259,21 +368,24 @@ def fetch_verified_artifact(cache_dir: str, spec: dict) -> str:
 
     print(f"[BuildDatabase] Downloading [{spec['license']}]: {spec['relpath']}...")
     req = urllib.request.Request(spec["url"], headers={"User-Agent": "KeyKeyWin-2026-Builder"})
-    tmp_path = dest_path + ".download"
-    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
-        shutil.copyfileobj(resp, out)
 
-    actual_sha = sha256_file(tmp_path)
-    if actual_sha != expected_sha:
-        os.remove(tmp_path)
-        raise SeedIntegrityError(
-            f"Pinned SHA-256 mismatch for {spec['relpath']}: expected {expected_sha}, got {actual_sha}"
-        )
+    def _download(out_fh) -> None:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            shutil.copyfileobj(resp, out_fh)
 
-    os.replace(tmp_path, dest_path)
-    with open(dest_path + ".sha256", "w", encoding="utf-8") as sf:
-        sf.write(f"{expected_sha}  {os.path.basename(dest_path)}\n")
-    print(f"[BuildDatabase] Verified SHA-256 ({actual_sha[:12]}...): {spec['relpath']}")
+    def _verify_sha(tmp_path: str) -> None:
+        actual_sha = sha256_file(tmp_path)
+        if actual_sha != expected_sha:
+            raise SeedIntegrityError(
+                f"Pinned SHA-256 mismatch for {spec['relpath']}: expected {expected_sha}, got {actual_sha}"
+            )
+
+    _atomic_write_file(dest_path, _download, binary=True, validate_fn=_verify_sha)
+    _atomic_write_file(
+        dest_path + ".sha256",
+        lambda sf: sf.write(f"{expected_sha}  {os.path.basename(dest_path)}\n"),
+    )
+    print(f"[BuildDatabase] Verified SHA-256 ({expected_sha[:12]}...): {spec['relpath']}")
     return dest_path
 
 
@@ -287,10 +399,15 @@ def _is_cjk_char(ch: str) -> bool:
     )
 
 
-def prepare_hkcancor_tsv(zip_path: str, out_tsv_path: str) -> None:
-    """Deterministically extracts HKCanCor spoken multi-char Cantonese token counts to TSV."""
+def prepare_hkcancor_tsv(
+    zip_path: str,
+    out_tsv_path: str,
+    out_bigrams_path: str | None = None,
+) -> None:
+    """Deterministically extracts HKCanCor spoken multi-char token counts and adjacent sentence bigrams."""
     syl_re = re.compile(r"[a-z]+[1-6]")
     counts: dict[tuple[str, str], int] = {}
+    bi_counts: dict[tuple[str, str, str, str], int] = {}
     with zipfile.ZipFile(zip_path, "r") as zf:
         utf8_members = sorted(
             n for n in zf.namelist() if n.startswith("utf8/") and not n.endswith("/")
@@ -298,36 +415,65 @@ def prepare_hkcancor_tsv(zip_path: str, out_tsv_path: str) -> None:
         for name in utf8_members:
             text = zf.read(name).decode("utf-8", errors="replace")
             in_sent_tag = False
+            prev_tok: tuple[str, str] | None = None
             for raw_line in text.splitlines():
                 line = raw_line.strip()
                 if not line:
                     continue
                 if line == "<sent_tag>":
                     in_sent_tag = True
+                    prev_tok = None
                     continue
                 if line == "</sent_tag>":
                     in_sent_tag = False
+                    prev_tok = None
                     continue
                 if not in_sent_tag:
                     continue
                 parts = line.split("/")
                 if len(parts) < 3:
+                    prev_tok = None
                     continue
                 word = parts[0].strip()
                 pron = parts[2].strip().lower()
-                if not (2 <= len(word) <= 6) or not all(_is_cjk_char(c) for c in word):
+                if not (1 <= len(word) <= 6) or not all(_is_cjk_char(c) for c in word):
+                    prev_tok = None
                     continue
                 syls = syl_re.findall(pron)
                 if len(syls) != len(word):
+                    prev_tok = None
                     continue
-                key = (word, " ".join(syls))
-                counts[key] = counts.get(key, 0) + 1
-    tmp_path = out_tsv_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as out:
-        for (word, spaced_jp), cnt in sorted(counts.items()):
-            out.write(f"{word}\t{spaced_jp}\t{cnt}\n")
-    os.replace(tmp_path, out_tsv_path)
-    print(f"[BuildDatabase] Prepared HKCanCor spoken tokens: {len(counts):,} multi-char entries")
+                if 2 <= len(word) <= 6:
+                    key = (word, " ".join(syls))
+                    counts[key] = counts.get(key, 0) + 1
+                if 1 <= len(word) <= 4:
+                    bases = "-".join(s[:-1] for s in syls)
+                    if prev_tok is not None:
+                        bi_key = (prev_tok[0], prev_tok[1], word, bases)
+                        bi_counts[bi_key] = bi_counts.get(bi_key, 0) + 1
+                    prev_tok = (word, bases)
+                else:
+                    prev_tok = None
+    _atomic_write_file(
+        out_tsv_path,
+        lambda out: out.writelines(
+            f"{word}\t{spaced_jp}\t{cnt}\n" for (word, spaced_jp), cnt in sorted(counts.items())
+        ),
+    )
+    if out_bigrams_path is not None:
+        kept_bi = [(k, c) for k, c in sorted(bi_counts.items()) if c >= 2]
+        _atomic_write_file(
+            out_bigrams_path,
+            lambda out: out.writelines(
+                f"{pw}\t{pb}\t{cw}\t{cb}\t{cnt}\n" for (pw, pb, cw, cb), cnt in kept_bi
+            ),
+        )
+        print(
+            f"[BuildDatabase] Prepared HKCanCor spoken tokens: {len(counts):,} multi-char entries, "
+            f"{len(kept_bi):,} adjacent bigrams (freq>=2)"
+        )
+    else:
+        print(f"[BuildDatabase] Prepared HKCanCor spoken tokens: {len(counts):,} multi-char entries")
 
 
 def prepare_unihan_files(zip_path: str, out_dir: str) -> None:
@@ -340,10 +486,12 @@ def prepare_unihan_files(zip_path: str, out_dir: str) -> None:
             if member not in names:
                 raise RuntimeError(f"Unihan.zip missing required member {member}")
             dest = os.path.join(out_dir, member)
-            tmp = dest + ".tmp"
-            with zf.open(member, "r") as src, open(tmp, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            os.replace(tmp, dest)
+
+            def _extract(dst_fh, mem=member) -> None:
+                with zf.open(mem, "r") as src:
+                    shutil.copyfileobj(src, dst_fh)
+
+            _atomic_write_file(dest, _extract, binary=True)
     print(f"[BuildDatabase] Prepared Unicode 16.0.0 Unihan files in {out_dir}")
 
 
@@ -353,18 +501,105 @@ def prepare_ctcpc_lines(json_path: str, out_txt_path: str) -> None:
         sents = json.load(jf)
     if not isinstance(sents, list) or len(sents) < 10000:
         raise RuntimeError(f"Unexpected CTCPC JSON payload in {json_path}")
-    tmp_path = out_txt_path + ".tmp"
-    written = 0
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as out:
-        for item in sents:
-            if not isinstance(item, str):
+    lines = []
+    for item in sents:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.replace("\r", " ").replace("\n", " ").strip()
+        if cleaned:
+            lines.append(cleaned + "\n")
+    _atomic_write_file(out_txt_path, lambda out: out.writelines(lines))
+    print(f"[BuildDatabase] Prepared CTCPC spoken sentences: {len(lines):,} lines")
+
+
+def prepare_omw_cldr_english_tsv(english_dir: str, out_tsv_path: str) -> None:
+    """Deterministically extracts raw lowercase English -> Chinese pairs from Unicode CLDR (Unicode-3.0) and OMW (WordNet)."""
+    en_word_re = re.compile(r"[a-z]{3,20}")
+
+    def _is_clean_cjk(word: str) -> bool:
+        return 1 <= len(word) <= 4 and all(_is_cjk_char(c) for c in word)
+
+    def _load_cldr_tts(xml_path: str) -> dict[str, str]:
+        tree = ET.parse(xml_path)
+        tts: dict[str, str] = {}
+        for el in tree.getroot().findall(".//annotation"):
+            cp = el.attrib.get("cp", "")
+            if cp and el.text and el.attrib.get("type") == "tts":
+                tts[cp] = el.text.strip()
+        return tts
+
+    rows: list[tuple[str, str, str, int, int, str]] = []
+    seen_cldr: set[tuple[str, str, str]] = set()
+
+    # 1. Unicode CLDR release-49-1 (`en.xml` <-> `yue.xml` + `zh_Hant_HK.xml`)
+    en_tts = _load_cldr_tts(os.path.join(english_dir, "cldr_en.xml"))
+    yue_tts = _load_cldr_tts(os.path.join(english_dir, "cldr_yue.xml"))
+    hk_tts = _load_cldr_tts(os.path.join(english_dir, "cldr_zh_hant_hk.xml"))
+    for cp in sorted(en_tts.keys()):
+        raw_en = en_tts[cp].strip()
+        if not en_word_re.fullmatch(raw_en):
+            continue
+        for src_tag, tts_map, z_rank in (("cldr_yue", yue_tts, 0), ("cldr_hk", hk_tts, 1)):
+            zh = tts_map.get(cp, "").strip()
+            if zh and _is_clean_cjk(zh) and (raw_en, src_tag, zh) not in seen_cldr:
+                seen_cldr.add((raw_en, src_tag, zh))
+                rows.append((raw_en, src_tag, "n", 0, z_rank, zh))
+
+    # 2. Open Multilingual Wordnet (`wn-data-eng.tab` <-> `wn-data-qcn.tab` CWN + `wn-data-cmn.tab` COW)
+    en_by_syn: dict[str, list[str]] = collections.defaultdict(list)
+    with open(os.path.join(english_dir, "wn-data-eng.tab"), "r", encoding="utf-8") as fh:
+        for line in fh:
+            if not line or line.startswith("#"):
                 continue
-            cleaned = item.replace("\r", " ").replace("\n", " ").strip()
-            if cleaned:
-                out.write(cleaned + "\n")
-                written += 1
-    os.replace(tmp_path, out_txt_path)
-    print(f"[BuildDatabase] Prepared CTCPC spoken sentences: {written:,} lines")
+            parts = line.rstrip("\r\n").split("\t")
+            if len(parts) >= 3 and parts[1] == "lemma":
+                raw_en = parts[2].strip()
+                # Strict raw lowercase ASCII (len 3..20): excludes chemical symbols (`He`/`Li`), acronyms (`NGO`), proper nouns.
+                if en_word_re.fullmatch(raw_en):
+                    en_by_syn[parts[0]].append(raw_en)
+
+    def _load_omw_zh(tab_path: str) -> dict[str, list[str]]:
+        by_syn: dict[str, list[str]] = collections.defaultdict(list)
+        with open(tab_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) >= 3 and parts[1].endswith(":lemma"):
+                    zh = parts[2].strip()
+                    if _is_clean_cjk(zh) and zh not in by_syn[parts[0]]:
+                        by_syn[parts[0]].append(zh)
+        return by_syn
+
+    cwn_by_syn = _load_omw_zh(os.path.join(english_dir, "wn-data-qcn.tab"))
+    cow_by_syn = _load_omw_zh(os.path.join(english_dir, "wn-data-cmn.tab"))
+
+    for syn in sorted(en_by_syn.keys()):
+        cwn_zhs = cwn_by_syn.get(syn)
+        cow_zhs = cow_by_syn.get(syn)
+        if not cwn_zhs and not cow_zhs:
+            continue
+        pos = syn.rsplit("-", 1)[-1] if "-" in syn else "n"
+        en_words = en_by_syn[syn]
+        for e_idx, ew in enumerate(en_words):
+            if cwn_zhs:
+                for z_idx, zh in enumerate(cwn_zhs):
+                    rows.append((ew, "omw_cwn", pos, e_idx, z_idx, zh))
+            if cow_zhs:
+                for z_idx, zh in enumerate(cow_zhs):
+                    rows.append((ew, "omw_cow", pos, e_idx, z_idx, zh))
+
+    rows.sort()
+    _atomic_write_file(
+        out_tsv_path,
+        lambda out: out.writelines(
+            f"{ew}\t{src}\t{pos}\t{er}\t{zr}\t{zh}\n" for ew, src, pos, er, zr, zh in rows
+        ),
+    )
+    print(
+        f"[BuildDatabase] Prepared CLDR + OMW English->ZH raw pairs: {len(rows):,} rows "
+        f"(CLDR={len(seen_cldr):,})"
+    )
 
 
 def fnv1a64(data: bytes) -> int:
@@ -661,7 +896,7 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
         en_count = cur.execute(
             "SELECT COUNT(DISTINCT qstring) FROM unigrams WHERE qstring LIKE '@E:%'"
         ).fetchone()[0]
-        min_en_keys = 350 if from_source_only else 2000
+        min_en_keys = 350 if from_source_only else 15000
         if en_count < min_en_keys:
             raise RuntimeError(
                 f"Cooked lexicon missing @E: English->HK index: got {en_count} keys (expected >= {min_en_keys})"
@@ -676,6 +911,11 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
             ("@E:bread", "麪包"),
             ("@E:estate", "屋邨"),
             ("@E:lift", "𨋢"),
+            ("@E:gas", "煤氣"),
+            ("@E:petrol", "電油"),
+            ("@E:mortgage", "按揭"),
+            ("@E:chocolate", "朱古力"),
+            ("@E:umbrella", "遮"),
         ):
             top = cur.execute(
                 "SELECT current FROM unigrams WHERE qstring = ? ORDER BY probability DESC LIMIT 1",
@@ -684,6 +924,56 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
             if not top or top[0] != expected_top:
                 raise RuntimeError(
                     f"English->HK {en_q} #1 must be {expected_top!r}, got {top}"
+                )
+        if not from_source_only:
+            for en_q in (
+                "@E:telescope",
+                "@E:volcano",
+                "@E:algorithm",
+                "@E:democracy",
+                "@E:chemistry",
+                "@E:gravity",
+            ):
+                cnt = cur.execute(
+                    "SELECT COUNT(*) FROM unigrams WHERE qstring = ?",
+                    (en_q,),
+                ).fetchone()[0]
+                if cnt < 1:
+                    raise RuntimeError(f"Expanded CLDR/OMW English->HK entry missing: {en_q}")
+            canto_bi_count = cur.execute(
+                "SELECT COUNT(*) FROM bigrams WHERE qstring LIKE '@C:%'"
+            ).fetchone()[0]
+            if canto_bi_count < 28000:
+                raise RuntimeError(
+                    f"Cooked lexicon missing spoken Cantonese bigrams: got {canto_bi_count} (expected >= 28000)"
+                )
+            for prev_w, curr_q, curr_w in (
+                ("一", "@C:go", "個"),
+                ("唔", "@C:zi", "知"),
+                ("我", "@C:gok-dak", "覺得"),
+                ("佢", "@C:waa", "話"),
+                ("都", "@C:hai", "係"),
+            ):
+                bi_hit = cur.execute(
+                    "SELECT COUNT(*) FROM bigrams WHERE previous = ? AND (qstring = ? OR qstring LIKE '% ' || ?) AND current = ?",
+                    (prev_w, curr_q, curr_q, curr_w),
+                ).fetchone()[0]
+                if bi_hit < 1:
+                    raise RuntimeError(
+                        f"Missing expected spoken HK Cantonese bigram ({prev_w!r}, {curr_q!r}, {curr_w!r})"
+                    )
+            academic_leaks = cur.execute(
+                "SELECT COUNT(*) FROM bigrams WHERE qstring LIKE '@C:ctx %' AND ("
+                "previous LIKE '%噉%' OR current LIKE '%噉%' OR "
+                "previous LIKE '%𠻺%' OR current LIKE '%𠻺%' OR "
+                "previous LIKE '%𡃉%' OR current LIKE '%𡃉%' OR "
+                "previous LIKE '%嚹%' OR current LIKE '%嚹%' OR "
+                "previous LIKE '%囖%' OR current LIKE '%囖%' OR "
+                "previous LIKE '%吖%' OR current LIKE '%吖%')"
+            ).fetchone()[0]
+            if academic_leaks != 0:
+                raise RuntimeError(
+                    f"Spoken Cantonese bigrams leaked {academic_leaks} unnormalized academic HKCanCor glyph(s)"
                 )
         ver = cur.execute("SELECT value FROM cooked_information WHERE key = 'version'").fetchone()
         if not ver or not ver[0]:
@@ -828,6 +1118,9 @@ def main() -> int:
                 "opencc_tw_rev",
                 "opencc_hk_variants",
                 "opencc_hk_phrases",
+                "opencc_st_chars",
+                "opencc_st_phrases",
+                "opencc_hk_regional_phrases",
             )
         ):
             extra_flags.extend(["--opencc-dir", os.path.join(cache_dir, "opencc")])
@@ -854,14 +1147,32 @@ def main() -> int:
             prepare_hkcancor_tsv(
                 fetched["hkcancor_utf8"],
                 os.path.join(cantonese_cache_dir, "hkcancor_tokens.tsv"),
+                os.path.join(cantonese_cache_dir, "hkcancor_bigrams.tsv"),
             )
             prepare_ctcpc_lines(
                 fetched["ctcpc_sents"],
                 os.path.join(cantonese_cache_dir, "ctcpc_sents.txt"),
             )
             extra_flags.extend(["--cantonese-dir", cantonese_cache_dir])
+        if all(
+            k in fetched
+            for k in (
+                "omw_eng",
+                "omw_cwn",
+                "omw_cow",
+                "cldr_en",
+                "cldr_yue",
+                "cldr_zh_hant_hk",
+            )
+        ):
+            english_cache_dir = os.path.join(cache_dir, "english")
+            prepare_omw_cldr_english_tsv(
+                english_cache_dir,
+                os.path.join(english_cache_dir, "omw_cldr_en_hk.tsv"),
+            )
+            extra_flags.extend(["--english-dir", english_cache_dir])
 
-        if len(extra_flags) != 12:
+        if len(extra_flags) != 14:
             print(
                 f"[BuildDatabase] ERROR: Missing corpus directory flags ({extra_flags}).",
                 file=sys.stderr,
@@ -891,13 +1202,17 @@ def main() -> int:
     try:
         verify_cooked_artifacts(tmp_db, tmp_klm, from_source_only=args.from_source_only)
         if had_prev_db:
-            shutil.copy2(out_db, bak_db)
-        os.replace(tmp_db, out_db)
+            def _backup_prev(dst_fh) -> None:
+                with open(out_db, "rb") as src_fh:
+                    shutil.copyfileobj(src_fh, dst_fh)
+
+            _atomic_write_file(bak_db, _backup_prev, binary=True)
+        _atomic_replace_with_retry(tmp_db, out_db)
         try:
-            os.replace(tmp_klm, out_klm)
+            _atomic_replace_with_retry(tmp_klm, out_klm)
         except OSError:
             if had_prev_db and os.path.isfile(bak_db):
-                os.replace(bak_db, out_db)
+                _atomic_replace_with_retry(bak_db, out_db)
             elif os.path.isfile(out_db):
                 os.remove(out_db)
             raise

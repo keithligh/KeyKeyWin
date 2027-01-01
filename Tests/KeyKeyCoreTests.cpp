@@ -7150,6 +7150,149 @@ int main(int argc, char* argv[]) {
         std::filesystem::remove_all(u48, ec);
     }
 
+    // -------------------------------------------------------------------------
+    // Section 49: v1.1.6 Spoken HK Cantonese Sentence Bigrams & 10x @E: English
+    // -------------------------------------------------------------------------
+    {
+        auto u49 = tempUser / "section49_v116";
+        std::filesystem::create_directories(u49, ec);
+        {
+            std::ofstream gpl(u49 / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            gpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+                << "<key>PrimaryInputMethod</key><string>SmartCantonese</string>"
+                << "<key>EnableEnglishTranslation</key><string>true</string></dict></plist>\n";
+        }
+        KeyKeyEngineRuntime rt49(dataDir, u49.wstring(), "zh_HK", false);
+        Expect(rt49.isInitialized(),
+               "Section 49: Initialize runtime for v1.1.6 lexicon intelligence tests");
+        if (rt49.isInitialized()) {
+            auto s49 = rt49.createSession();
+            s49->activate();
+            std::wstring committed;
+            KeyKeyStepResult res;
+
+            // 49a. Spoken HK Cantonese continuous decoding with real cooked KLM bigrams
+            for (const auto& tc : std::vector<std::pair<std::string, std::wstring>>{
+                     {"ngohaiheungkongyan", L"\u6211\u4fc2\u9999\u6e2f\u4eba"},
+                     {"ngogokdak", L"\u6211\u89ba\u5f97"},
+                     {"keoiwaa", L"\u4f62\u8a71"},
+                     {"yatgo", L"\u4e00\u500b"},
+                     {"mzi", L"\u5514\u77e5"},
+                 }) {
+                committed.clear();
+                TypeKeys(*s49, tc.first, committed, res);
+                Expect(res.composingText.find(tc.second) != std::wstring::npos ||
+                           (!res.candidates.empty() && res.candidates[0] == tc.second),
+                       "Section 49: SmartCantonese spoken sentence '" + tc.first + "' decodes expected HK phrase");
+                s49->clearComposition();
+            }
+
+            // 49a-en. Global English fallback: SmartCantonese 'petrol' -> #1 電油, Generic-stroke5-cin 'gas' -> #1 煤氣 / #2 氣體
+            committed.clear();
+            TypeKeys(*s49, "petrol", committed, res);
+            Expect(!res.candidates.empty() && res.candidates[0] == L"\u96fb\u6cb9" &&
+                       !res.candidateAnnotations.empty() &&
+                       res.candidateAnnotations[0].find(L"petrol \u00b7 \u82f1\u8b6f") != std::wstring::npos,
+                   "Section 49: SmartCantonese English fallback 'petrol' surfaces #1 電油");
+            s49->clearComposition();
+
+            Expect(rt49.setPrimaryInputMethod("Generic-stroke5-cin"),
+                   "Section 49: Switch to Generic-stroke5-cin for 'gas' English-only fallback");
+            s49->activate();
+            committed.clear();
+            TypeKeys(*s49, "gas", committed, res);
+            Expect(res.candidateVisible && res.candidates.size() >= 2 &&
+                       res.candidates[0] == L"\u7164\u6c23" &&
+                       res.candidates[1] == L"\u6c23\u9ad4" &&
+                       res.candidateAnnotations.size() >= 2 &&
+                       res.candidateAnnotations[0].find(L"gas \u00b7 \u82f1\u8b6f") != std::wstring::npos &&
+                       res.candidateAnnotations[1].find(L"gas \u00b7 \u82f1\u8b6f") != std::wstring::npos,
+                   "Section 49: Generic-stroke5-cin English fallback 'gas' surfaces #1 煤氣 and #2 氣體");
+            s49->clearComposition();
+
+            // 49b. Expanded 4-tier @E: English -> HK Cantonese/TC lookup in BlendedMixed
+            Expect(rt49.setPrimaryInputMethod("BlendedMixed"), "Section 49: Switch to BlendedMixed");
+            s49->activate();
+            committed.clear();
+            TypeKeys(*s49, "gas", committed, res);
+            bool blendedGasHit = false;
+            bool blendedGasSecondHit = false;
+            for (size_t i = 0; i < res.candidates.size() && i < 9 && i < res.candidateAnnotations.size(); ++i) {
+                if (res.candidateAnnotations[i].find(L"gas \u00b7 \u82f1\u8b6f") != std::wstring::npos) {
+                    if (res.candidates[i] == L"\u7164\u6c23") blendedGasHit = true;
+                    if (res.candidates[i] == L"\u6c23\u9ad4") blendedGasSecondHit = true;
+                }
+            }
+            Expect(blendedGasHit && blendedGasSecondHit,
+                   "Section 49: BlendedMixed 'gas' surfaces 煤氣 & 氣體 (gas · 英譯) on Page 1 after Layer 1b CJ prefix");
+            s49->clearComposition();
+            for (const auto& tc : std::vector<std::pair<std::string, std::wstring>>{
+                     {"petrol", L"\u96fb\u6cb9"},    // Tier 1: 電油
+                     {"mortgage", L"\u6309\u63ed"},  // Tier 1: 按揭
+                     {"chocolate", L"\u6731\u53e4\u529b"}, // Tier 1: 朱古力
+                     {"umbrella", L"\u906e"},        // Tier 1: 遮
+                 }) {
+                committed.clear();
+                TypeKeys(*s49, tc.first, committed, res);
+                Expect(!res.candidates.empty() && res.candidates[0] == tc.second,
+                       "Section 49: BlendedMixed '" + tc.first + "' #1 matches expected HK translation");
+                s49->clearComposition();
+            }
+            for (const char* expandedWord : {"telescope", "volcano", "algorithm", "democracy", "chemistry", "gravity"}) {
+                committed.clear();
+                TypeKeys(*s49, expandedWord, committed, res);
+                bool hasEnChinese = false;
+                for (size_t i = 0; i < res.candidates.size() && i < res.candidateAnnotations.size(); ++i) {
+                    if (res.candidateAnnotations[i].find(L"\u82f1\u8b6f") != std::wstring::npos &&
+                        !res.candidates[i].empty() && res.candidates[i][0] > 0x7F) {
+                        hasEnChinese = true;
+                        break;
+                    }
+                }
+                Expect(hasEnChinese, std::string("Section 49: Expanded CLDR/OMW @E: surfaces Chinese for '") + expandedWord + "'");
+                s49->clearComposition();
+            }
+
+            // 49c. Collision guards: OMW expansion must not hijack core Cantonese/Cangjie BlendedMixed queries
+            committed.clear();
+            TypeKeys(*s49, "tlw", committed, res);
+            Expect(res.candidates.size() >= 2 && res.candidates[0] == L"\u82d6" &&
+                       res.candidates[1] == L"\u9285\u947c\u7063",
+                   "Section 49: BlendedMixed 'tlw' preserves #1 苖 and #2 銅鑼灣");
+            s49->clearComposition();
+
+            committed.clear();
+            TypeKeys(*s49, "ngo", committed, res);
+            Expect(!res.candidates.empty() && res.candidates[0] == L"\u6211",
+                   "Section 49: BlendedMixed 'ngo' preserves #1 我 without OMW collision");
+            s49->clearComposition();
+
+            committed.clear();
+            TypeKeys(*s49, "gam", committed, res);
+            bool gamHasEn = false;
+            for (const auto& ann : res.candidateAnnotations) {
+                if (ann.find(L"gam \u00b7 \u82f1\u8b6f") != std::wstring::npos) gamHasEn = true;
+            }
+            Expect(!gamHasEn, "Section 49: 3-letter Cantonese syllable guard blocks OMW @E:gam hijack");
+            s49->clearComposition();
+
+            committed.clear();
+            TypeKeys(*s49, "hqi", committed, res);
+            Expect(!res.candidates.empty() && res.candidates[0] == L"\u6211",
+                   "Section 49: BlendedMixed 'hqi' preserves #1 我");
+            s49->clearComposition();
+
+            committed.clear();
+            TypeKeys(*s49, "rrr", committed, res);
+            Expect(!res.candidates.empty() && res.candidates[0] == L"\u54c1",
+                   "Section 49: BlendedMixed 'rrr' preserves #1 品");
+            s49->clearComposition();
+
+            s49->deactivate();
+        }
+        std::filesystem::remove_all(u49, ec);
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {

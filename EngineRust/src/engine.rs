@@ -1282,7 +1282,7 @@ impl EngineRuntime {
                     }
                 }
             }
-            let pref_groups = self.lexicon.find_unigrams_by_prefix(&exact_q, 48);
+            let pref_groups = self.lexicon.find_unigrams_by_prefix(&exact_q, 192);
             let mut prefix_scored: Vec<(f32, usize, String, String)> = Vec::new();
             for (qstr, hits) in pref_groups {
                 if qstr == exact_q {
@@ -20883,6 +20883,78 @@ abc 乙
 
         drop(rt_exp);
         drop(rt_upg);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v116_english_prefix_scan_192_and_four_tier_ordering() {
+        let root = std::env::temp_dir().join(format!(
+            "keykey_v116_en192_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_dir = root.join("data");
+        let db_dir = data_dir.join("Databases");
+        let user_dir = root.join("user");
+        fs::create_dir_all(&db_dir).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        // 80 alphabetically earlier Tier-3 OMW `@E:com*` groups (exceeds old 48-group scan cap)
+        for i in 0..80usize {
+            let suffix = format!(
+                "{}{}",
+                (b'a' + (i / 26) as u8) as char,
+                (b'a' + (i % 26) as u8) as char
+            );
+            unigrams.insert(
+                format!("@E:comaa{suffix}"),
+                vec![(format!("詞{i}"), -3.40, 0.0)],
+            );
+        }
+        // High-priority Tier-1 curated entry sorting alphabetically AFTER those 80 groups.
+        unigrams.insert("@E:computer".to_string(), vec![("電腦".to_string(), -1.10, 0.0)]);
+        // 4-tier exact entry verifying strict Tier 1 > Tier 2 > Tier 3 > Tier 4 descending order.
+        unigrams.insert(
+            "@E:gas".to_string(),
+            vec![
+                ("煤氣".to_string(), -1.10, 0.0),
+                ("氣體".to_string(), -1.19, 0.0),
+                ("燃氣".to_string(), -2.55, 0.0),
+                ("瓦斯".to_string(), -3.05, 0.0),
+                ("氣".to_string(), -4.75, 0.0),
+            ],
+        );
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "1.1.6-test".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: Vec::new(),
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(db_dir.join("KeyKeyLexicon.klm"), klm_bytes).unwrap();
+
+        let rt = EngineRuntime::initialize(data_dir, user_dir, "zh_HK".to_string()).unwrap();
+        let pref_hits = rt.lookup_english_translation_candidates("com", true, 12);
+        assert_eq!(
+            pref_hits.first().map(|(t, k)| (t.as_str(), k.as_str())),
+            Some(("電腦", "computer")),
+            "192-group prefix scan must surface Tier-1 `computer -> 電腦` #1 past 80 earlier OMW groups"
+        );
+        let gas_hits = rt.lookup_english_translation_candidates("gas", false, 8);
+        let gas_vals: Vec<&str> = gas_hits.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(gas_vals, vec!["煤氣", "氣體", "燃氣", "瓦斯", "氣"]);
+
         drop(rt);
         let _ = fs::remove_dir_all(&root);
     }

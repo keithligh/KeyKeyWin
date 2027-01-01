@@ -2,7 +2,7 @@
 
 KeyKeyWin is distributed under the **MIT License** (see `LICENSE.txt`).
 
-KeyKeyWin enforces a strict permissive-only license firewall for all source code, bundled `.cin` tables, and cooked linguistic lexicons (`KeyKey.db` and `KeyKeyLexicon.klm`). Every upstream corpus artifact is a plain-text or archive dataset pinned by exact Git commit SHA and verified by SHA-256 digest in `Tools/BuildDatabase.py` (27 pinned upstream artifacts across 11 permissive upstream sources, plus the inline WHATWG HKSCS-2016 `CC0-1.0` table and Keith Li's bundled `DataTables/Relaxhk.cin` under MIT and `DataTables/NewYale.cin` under MIT compilation / CC-BY-4.0 Adapted Material; zero `BSD-3-Clause` code or binary blobs).
+KeyKeyWin enforces a strict permissive-only license firewall for all source code, bundled `.cin` tables, and cooked linguistic lexicons (`KeyKey.db` and `KeyKeyLexicon.klm`). Every upstream corpus artifact is a plain-text or archive dataset pinned by exact Git commit SHA and verified by SHA-256 digest in `Tools/BuildDatabase.py` (36 pinned upstream artifacts across 13 permissive upstream sources, plus the inline WHATWG HKSCS-2016 `CC0-1.0` table and Keith Li's bundled `DataTables/Relaxhk.cin` under MIT and `DataTables/NewYale.cin` under MIT compilation / CC-BY-4.0 Adapted Material; zero `BSD-3-Clause` code or binary blobs).
 
 ---
 
@@ -152,7 +152,7 @@ SOFTWARE.
 
 ---
 
-## 7. OpenCC Traditional-to-Simplified Dictionaries (`Apache-2.0`)
+## 7. OpenCC Traditional/Simplified & Hong Kong Variant Dictionaries (`Apache-2.0`)
 
 - **Upstream:** `BYVoid/OpenCC` (commit `4a864b33bb70ebd3254a05e332e8a8c64d3895b5`)
 - **Files Used:**
@@ -161,6 +161,9 @@ SOFTWARE.
   - `data/dictionary/TWVariantsRevPhrases.txt` (SHA-256: `222cb0ad3088bedf95ebafb7e21ac15a8290c0b591731d654499a2db7308e536`)
   - `data/dictionary/HKVariants.txt` (SHA-256: `e5cd4345303224587102f2c9e4d2b67d2b7e349c6ce9152e4a118f4656cf7302`)
   - `data/dictionary/HKVariantsPhrases.txt` (SHA-256: `d2ff94b01932473237415a3c12d2736968abd36079bad01393371168df8a2306`)
+  - `data/dictionary/STCharacters.txt` (SHA-256: `a0ca1601c70648cf48b33c3c6210ccbecc5c7eead4b4c3daf76587ba2c03582b`)
+  - `data/dictionary/STPhrases.txt` (SHA-256: `0a429c3c4cdba6d7a6fb773f20dca4d53c167c7d019bea05e14b5d24a22dea61`)
+  - `data/dictionary/HKPhrases.txt` (SHA-256: `eaaa5f725384aced0f8d8300d9da45a1cc00a9a988141a5e16705f7ee222a20a`)
 - **Copyright:** Carbo Kuo (BYVoid) and OpenCC contributors
 - **License:** Apache License, Version 2.0
   - License text: https://www.apache.org/licenses/LICENSE-2.0
@@ -263,7 +266,7 @@ END OF TERMS AND CONDITIONS
 - **Copyright / Attribution:** Kang Kwong Luke, Wong May Lai-yin, Francis Bond, and HKCanCor contributors.
 - **License:** Creative Commons Attribution 4.0 International (CC BY 4.0)
   - License text: https://creativecommons.org/licenses/by/4.0/
-- **Changes Made:** Parsed conversational word-segmented Jyutping token counts to calibrate spoken Hong Kong Cantonese phrase probabilities and `@CI:` initial-abbreviation rankings inside `KeyKey.db` and `KeyKeyLexicon.klm`.
+- **Changes Made:** Parsed conversational word-segmented Jyutping token counts and adjacent sentence-level word-to-word bigrams (normalized to modern Hong Kong Cantonese orthography) to calibrate spoken Hong Kong Cantonese phrase probabilities, sentence transitions, and `@CI:` initial-abbreviation rankings inside `KeyKey.db` and `KeyKeyLexicon.klm`.
 
 ### 10b. Cantonese-Traditional Chinese Parallel Corpus (`CTCPC`, `CC0-1.0`)
 
@@ -337,7 +340,127 @@ authorization of the copyright holder.
 
 ---
 
-## 12. Explicitly Excluded Non-Permissive / Legacy Sources
+## 12. Open Multilingual Wordnet — WordNet 3.0, Academia Sinica CWN & NTU COW (`WordNet Permissive License`)
+
+- **Upstream:** `omwn/omw-data` (commit `406bf83b3c507a3d1f26e88252d5d66893fd36bf`)
+- **Files Used (Strictly Single-File SHA-256 Pins):**
+  - `wns/eng/wn-data-eng.tab` — Princeton WordNet 3.0 English synset lemmas (SHA-256: `d1409d88addcdb890b1606dd280b558cca4258b1f33bd580d54ed949daad1ede`)
+  - `wns/cwn/wn-data-qcn.tab` — Academia Sinica Chinese Wordnet (Traditional Chinese, Huang et al., SHA-256: `ffbd78a9c390a5c06538e7e431db8b1c5949787fb07611adfa230a22e6f8ca11`)
+  - `wns/cow/wn-data-cmn.tab` — Nanyang Technological University Chinese Open Wordnet (Francis Bond & Wang Shan, SHA-256: `379fd2e41d3e1395f9f27cf23a39c6181849ffb4020c14a07ed2a4d4dd651122`)
+- **Usage:** Synset-aligned lowercase English-to-Chinese translations normalized to Hong Kong standard Traditional Chinese glyphs via OpenCC (`Apache-2.0`) and corpus-attested against KeyKeyWin's Cantonese/Mandarin lexicon to power Tier 3 of the `@E:` English-to-Chinese/Cantonese lookup index.
+- **License:** WordNet Permissive License (Princeton University WordNet 3.0, Academia Sinica CWN group, and Francis Bond & Shan Wang COW — verbatim notices required on all distributed copies reproduced below):
+  - Upstream license notices: https://wordnet.princeton.edu/license-and-commercial-use and `wns/{eng,cwn,cow}/LICENSE` in `omwn/omw-data` @ `406bf83b3c507a3d1f26e88252d5d66893fd36bf`.
+
+```text
+WordNet Release 3.0
+
+This software and database is being provided to you, the LICENSEE, by
+Princeton University under the following license. By obtaining, using
+and/or copying this software and database, you agree that you have read,
+understood, and will comply with these terms and conditions:
+
+Permission to use, copy, modify and distribute this software and database
+and its documentation for any purpose and without fee or royalty is hereby
+granted, provided that you agree to comply with the following copyright
+notice and statements, including the disclaimer, and that the same appear
+on ALL copies of the software, database and documentation, including
+modifications that you make for internal use or for distribution.
+
+WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND PRINCETON UNIVERSITY
+MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. BY WAY OF
+EXAMPLE, BUT NOT LIMITATION, PRINCETON UNIVERSITY MAKES NO REPRESENTATIONS
+OR WARRANTIES OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR
+THAT THE USE OF THE LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT
+INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+The name of Princeton University or Princeton may not be used in
+advertising or publicity pertaining to distribution of the software and/or
+database. Title to copyright in this software, database and any associated
+documentation shall at all times remain with Princeton University and
+LICENSEE agrees to preserve same.
+
+---
+
+Chinese WordNet (CWN)
+
+This software and database is being provided to you, the LICENSEE, by
+the CWN group, Academia Sinica under the following license. By obtaining,
+using and/or copying this software and database, you agree that you have
+read, understood, and will comply with these terms and conditions:
+
+Permission to use, copy, modify and distribute this software and database
+and its documentation for any purpose and without fee or royalty is hereby
+granted, provided that you agree to comply with the following copyright
+notice and statements, including the disclaimer, and that the same appear
+on ALL copies of the software, database and documentation, including
+modifications that you make for internal use or for distribution.
+
+Chinese WordNet Copyright 2007-2010 by the CWN group, Academia Sinica.
+All rights reserved.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND CWN group, Academia
+Sinica MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. BY WAY
+OF EXAMPLE, BUT NOT LIMITATION, CWN group, Academia Sinica MAKES NO
+REPRESENTATIONS OR WARRANTIES OF MERCHANTABILITY OR FITNESS FOR ANY
+PARTICULAR PURPOSE OR THAT THE USE OF THE LICENSED SOFTWARE, DATABASE OR
+DOCUMENTATION WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS,
+TRADEMARKS OR OTHER RIGHTS.
+
+The name of CWN group, Academia Sinica may not be used in advertising or
+publicity pertaining to distribution of the software and/or database.
+Title to copyright in this software, database and any associated
+documentation shall at all times remain with CWN group, Academia Sinica
+and LICENSEE agrees to preserve same.
+
+---
+
+Chinese Open WordNet (COW)
+
+This software and database is being provided to you, the LICENSEE under
+the following license. By obtaining, using and/or copying this software
+and database, you agree that you have read, understood, and will comply
+with these terms and conditions:
+
+Permission to use, copy, modify and distribute this software and database
+and its documentation for any purpose and without fee or royalty is hereby
+granted, provided that you agree to comply with the following copyright
+notice and statements, including the disclaimer, and that the same appear
+on ALL copies of the software, database and documentation, including
+modifications that you make for internal use or for distribution.
+
+Chinese Open Wordnet Copyright 2013, 2014 by Francis Bond and Shan Wang.
+All rights reserved.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND WE MAKE NO
+REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. BY WAY OF EXAMPLE,
+BUT NOT LIMITATION, WE MAKE NO REPRESENTATIONS OR WARRANTIES OF
+MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF
+THE LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT INFRINGE ANY
+THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+Title to copyright in this software, database and any associated
+documentation shall at all times remain with the copyright holders and
+LICENSEE agrees to preserve same.
+```
+
+---
+
+## 13. Unicode CLDR `release-49-1` Annotations (`Unicode-3.0`)
+
+- **Upstream:** `unicode-org/cldr` (tag `release-49-1`, commit `1b98531561a28455c66522b7fdff24718433472a`)
+- **Copyright:** `Copyright © 1991-2026 Unicode, Inc.` (per `common/annotations/{en,yue,zh_Hant_HK}.xml`)
+- **Files Used:**
+  - `common/annotations/en.xml` (SHA-256: `14d0e9bb5003c085250df4ac7bd7ba1e26d92e74174d7a3a2f42dc16e07fb155`)
+  - `common/annotations/yue.xml` (SHA-256: `fb6fcfe4daf3a4dfd3a53f41551a65a84e56f3596f81c5eb5aa6698327d2945f`)
+  - `common/annotations/zh_Hant_HK.xml` (SHA-256: `95fb5bb683035b459a1f45636fc19900cf405c793ad9e0a2e37ef3b8b1536ca5`)
+- **Usage:** Aligns English everyday object labels (`type="tts"`) directly with native Cantonese (`yue`) and Hong Kong Traditional Chinese (`zh_Hant_HK`) translations for Tier 2 of the `@E:` English-to-Chinese/Cantonese lookup index.
+- **License:** Unicode License v3 (`Unicode-3.0`, https://www.unicode.org/license.txt — full license text reproduced in Section 11 above).
+
+---
+
+## 14. Explicitly Excluded Non-Permissive / Legacy Sources
 
 The following upstream datasets and repositories are **strictly excluded** from KeyKeyWin to maintain clean **MIT** redistribution compatibility:
 - Legacy `BSD-3-Clause` upstream archives and binary seed blobs (no legacy source trees or `KeyKeySource.db` files are included).

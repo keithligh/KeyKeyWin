@@ -43,6 +43,7 @@ struct CookerArgs {
     opencc_dir: Option<PathBuf>,
     cantonese_dir: Option<PathBuf>,
     unihan_dir: Option<PathBuf>,
+    english_dir: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<CookerArgs, String> {
@@ -55,6 +56,7 @@ fn parse_args() -> Result<CookerArgs, String> {
     let mut opencc_dir: Option<PathBuf> = None;
     let mut cantonese_dir: Option<PathBuf> = None;
     let mut unihan_dir: Option<PathBuf> = None;
+    let mut english_dir: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -99,6 +101,12 @@ fn parse_args() -> Result<CookerArgs, String> {
                     args.get(i).ok_or("missing --unihan-dir value")?,
                 ));
             }
+            "--english-dir" => {
+                i += 1;
+                english_dir = Some(PathBuf::from(
+                    args.get(i).ok_or("missing --english-dir value")?,
+                ));
+            }
             other => positional.push(other.to_string()),
         }
         i += 1;
@@ -106,7 +114,7 @@ fn parse_args() -> Result<CookerArgs, String> {
 
     if positional.is_empty() {
         return Err(
-            "Usage: KeyKeyDbCooker <output_db> [version] [--klm-out <klm>] [--openvanilla-dir <dir>] [--mcbopomofo-dir <dir>] [--openformosa-bigrams <tsv>] [--opencc-dir <dir>] [--cantonese-dir <dir>] [--unihan-dir <dir>]"
+            "Usage: KeyKeyDbCooker <output_db> [version] [--klm-out <klm>] [--openvanilla-dir <dir>] [--mcbopomofo-dir <dir>] [--openformosa-bigrams <tsv>] [--opencc-dir <dir>] [--cantonese-dir <dir>] [--unihan-dir <dir>] [--english-dir <dir>]"
                 .to_string(),
         );
     }
@@ -133,6 +141,7 @@ fn parse_args() -> Result<CookerArgs, String> {
         opencc_dir,
         cantonese_dir,
         unihan_dir,
+        english_dir,
     })
 }
 
@@ -3362,7 +3371,7 @@ fn cook_cantonese_and_hk_tables(
         }
     }
 
-    // Emit top 20,000 Cantonese compound bigrams + core HK anchor bigrams
+    // Emit top 20,000 Cantonese compound bigrams + up to 25,000 spoken HK sentence bigrams + core anchors
     canto_derived_bigrams.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -3376,6 +3385,12 @@ fn cook_cantonese_and_hk_tables(
             canto_bi_cnt += 1;
         }
     }
+
+    // Spoken HK Cantonese sentence-level word-to-word bigrams (`HKCanCor` 3x + `CTCPC` 1x),
+    // normalized to modern HK orthography and anchored to `top_uni(curr_q)` so 2-char phrases stay intact.
+    let spoken_bi_cnt = ingest_and_calibrate_spoken_canto_bigrams(cantonese_dir, unigrams, bigrams)?;
+    canto_bi_cnt += spoken_bi_cnt;
+
     for &(prev, q2, curr) in &[
         ("我係", "@C:hoeng-gong-jan", "香港人"),
         ("我係", "@C:hoeng-gong", "香港"),
@@ -3386,7 +3401,7 @@ fn cook_cantonese_and_hk_tables(
     }
 
     println!(
-        "[KeyKeyDbCooker] Cantonese lexicon cooked: @CR={rev_cnt}, @CP={cp_cnt}, canto_bigrams={canto_bi_cnt}"
+        "[KeyKeyDbCooker] Cantonese lexicon cooked: @CR={rev_cnt}, @CP={cp_cnt}, canto_bigrams={canto_bi_cnt} (spoken_hk={spoken_bi_cnt})"
     );
 
     // 5. Build Generic-cj5-hk-cin (`倉頡五代（香港）`, MIT Jackchows/Cangjie5)
@@ -3836,10 +3851,477 @@ fn parse_unihan_codepoint(tok: &str) -> Option<char> {
     char::from_u32(val)
 }
 
+/// Single canonical OpenCC S->T->HK + HK EDB 《常用字字形表》 normalization owner.
+struct OpenCcHkMaps {
+    st_chars: HashMap<char, char>,
+    st_phrases: HashMap<String, String>,
+    hk_regional_phrases: HashMap<String, String>,
+    hk_var_chars: HashMap<char, char>,
+    hk_var_phrases: HashMap<String, String>,
+    max_st_phrase_len: usize,
+    max_hk_reg_len: usize,
+    max_hk_var_len: usize,
+}
+
+fn greedy_replace_opencc(
+    input: &str,
+    phrases: &HashMap<String, String>,
+    max_phrase_len: usize,
+    chars: &HashMap<char, char>,
+) -> String {
+    let chs: Vec<char> = input.chars().collect();
+    let n = chs.len();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut buf = String::with_capacity(24);
+    while i < n {
+        let mut matched = false;
+        if max_phrase_len >= 2 && !phrases.is_empty() {
+            let max_l = max_phrase_len.min(n - i);
+            for len in (2..=max_l).rev() {
+                buf.clear();
+                for &c in &chs[i..i + len] {
+                    buf.push(c);
+                }
+                if let Some(rep) = phrases.get(&buf) {
+                    out.push_str(rep);
+                    i += len;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            let ch = chs[i];
+            out.push(chars.get(&ch).copied().unwrap_or(ch));
+            i += 1;
+        }
+    }
+    out
+}
+
+impl OpenCcHkMaps {
+    fn convert_hk_variants(&self, input: &str) -> String {
+        greedy_replace_opencc(input, &self.hk_var_phrases, self.max_hk_var_len, &self.hk_var_chars)
+    }
+
+    fn convert_s2hk(&self, input: &str) -> String {
+        let t = greedy_replace_opencc(input, &self.st_phrases, self.max_st_phrase_len, &self.st_chars);
+        let hk_reg = if self.hk_regional_phrases.is_empty() {
+            t
+        } else {
+            greedy_replace_opencc(&t, &self.hk_regional_phrases, self.max_hk_reg_len, &HashMap::new())
+        };
+        self.convert_hk_variants(&hk_reg)
+    }
+}
+
+fn load_opencc_hk_maps(opencc_dir: Option<&Path>) -> OpenCcHkMaps {
+    let mut maps = OpenCcHkMaps {
+        st_chars: HashMap::new(),
+        st_phrases: HashMap::new(),
+        hk_regional_phrases: HashMap::new(),
+        hk_var_chars: HashMap::new(),
+        hk_var_phrases: HashMap::new(),
+        max_st_phrase_len: 0,
+        max_hk_reg_len: 0,
+        max_hk_var_len: 0,
+    };
+
+    if let Some(dir) = opencc_dir {
+        if let Ok(text) = fs::read_to_string(dir.join("STCharacters.txt")) {
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let mut lit = lhs.trim().chars();
+                let (Some(sc), None) = (lit.next(), lit.next()) else {
+                    continue;
+                };
+                if let Some(first_tok) = rhs.split_whitespace().next() {
+                    let mut rit = first_tok.chars();
+                    if let (Some(tc), None) = (rit.next(), rit.next()) {
+                        maps.st_chars.insert(sc, tc);
+                    }
+                }
+            }
+        }
+        if let Ok(text) = fs::read_to_string(dir.join("STPhrases.txt")) {
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let src = lhs.trim();
+                let Some(dst) = rhs.split_whitespace().next() else {
+                    continue;
+                };
+                let clen = src.chars().count();
+                if clen >= 2 {
+                    maps.max_st_phrase_len = maps.max_st_phrase_len.max(clen);
+                    maps.st_phrases.insert(src.to_string(), dst.to_string());
+                }
+            }
+        }
+        if let Ok(text) = fs::read_to_string(dir.join("HKPhrases.txt")) {
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let src = lhs.trim();
+                let Some(dst) = rhs.split_whitespace().next() else {
+                    continue;
+                };
+                let clen = src.chars().count();
+                if clen >= 2 {
+                    maps.max_hk_reg_len = maps.max_hk_reg_len.max(clen);
+                    maps.hk_regional_phrases.insert(src.to_string(), dst.to_string());
+                }
+            }
+        }
+        if let Ok(hkv_text) = fs::read_to_string(dir.join("HKVariants.txt")) {
+            for raw in hkv_text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let mut lit = lhs.trim().chars();
+                let (Some(src), None) = (lit.next(), lit.next()) else {
+                    continue;
+                };
+                // Explicitly preserve EDB 《常用字字形表》 distinctions:
+                // keep 線 (never 綫), keep 說/為/偽/眾, and split 著/着 strictly by reading.
+                if matches!(src, '線' | '說' | '為' | '偽' | '眾' | '著' | '着') {
+                    continue;
+                }
+                if let Some(first_tok) = rhs.split_whitespace().next() {
+                    let mut rit = first_tok.chars();
+                    if let (Some(dst), None) = (rit.next(), rit.next()) {
+                        if !matches!(dst, '綫' | '爲' | '僞' | '衆') {
+                            maps.hk_var_chars.insert(src, dst);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(hkp_text) = fs::read_to_string(dir.join("HKVariantsPhrases.txt")) {
+            for raw in hkp_text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((lhs, rhs)) = line.split_once('\t') else {
+                    continue;
+                };
+                let src = lhs.trim();
+                let Some(dst) = rhs.split_whitespace().next() else {
+                    continue;
+                };
+                let clen = src.chars().count();
+                if clen >= 2
+                    && clen == dst.chars().count()
+                    && !dst.contains('綫')
+                    && !dst.contains('爲')
+                    && !dst.contains('僞')
+                    && !dst.contains('衆')
+                    && !dst.contains("着名")
+                    && !dst.contains("着作")
+                {
+                    maps.max_hk_var_len = maps.max_hk_var_len.max(clen);
+                    maps.hk_var_phrases.insert(src.to_string(), dst.to_string());
+                }
+            }
+        }
+    }
+
+    // Enforce core HK EDB 《常用字字形表》 normalizations unconditionally (even offline).
+    for (src, dst) in [
+        ('衛', '衞'),
+        ('麵', '麪'),
+        ('裡', '裏'),
+        ('溫', '温'),
+        ('群', '羣'),
+        ('峰', '峯'),
+        ('床', '牀'),
+        ('綫', '線'),
+    ] {
+        maps.hk_var_chars.insert(src, dst);
+    }
+    maps
+}
+
+/// Normalizes academic HKCanCor spoken particles to modern HK Cantonese orthography.
+/// Reading-aware for `𡃉`: maps to `㗎` when aligned with Jyutping base `gaa`, else `嘅`.
+fn normalize_hkcancor_academic_word(word: &str, bases: Option<&[&str]>) -> String {
+    let mut out = String::with_capacity(word.len());
+    for (idx, ch) in word.chars().enumerate() {
+        let mapped = match ch {
+            '噉' => '咁',
+            '𠻺' => '呀',
+            '𡃉' => {
+                if bases.and_then(|b| b.get(idx)).copied() == Some("gaa") {
+                    '㗎'
+                } else {
+                    '嘅'
+                }
+            }
+            '嚹' => '啦',
+            '囖' => '囉',
+            '吖' => '呀',
+            '爲' => '為',
+            '僞' => '偽',
+            '衆' => '眾',
+            '喫' => '吃',
+            '个' => '個',
+            other => other,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn contains_academic_hkcancor_glyph(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '噉' | '𠻺' | '𡃉' | '嚹' | '囖' | '吖'))
+}
+
+fn calibrate_spoken_canto_bigrams(
+    hkcancor_raw: &HashMap<(String, String, String), u32>,
+    ctcpc_raw: &HashMap<(String, String, String), u32>,
+    unigrams: &BTreeMap<String, BTreeMap<String, (f32, f32)>>,
+    max_entries: usize,
+) -> Vec<(String, String, String, f32, u32)> {
+    let mut combined: HashMap<(String, String, String), u32> = HashMap::new();
+    for (k, &cnt) in hkcancor_raw {
+        if cnt >= 2 {
+            let slot = combined.entry(k.clone()).or_insert(0);
+            *slot = slot.saturating_add(cnt.saturating_mul(3));
+        }
+    }
+    for (k, &cnt) in ctcpc_raw {
+        if cnt >= 3 {
+            let slot = combined.entry(k.clone()).or_insert(0);
+            *slot = slot.saturating_add(cnt);
+        }
+    }
+
+    let mut prev_total: HashMap<String, u64> = HashMap::new();
+    let mut by_prev_q: HashMap<(String, String), Vec<(String, u32)>> = HashMap::new();
+    for ((prev, curr_q, curr_w), w_cnt) in combined {
+        if w_cnt < 6
+            || contains_academic_hkcancor_glyph(&prev)
+            || contains_academic_hkcancor_glyph(&curr_w)
+        {
+            continue;
+        }
+        *prev_total.entry(prev.clone()).or_insert(0) += w_cnt as u64;
+        by_prev_q
+            .entry((prev, curr_q))
+            .or_default()
+            .push((curr_w, w_cnt));
+    }
+
+    let mut calibrated: Vec<(String, String, String, f32, u32)> = Vec::new();
+    for ((prev, curr_q), mut cands) in by_prev_q {
+        let Some(bucket) = unigrams.get(&curr_q) else {
+            continue;
+        };
+        let Some(top_uni) = bucket
+            .values()
+            .map(|&(p, _)| p)
+            .fold(None, |acc: Option<f32>, p| Some(acc.map_or(p, |m| m.max(p))))
+        else {
+            continue;
+        };
+        let prev_tot = prev_total.get(&prev).copied().unwrap_or(1).max(1);
+        cands.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        for (rank, (curr_w, w_cnt)) in cands.into_iter().take(2).enumerate() {
+            let Some(&(curr_uni, _)) = bucket.get(&curr_w) else {
+                continue;
+            };
+            let cond_lp = ((w_cnt as f64) / (prev_tot as f64)).log10() as f32;
+            let strength = 0.55 * (((w_cnt as f32).log10() - 0.778) / 1.722).clamp(0.0, 1.0)
+                + 0.45 * ((cond_lp + 2.8) / 2.0).clamp(0.0, 1.0);
+            let offset = if rank == 0 {
+                -0.05 + 0.35 * strength
+            } else {
+                -0.15 + 0.25 * strength
+            };
+            let bi = (top_uni + offset).max(curr_uni - 0.20).clamp(-4.80, -0.55);
+            calibrated.push((prev.clone(), curr_q.clone(), curr_w, bi, w_cnt));
+        }
+    }
+
+    calibrated.sort_by(|a, b| {
+        b.4.cmp(&a.4)
+            .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    calibrated.truncate(max_entries);
+    calibrated
+}
+
+fn ingest_and_calibrate_spoken_canto_bigrams(
+    cantonese_dir: Option<&Path>,
+    unigrams: &BTreeMap<String, BTreeMap<String, (f32, f32)>>,
+    bigrams: &mut BTreeMap<(String, String, String), (String, f32)>,
+) -> Result<usize, String> {
+    let Some(dir) = cantonese_dir else {
+        return Ok(0);
+    };
+
+    // Build finalized attested `@C:` word -> best qstring map (len 1..=4).
+    let mut word_best_q: HashMap<String, (String, f32)> = HashMap::with_capacity(180_000);
+    for (q, bucket) in unigrams.iter() {
+        let Some(bk) = q.strip_prefix(CANTONESE_KEY_PREFIX) else {
+            continue;
+        };
+        if bk.starts_with("@ny:") {
+            continue;
+        }
+        for (word, &(prob, _)) in bucket {
+            let clen = word.chars().count();
+            if (1..=4).contains(&clen) && word.chars().all(is_cjk_char) {
+                word_best_q
+                    .entry(word.clone())
+                    .and_modify(|e| {
+                        if prob > e.1 || (prob == e.1 && q.as_str() < e.0.as_str()) {
+                            *e = (q.clone(), prob);
+                        }
+                    })
+                    .or_insert_with(|| (q.clone(), prob));
+            }
+        }
+    }
+
+    let mut hkcancor_raw: HashMap<(String, String, String), u32> = HashMap::new();
+    let hk_bi_path = dir.join("hkcancor_bigrams.tsv");
+    if hk_bi_path.is_file() {
+        let text = fs::read_to_string(&hk_bi_path)
+            .map_err(|e| format!("read hkcancor_bigrams.tsv: {e}"))?;
+        for raw in text.lines() {
+            let line = raw.trim_start_matches('\u{FEFF}').trim();
+            if line.is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 5 {
+                continue;
+            }
+            let Ok(cnt) = cols[4].trim().parse::<u32>() else {
+                continue;
+            };
+            if cnt < 2 {
+                continue;
+            }
+            let prev_bases: Vec<&str> = cols[1].split('-').collect();
+            let curr_bases: Vec<&str> = cols[3].split('-').collect();
+            let prev_w = normalize_hkcancor_academic_word(&normalize_nfc(cols[0].trim()), Some(&prev_bases));
+            let curr_w = normalize_hkcancor_academic_word(&normalize_nfc(cols[2].trim()), Some(&curr_bases));
+            if !word_best_q.contains_key(&prev_w) {
+                continue;
+            }
+            let cand_q = format!("{CANTONESE_KEY_PREFIX}{}", cols[3].trim());
+            let resolved_q = if unigrams.get(&cand_q).map_or(false, |m| m.contains_key(&curr_w)) {
+                cand_q
+            } else if let Some((best_q, _)) = word_best_q.get(&curr_w) {
+                best_q.clone()
+            } else {
+                continue;
+            };
+            let slot = hkcancor_raw.entry((prev_w, resolved_q, curr_w)).or_insert(0);
+            *slot = slot.saturating_add(cnt);
+        }
+    }
+
+    let mut ctcpc_raw: HashMap<(String, String, String), u32> = HashMap::new();
+    let ctcpc_path = dir.join("ctcpc_sents.txt");
+    if ctcpc_path.is_file() {
+        let text = fs::read_to_string(&ctcpc_path)
+            .map_err(|e| format!("read ctcpc_sents.txt for spoken bigrams: {e}"))?;
+        let mut cjk_run: Vec<char> = Vec::with_capacity(64);
+        let mut cand_buf = String::with_capacity(24);
+        let mut flush_bi = |run: &mut Vec<char>, out: &mut HashMap<(String, String, String), u32>| {
+            if run.len() >= 2 {
+                let mut idx = 0usize;
+                let mut prev_w: Option<String> = None;
+                while idx < run.len() {
+                    let max_l = 4usize.min(run.len() - idx);
+                    let mut matched_w: Option<String> = None;
+                    for len in (1..=max_l).rev() {
+                        cand_buf.clear();
+                        for &c in &run[idx..idx + len] {
+                            cand_buf.push(c);
+                        }
+                        if word_best_q.contains_key(&cand_buf) {
+                            matched_w = Some(cand_buf.clone());
+                            idx += len;
+                            break;
+                        }
+                    }
+                    let Some(raw_w) = matched_w else {
+                        prev_w = None;
+                        idx += 1;
+                        continue;
+                    };
+                    let norm_w = normalize_hkcancor_academic_word(&raw_w, None);
+                    let Some((curr_q, _)) = word_best_q.get(&norm_w) else {
+                        prev_w = None;
+                        continue;
+                    };
+                    if let Some(ref pw) = prev_w {
+                        let key = (pw.clone(), curr_q.clone(), norm_w.clone());
+                        let slot = out.entry(key).or_insert(0);
+                        *slot = slot.saturating_add(1);
+                    }
+                    prev_w = Some(norm_w);
+                }
+            }
+            run.clear();
+        };
+        for ch in text.chars() {
+            if is_cjk_char(ch) {
+                cjk_run.push(ch);
+            } else if !cjk_run.is_empty() {
+                flush_bi(&mut cjk_run, &mut ctcpc_raw);
+            }
+        }
+        if !cjk_run.is_empty() {
+            flush_bi(&mut cjk_run, &mut ctcpc_raw);
+        }
+    }
+
+    let calibrated = calibrate_spoken_canto_bigrams(&hkcancor_raw, &ctcpc_raw, unigrams, 25_000);
+    let mut inserted = 0usize;
+    for (prev_w, curr_q, curr_w, prob, _) in calibrated {
+        insert_bigram_max(bigrams, &format!("@C:ctx {curr_q}"), &prev_w, &curr_q, &curr_w, prob);
+        inserted += 1;
+    }
+    Ok(inserted)
+}
+
 fn build_edb_hanyu_pinyin_corpus(
     unihan_dir: Option<&Path>,
     mcbopomofo_dir: Option<&Path>,
     opencc_dir: Option<&Path>,
+    opencc_hk: &OpenCcHkMaps,
     cantonese_dir: Option<&Path>,
     unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
 ) -> Result<(), String> {
@@ -3867,13 +4349,11 @@ fn build_edb_hanyu_pinyin_corpus(
         }
     }
 
-    // 1. Parse OpenCC TSCharacters.txt (S->T mapping + strict Simplified-only detection)
-    //    and HKVariants.txt / HKVariantsPhrases.txt (HK EDB glyph normalization).
+    // 1. Parse OpenCC TSCharacters.txt (S->T mapping + strict Simplified-only detection);
+    //    HK EDB glyph normalization reuses the shared `opencc_hk: &OpenCcHkMaps` SSOT.
     let mut trad_keys: HashSet<char> = HashSet::new();
     let mut simp_to_trad: HashMap<char, Vec<char>> = HashMap::new();
     let mut simp_targets_ne: HashSet<char> = HashSet::new();
-    let mut hk_char_map: HashMap<char, char> = HashMap::new();
-    let mut hk_phrase_map: HashMap<String, String> = HashMap::new();
 
     if let Some(dir) = opencc_dir {
         if let Ok(ts_text) = fs::read_to_string(dir.join("TSCharacters.txt")) {
@@ -3904,76 +4384,14 @@ fn build_edb_hanyu_pinyin_corpus(
                 }
             }
         }
-        if let Ok(hkv_text) = fs::read_to_string(dir.join("HKVariants.txt")) {
-            for raw in hkv_text.lines() {
-                let line = raw.trim_start_matches('\u{FEFF}').trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let Some((lhs, rhs)) = line.split_once('\t') else {
-                    continue;
-                };
-                let mut lit = lhs.trim().chars();
-                let (Some(src), None) = (lit.next(), lit.next()) else {
-                    continue;
-                };
-                // Explicitly preserve EDB 《常用字字形表》 distinctions:
-                // keep 線 (never 綫), keep 說/為/偽/眾, and split 著/着 strictly by reading.
-                if matches!(src, '線' | '說' | '為' | '偽' | '眾' | '著' | '着') {
-                    continue;
-                }
-                if let Some(first_tok) = rhs.split_whitespace().next() {
-                    let mut rit = first_tok.chars();
-                    if let (Some(dst), None) = (rit.next(), rit.next()) {
-                        if !matches!(dst, '綫' | '爲' | '僞' | '衆') {
-                            hk_char_map.insert(src, dst);
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(hkp_text) = fs::read_to_string(dir.join("HKVariantsPhrases.txt")) {
-            for raw in hkp_text.lines() {
-                let line = raw.trim_start_matches('\u{FEFF}').trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let Some((lhs, rhs)) = line.split_once('\t') else {
-                    continue;
-                };
-                let src = lhs.trim();
-                let Some(dst) = rhs.split_whitespace().next() else {
-                    continue;
-                };
-                if src.chars().count() == dst.chars().count()
-                    && !dst.contains('綫')
-                    && !dst.contains('爲')
-                    && !dst.contains('僞')
-                    && !dst.contains('衆')
-                    && !dst.contains("着名")
-                    && !dst.contains("着作")
-                {
-                    hk_phrase_map.insert(src.to_string(), dst.to_string());
-                }
-            }
-        }
-    }
-    // Enforce core HK EDB 《常用字字形表》 normalizations unconditionally (even offline).
-    for (src, dst) in [
-        ('衛', '衞'),
-        ('麵', '麪'),
-        ('裡', '裏'),
-        ('溫', '温'),
-        ('群', '羣'),
-        ('峰', '峯'),
-        ('床', '牀'),
-        ('綫', '線'),
-    ] {
-        hk_char_map.insert(src, dst);
     }
 
     let normalize_edb_word = |word: &str, syls: &[(&str, u8)]| -> String {
-        let base_word = hk_phrase_map.get(word).map(|s| s.as_str()).unwrap_or(word);
+        let base_word = opencc_hk
+            .hk_var_phrases
+            .get(word)
+            .map(|s| s.as_str())
+            .unwrap_or(word);
         let mut out = String::with_capacity(base_word.len());
         for (i, ch) in base_word.chars().enumerate() {
             if ch == '著' || ch == '着' {
@@ -3987,7 +4405,7 @@ fn build_edb_hanyu_pinyin_corpus(
                     }
                 }
             }
-            if let Some(&mapped) = hk_char_map.get(&ch) {
+            if let Some(&mapped) = opencc_hk.hk_var_chars.get(&ch) {
                 out.push(mapped);
             } else {
                 out.push(ch);
@@ -4826,6 +5244,9 @@ fn run() -> Result<(), String> {
     // it inherits modern HK character forms without affecting `associated_phrases` or Mandarin.
     build_cantonese_anchor_index(&mut unigrams, &spoken_word_hits);
 
+    // Shared OpenCC S->T->HK + EDB glyph normalization maps (single canonical owner).
+    let opencc_hk = load_opencc_hk_maps(args.opencc_dir.as_deref());
+
     // Standalone HK EDB-compliant orthodox Hanyu Pinyin corpus (`@P:`, `@PT:`, `@PR:`).
     // Built strictly AFTER Mandarin, Cantonese, Associated Phrases, and `@CI:` passes so
     // all existing input methods remain 100% invariant.
@@ -4833,15 +5254,17 @@ fn run() -> Result<(), String> {
         args.unihan_dir.as_deref(),
         args.mcbopomofo_dir.as_deref(),
         args.opencc_dir.as_deref(),
+        &opencc_hk,
         args.cantonese_dir.as_deref(),
         &mut unigrams,
     )?;
 
-    // Clean-room MIT Hong Kong English -> Cantonese & Traditional Chinese index (`@E:`).
+    // Clean-room MIT + Unicode CLDR + WordNet OMW Hong Kong English -> Cantonese/TC index (`@E:`).
     // Built strictly AFTER all existing IME tables so prior namespaces remain 100% invariant.
     build_english_to_hk_lexicon(
         args.unihan_dir.as_deref(),
-        args.opencc_dir.as_deref(),
+        args.english_dir.as_deref(),
+        &opencc_hk,
         &mut unigrams,
     )?;
 
@@ -5083,17 +5506,45 @@ fn is_english_gloss_stopword(w: &str) -> bool {
     )
 }
 
+fn is_cantonese_collision_guard_en(w: &str) -> bool {
+    matches!(
+        w,
+        "gam" | "lei"
+            | "hoi"
+            | "moi"
+            | "tui"
+            | "mou"
+            | "tau"
+            | "chi"
+            | "phi"
+            | "psi"
+            | "eta"
+            | "rho"
+            | "ngo"
+            | "hai"
+            | "nei"
+            | "sai"
+            | "tai"
+            | "wai"
+            | "zai"
+            | "tlw"
+            | "hqi"
+            | "rrr"
+    )
+}
+
 fn build_english_to_hk_lexicon(
     unihan_dir: Option<&Path>,
-    opencc_dir: Option<&Path>,
+    english_dir: Option<&Path>,
+    opencc_hk: &OpenCcHkMaps,
     unigrams: &mut BTreeMap<String, BTreeMap<String, (f32, f32)>>,
 ) -> Result<(), String> {
     let mut curated_groups = 0usize;
     let mut curated_rows = 0usize;
     let mut curated_keys: HashSet<String> = HashSet::new();
 
-    // 1. Authoritative clean-room MIT Hong Kong English -> Cantonese & Traditional Chinese table.
-    //    Scored strictly higher (-1.10..-2.80) than single-char Unihan fallback glosses.
+    // Tier 1: Authoritative clean-room MIT Hong Kong English -> Cantonese & Traditional Chinese table.
+    // Scored strictly highest (-1.10..-2.50) so everyday HK phrasing always leads.
     for &(raw_en, cands) in english_lexicon::curated_english_to_hk_entries() {
         let key_en = raw_en.trim().to_ascii_lowercase();
         if key_en.is_empty() || !key_en.bytes().all(|b| b.is_ascii_lowercase()) {
@@ -5108,7 +5559,7 @@ fn build_english_to_hk_lexicon(
             if cand.is_empty() {
                 continue;
             }
-            let prob = (-1.10f32 - (idx as f32) * 0.09f32).max(-2.80f32);
+            let prob = (-1.10f32 - (idx as f32) * 0.09f32).max(-2.50f32);
             let entry = bucket.entry(cand.to_string()).or_insert((prob, 0.0));
             if prob > entry.0 {
                 entry.0 = prob;
@@ -5117,59 +5568,217 @@ fn build_english_to_hk_lexicon(
         }
     }
 
-    // 2. Strictly filtered Unihan_Readings.txt `kDefinition` (Unicode-3.0, already pinned),
-    //    normalized to Hong Kong standard glyphs via OpenCC HKVariants (Apache-2.0).
-    //    Noise floor: common BMP chars (U+4E00..=U+9FFF) present in Cantonese `@C:` with prob >= -5.60,
-    //    stripping parentheticals & archaic/onomatopoeia/toponym clauses, single clean ASCII words only.
+    // Collect finalized corpus probabilities ONCE for OMW attestation & Unihan noise floor.
+    let mut word_prob: HashMap<String, f32> = HashMap::with_capacity(240_000);
+    let mut canto_prob: HashMap<String, f32> = HashMap::with_capacity(180_000);
     let mut common_char_prob: HashMap<char, f32> = HashMap::new();
     for (q, vals) in unigrams.iter() {
-        if !q.starts_with(CANTONESE_KEY_PREFIX) {
+        let is_canto = q.starts_with(CANTONESE_KEY_PREFIX) && !q.starts_with("@C:@ny:");
+        let is_mand = !is_special_lexicon_key(q);
+        if !is_canto && !is_mand {
             continue;
         }
         for (cur, &(p, _)) in vals {
-            let mut it = cur.chars();
-            if let (Some(ch), None) = (it.next(), it.next()) {
-                let u = ch as u32;
-                if (0x4E00..=0x9FFF).contains(&u) && p >= -5.60 {
-                    let e = common_char_prob.entry(ch).or_insert(p);
-                    if p > *e {
-                        *e = p;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut hk_char_map: HashMap<char, char> = HashMap::new();
-    if let Some(occ_dir) = opencc_dir {
-        let hk_var_path = occ_dir.join("HKVariants.txt");
-        if hk_var_path.is_file() {
-            if let Ok(txt) = fs::read_to_string(&hk_var_path) {
-                for line in txt.lines() {
-                    let mut cols = line.split('\t');
-                    let (Some(src), Some(dsts)) = (cols.next(), cols.next()) else {
-                        continue;
-                    };
-                    let mut sit = src.chars();
-                    let Some(sc) = sit.next() else { continue };
-                    if sit.next().is_some() {
-                        continue;
-                    }
-                    if let Some(first_dst) = dsts.split_whitespace().next() {
-                        let mut dit = first_dst.chars();
-                        if let (Some(dc), None) = (dit.next(), dit.next()) {
-                            hk_char_map.insert(sc, dc);
+            let clen = cur.chars().count();
+            if (1..=4).contains(&clen) && cur.chars().all(is_cjk_char) {
+                word_prob
+                    .entry(cur.clone())
+                    .and_modify(|e| {
+                        if p > *e {
+                            *e = p;
+                        }
+                    })
+                    .or_insert(p);
+                if is_canto {
+                    canto_prob
+                        .entry(cur.clone())
+                        .and_modify(|e| {
+                            if p > *e {
+                                *e = p;
+                            }
+                        })
+                        .or_insert(p);
+                    if clen == 1 && p >= -5.60 {
+                        if let Some(ch) = cur.chars().next() {
+                            if (0x4E00..=0x9FFF).contains(&(ch as u32)) {
+                                common_char_prob
+                                    .entry(ch)
+                                    .and_modify(|e| {
+                                        if p > *e {
+                                            *e = p;
+                                        }
+                                    })
+                                    .or_insert(p);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    // Preserve explicit HK EDB standard glyph overrides consistent with `build_edb_hanyu_pinyin_corpus`.
-    hk_char_map.insert('裡', '裏');
-    hk_char_map.insert('衛', '衞');
-    hk_char_map.insert('麵', '麪');
 
+    // Tier 2 (Unicode CLDR yue/zh_Hant_HK, -2.55..-2.68) & Tier 3 (corpus-attested OMW CWN+COW, -2.95..-3.90).
+    let mut cldr_cands: BTreeMap<String, Vec<(String, f32)>> = BTreeMap::new();
+    let mut omw_scored: BTreeMap<String, HashMap<String, f32>> = BTreeMap::new();
+    if let Some(edir) = english_dir {
+        let tsv_path = edir.join("omw_cldr_en_hk.tsv");
+        if tsv_path.is_file() {
+            let text = fs::read_to_string(&tsv_path)
+                .map_err(|e| format!("read omw_cldr_en_hk.tsv: {e}"))?;
+            for raw in text.lines() {
+                let line = raw.trim_start_matches('\u{FEFF}').trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() < 6 {
+                    continue;
+                }
+                let en_word = cols[0].trim();
+                if en_word.len() < 3
+                    || en_word.len() > 20
+                    || !en_word.bytes().all(|b| b.is_ascii_lowercase())
+                    || is_cantonese_collision_guard_en(en_word)
+                {
+                    continue;
+                }
+                let src_tag = cols[1].trim();
+                let pos = cols[2].trim();
+                let en_rank: usize = cols[3].trim().parse().unwrap_or(9);
+                let zh_rank: usize = cols[4].trim().parse().unwrap_or(9);
+                let raw_zh = cols[5].trim();
+                if raw_zh.is_empty() {
+                    continue;
+                }
+
+                match src_tag {
+                    "cldr_yue" | "cldr_hk" => {
+                        let zh = normalize_nfc(&opencc_hk.convert_hk_variants(raw_zh));
+                        let clen = zh.chars().count();
+                        if !(1..=4).contains(&clen)
+                            || !zh.chars().all(is_cjk_char)
+                            || contains_legacy_brand(&zh)
+                            || is_private_use_tofu(&zh)
+                        {
+                            continue;
+                        }
+                        let sc = if src_tag == "cldr_yue" { -2.55f32 } else { -2.68f32 };
+                        cldr_cands.entry(en_word.to_string()).or_default().push((zh, sc));
+                    }
+                    "omw_cwn" | "omw_cow" => {
+                        let converted = if src_tag == "omw_cwn" {
+                            opencc_hk.convert_hk_variants(raw_zh)
+                        } else {
+                            opencc_hk.convert_s2hk(raw_zh)
+                        };
+                        let zh = normalize_nfc(&converted);
+                        let clen = zh.chars().count();
+                        if !(1..=4).contains(&clen)
+                            || !zh.chars().all(is_cjk_char)
+                            || contains_legacy_brand(&zh)
+                            || is_private_use_tofu(&zh)
+                        {
+                            continue;
+                        }
+                        let Some(&wp) = word_prob.get(&zh) else {
+                            continue;
+                        };
+                        let base = canto_prob.get(&zh).map(|&cp| cp + 0.35).unwrap_or(wp);
+                        let pos_bonus = match pos {
+                            "n" => 0.65f32,
+                            "a" | "s" | "r" => 0.35f32,
+                            _ => 0.0f32,
+                        };
+                        let en_primary_bonus = match en_rank {
+                            0 => 0.30f32,
+                            1 => 0.10f32,
+                            _ => 0.0f32,
+                        };
+                        let src_bonus = if src_tag == "omw_cwn" { 0.30f32 } else { 0.0f32 };
+                        let len_adj = match clen {
+                            2 => 0.35f32,
+                            3 => 0.15f32,
+                            1 => -0.15f32,
+                            _ => -0.10f32,
+                        };
+                        let zh_rank_bonus = if zh_rank == 0 { 0.15f32 } else { 0.0f32 };
+                        let raw_sc =
+                            base + pos_bonus + en_primary_bonus + src_bonus + len_adj + zh_rank_bonus;
+                        let entry = omw_scored.entry(en_word.to_string()).or_default();
+                        entry
+                            .entry(zh)
+                            .and_modify(|prev| {
+                                if raw_sc > *prev {
+                                    *prev = raw_sc;
+                                }
+                            })
+                            .or_insert(raw_sc);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut cldr_new_groups = 0usize;
+    let mut cldr_rows = 0usize;
+    for (en_word, mut items) in cldr_cands {
+        items.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let q = format!("{ENGLISH_KEY_PREFIX}{en_word}");
+        let is_new = !unigrams.contains_key(&q);
+        let bucket = unigrams.entry(q).or_default();
+        let mut added = 0usize;
+        for (zh, sc) in items {
+            if added >= 4 {
+                break;
+            }
+            if !bucket.contains_key(&zh) {
+                bucket.insert(zh, (sc, 0.0));
+                added += 1;
+                cldr_rows += 1;
+            }
+        }
+        if is_new && added > 0 {
+            cldr_new_groups += 1;
+        }
+    }
+
+    let mut omw_new_groups = 0usize;
+    let mut omw_rows = 0usize;
+    for (en_word, score_map) in omw_scored {
+        let mut items: Vec<(String, f32)> = score_map.into_iter().collect();
+        items.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let q = format!("{ENGLISH_KEY_PREFIX}{en_word}");
+        let is_new = !unigrams.contains_key(&q);
+        let bucket = unigrams.entry(q).or_default();
+        let mut added = 0usize;
+        for (rank, (zh, raw_sc)) in items.into_iter().take(5).enumerate() {
+            if bucket.contains_key(&zh) {
+                continue;
+            }
+            let base_tier3 = (-2.95f32 + ((raw_sc + 1.5f32).clamp(-4.0f32, 0.0f32) * 0.15f32))
+                .clamp(-3.55f32, -2.95f32);
+            let sc = (base_tier3 - (rank as f32) * 0.08f32).max(-3.90f32);
+            bucket.insert(zh, (sc, 0.0));
+            added += 1;
+            omw_rows += 1;
+        }
+        if is_new && added > 0 {
+            omw_new_groups += 1;
+        }
+    }
+
+    // Tier 4: Strictly filtered Unihan_Readings.txt `kDefinition` (Unicode-3.0, already pinned),
+    // normalized to Hong Kong standard glyphs via shared `opencc_hk` (`Apache-2.0`).
+    // Scored strictly below Tier 3 OMW (`-4.35..-5.98`) as single-char fallback.
     let mut unihan_cands: HashMap<String, Vec<(String, f32)>> = HashMap::new();
     if let Some(udir) = unihan_dir {
         let readings_path = udir.join("Unihan_Readings.txt");
@@ -5191,7 +5800,7 @@ fn build_english_to_hk_lexicon(
                 let Some(raw_ch) = parse_unihan_codepoint(cp_s) else {
                     continue;
                 };
-                let hk_ch = hk_char_map.get(&raw_ch).copied().unwrap_or(raw_ch);
+                let hk_ch = opencc_hk.hk_var_chars.get(&raw_ch).copied().unwrap_or(raw_ch);
                 let Some(&c_prob) = common_char_prob
                     .get(&hk_ch)
                     .or_else(|| common_char_prob.get(&raw_ch))
@@ -5235,13 +5844,14 @@ fn build_english_to_hk_lexicon(
                         || stripped.len() > 20
                         || !stripped.bytes().all(|b| b.is_ascii_lowercase())
                         || is_english_gloss_stopword(stripped)
+                        || is_cantonese_collision_guard_en(stripped)
                     {
                         continue;
                     }
                     if !seen_words.insert(stripped.to_string()) {
                         continue;
                     }
-                    let score = -3.40f32
+                    let score = -4.10f32
                         + (c_prob.clamp(-5.60, -1.00) * 0.25f32)
                         - ((clause_idx.min(4) as f32) * 0.12f32);
                     unihan_cands
@@ -5264,9 +5874,13 @@ fn build_english_to_hk_lexicon(
         let q = format!("{ENGLISH_KEY_PREFIX}{en_word}");
         let is_new_group = !unigrams.contains_key(&q);
         let bucket = unigrams.entry(q).or_default();
+        if bucket.len() >= 8 {
+            continue;
+        }
+        let max_add = 12usize.saturating_sub(bucket.len());
         let mut added = 0usize;
         for (ch_str, score) in items {
-            if added >= 12 {
+            if added >= max_add {
                 break;
             }
             if !bucket.contains_key(&ch_str) {
@@ -5281,12 +5895,16 @@ fn build_english_to_hk_lexicon(
     }
 
     println!(
-        "[KeyKeyDbCooker] Built clean-room MIT HK English->Cantonese/TC index (@E:): curated={} keys ({} rows), unihan_extra={} keys ({} rows), total_keys={}",
+        "[KeyKeyDbCooker] Built HK English->Cantonese/TC index (@E:): tier1_curated={} ({} rows), tier2_cldr_new={} ({} rows), tier3_omw_new={} ({} rows), tier4_unihan_new={} ({} rows), total_keys={}",
         curated_groups,
         curated_rows,
+        cldr_new_groups,
+        cldr_rows,
+        omw_new_groups,
+        omw_rows,
         unihan_groups,
         unihan_rows,
-        curated_groups + unihan_groups
+        curated_groups + cldr_new_groups + omw_new_groups + unihan_groups
     );
     Ok(())
 }
@@ -5295,5 +5913,118 @@ fn main() {
     if let Err(err) = run() {
         eprintln!("[KeyKeyDbCooker] ERROR: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_v116_hkcancor_academic_normalization_and_reading_aware_gaa_ge() {
+        assert_eq!(normalize_hkcancor_academic_word("噉樣", Some(&["gam", "joeng"])), "咁樣");
+        assert_eq!(normalize_hkcancor_academic_word("係𡃉", Some(&["hai", "gaa"])), "係㗎");
+        assert_eq!(normalize_hkcancor_academic_word("佢𡃉", Some(&["keoi", "ge"])), "佢嘅");
+        assert_eq!(normalize_hkcancor_academic_word("𡃉", None), "嘅");
+        assert_eq!(normalize_hkcancor_academic_word("係𠻺嚹囖吖", None), "係呀啦囉呀");
+        assert_eq!(normalize_hkcancor_academic_word("爲僞衆喫个", None), "為偽眾吃個");
+        // Modern Hong Kong Cantonese particles remain untouched.
+        assert_eq!(
+            normalize_hkcancor_academic_word("呢嘅咗喺啲嚟唔冇佢係乜嘢", None),
+            "呢嘅咗喺啲嚟唔冇佢係乜嘢"
+        );
+    }
+
+    #[test]
+    fn test_v116_spoken_canto_bigram_calibration_bounds_and_phrase_safety() {
+        let mut unigrams: BTreeMap<String, BTreeMap<String, (f32, f32)>> = BTreeMap::new();
+        unigrams
+            .entry("@C:zi".to_string())
+            .or_default()
+            .extend([
+                ("知".to_string(), (-2.30, -0.30)),
+                ("之".to_string(), (-2.10, -0.30)),
+                ("子".to_string(), (-2.40, -0.30)),
+            ]);
+        let mut hk_raw = HashMap::new();
+        hk_raw.insert(("唔".to_string(), "@C:zi".to_string(), "知".to_string()), 40);
+        hk_raw.insert(("唔".to_string(), "@C:zi".to_string(), "之".to_string()), 3);
+        hk_raw.insert(("唔".to_string(), "@C:zi".to_string(), "子".to_string()), 2);
+        // Below noise floor (cnt=1) must be dropped.
+        hk_raw.insert(("佢".to_string(), "@C:zi".to_string(), "知".to_string()), 1);
+
+        let calibrated = calibrate_spoken_canto_bigrams(&hk_raw, &HashMap::new(), &unigrams, 25_000);
+        // At most top-2 per (prev, curr_q) -> `知` (rank 0) and `之` (rank 1); `子` (rank 2) pruned.
+        assert_eq!(calibrated.len(), 2);
+        assert_eq!(calibrated[0].2, "知");
+        assert_eq!(calibrated[1].2, "之");
+        // Anchored above backoff (-2.30 - 0.30 = -2.60) and bounded inside [-4.80, -0.55].
+        let bi_zi = calibrated[0].3;
+        assert!(bi_zi > -2.30 && bi_zi <= -0.55 && bi_zi >= -4.80, "unexpected bi_zi={bi_zi}");
+        // Phrase safety: `P(唔=-2.28) + bi_zi - 0.60 < P(唔知=-2.15) + 0.05`
+        assert!(-2.28 + bi_zi - 0.60 < -2.15 + 0.05);
+    }
+
+    #[test]
+    fn test_v116_opencc_s2hk_edb_overrides_and_english_four_tier_order() {
+        let mut maps = load_opencc_hk_maps(None);
+        maps.st_phrases.insert("软件".to_string(), "軟件".to_string());
+        maps.st_phrases.insert("面包".to_string(), "麵包".to_string());
+        maps.st_phrases.insert("卫生".to_string(), "衛生".to_string());
+        maps.st_phrases.insert("里面".to_string(), "裡面".to_string());
+        maps.max_st_phrase_len = 2;
+        maps.st_chars.insert('线', '線');
+        assert_eq!(maps.convert_s2hk("软件"), "軟件");
+        assert_eq!(maps.convert_s2hk("面包"), "麪包");
+        assert_eq!(maps.convert_s2hk("卫生"), "衞生");
+        assert_eq!(maps.convert_s2hk("里面"), "裏面");
+        assert_eq!(maps.convert_s2hk("线"), "線");
+        assert_eq!(maps.convert_hk_variants("綫裡衛麵"), "線裏衞麪");
+
+        // Build 4-tier @E: in a temp dir and verify strict Tier 1 > Tier 2 > Tier 3 > Tier 4 priority + collision guard.
+        let root = std::env::temp_dir().join(format!("keykey_cooker_v116_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("omw_cldr_en_hk.tsv"),
+            "gas\tcldr_yue\tn\t0\t0\t氣\n\
+             gas\tomw_cow\tn\t0\t0\t气\n\
+             telescope\tcldr_yue\tn\t0\t0\t望遠鏡\n\
+             telescope\tomw_cwn\tn\t0\t0\t千里眼\n\
+             algorithm\tomw_cow\tn\t0\t0\t算法\n\
+             gam\tomw_cwn\tn\t0\t0\t魚群\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Unihan_Readings.txt"),
+            "U+6C23\tkDefinition\tair, gas, steam\nU+7B97\tkDefinition\talgorithm\n",
+        )
+        .unwrap();
+        let mut unigrams: BTreeMap<String, BTreeMap<String, (f32, f32)>> = BTreeMap::new();
+        for (q, w, p) in [
+            ("@C:mong-jyun-geng", "望遠鏡", -3.0),
+            ("@C:cin-lei-ngaan", "千里眼", -4.2),
+            ("@C:syun-faat", "算法", -3.2),
+            ("@C:jyu-kwan", "魚群", -3.5),
+            ("@C:hei", "氣", -2.5),
+            ("@C:syun", "算", -2.8),
+        ] {
+            unigrams.entry(q.to_string()).or_default().insert(w.to_string(), (p, 0.0));
+        }
+        build_english_to_hk_lexicon(Some(&root), Some(&root), &maps, &mut unigrams).unwrap();
+
+        // Tier 1 (`gas -> 煤氣`) beats Tier 2 CLDR (`氣`).
+        let gas_b = unigrams.get("@E:gas").expect("@E:gas");
+        assert!(gas_b["煤氣"].0 > gas_b["氣"].0);
+        // Tier 2 CLDR (`telescope -> 望遠鏡`) beats Tier 3 OMW (`千里眼`).
+        let tele_b = unigrams.get("@E:telescope").expect("@E:telescope");
+        assert!(tele_b["望遠鏡"].0 > tele_b["千里眼"].0);
+        // Tier 3 OMW (`algorithm -> 算法`) beats Tier 4 Unihan (`算`).
+        let algo_b = unigrams.get("@E:algorithm").expect("@E:algorithm");
+        assert!(algo_b["算法"].0 > algo_b["算"].0);
+        // 3-letter Cantonese syllable guard blocks `gam` from OMW.
+        assert!(!unigrams.contains_key("@E:gam"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

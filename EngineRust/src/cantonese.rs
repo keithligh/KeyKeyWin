@@ -10865,4 +10865,60 @@ mod tests {
             "aa3 baa4 hoeng1 gong2"
         );
     }
+
+    #[test]
+    fn test_v116_spoken_sentence_bigram_homophone_vs_phrase_preservation() {
+        let mut unigrams: BTreeMap<String, Vec<(String, f32, f32)>> = BTreeMap::new();
+        unigrams.insert("@C:keoi".into(), vec![("佢".into(), -2.25, -0.30)]);
+        // Deliberately rank `華` slightly above `話` in unigram so ONLY the spoken bigram flips `佢話`.
+        unigrams.insert(
+            "@C:waa".into(),
+            vec![("華".into(), -2.60, -0.30), ("話".into(), -2.75, -0.30)],
+        );
+        unigrams.insert("@C:ngo".into(), vec![("我".into(), -2.15, -0.30)]);
+        unigrams.insert("@C:hai".into(), vec![("係".into(), -2.20, -0.30)]);
+        // Attested 2-char phrase `我係` must NEVER be split by an anchored spoken bigram `我 -> 係`.
+        unigrams.insert("@C:ngo-hai".into(), vec![("我係".into(), -2.10, -0.25)]);
+
+        let bigrams = vec![
+            ("佢".to_string(), "@C:waa".to_string(), "話".to_string(), -2.35),
+            ("我".to_string(), "@C:hai".to_string(), "係".to_string(), -1.90),
+        ];
+        let bytes = build_klm_bytes(&KlmBuildInput {
+            version: "1.1.6-spoken-bi".into(),
+            unigrams,
+            bigrams,
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: Vec::new(),
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        let store = LexiconStore::from_owned_bytes(bytes).unwrap();
+        let cache = UserLearningCache::default();
+        let mut comp = SmartCantoneseComposer::new(CantoneseScheme::Jyutping, false, 15, false);
+
+        for ch in "keoiwaa".chars() {
+            comp.insert_key_char(ch, &store, &cache);
+        }
+        assert_eq!(
+            comp.full_text(),
+            "佢話",
+            "anchored spoken bigram must disambiguate `佢話` over higher-unigram `佢華`"
+        );
+
+        comp.clear();
+        for ch in "ngohai".chars() {
+            comp.insert_key_char(ch, &store, &cache);
+        }
+        assert_eq!(comp.full_text(), "我係");
+        assert_eq!(
+            comp.segments().len(),
+            1,
+            "anchored spoken bigram `我 -> 係` must never split attested 2-char phrase `我係`"
+        );
+    }
 }
