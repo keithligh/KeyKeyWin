@@ -1206,7 +1206,7 @@ def main() -> int:
                 with open(out_db, "rb") as src_fh:
                     shutil.copyfileobj(src_fh, dst_fh)
 
-            _atomic_write_file(bak_db, _backup_prev, binary=True)
+            _atomic_write_file(bak_db, _backup_prev, binary=True, validate_non_empty=False)
         _atomic_replace_with_retry(tmp_db, out_db)
         try:
             _atomic_replace_with_retry(tmp_klm, out_klm)

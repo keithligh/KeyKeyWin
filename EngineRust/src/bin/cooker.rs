@@ -4135,6 +4135,28 @@ fn calibrate_spoken_canto_bigrams(
             .push((curr_w, w_cnt));
     }
 
+    // Index `@C:` readings + stored backoff strictly for `prev` words appearing in spoken bigrams
+    // so calibration can enforce reading-aligned phrase preservation (`prev_uni + bi < phrase_p + 0.65`)
+    // even for weaker attested `@C:` phrases without duplicating backoff constants.
+    let mut prev_readings: HashMap<&str, Vec<(&str, f32, f32)>> =
+        HashMap::with_capacity(prev_total.len());
+    for (q, bucket) in unigrams.iter() {
+        let Some(bk) = q.strip_prefix(CANTONESE_KEY_PREFIX) else {
+            continue;
+        };
+        if bk.starts_with("@ny:") {
+            continue;
+        }
+        for (word, &(prob, backoff)) in bucket {
+            if prev_total.contains_key(word.as_str()) {
+                prev_readings
+                    .entry(word.as_str())
+                    .or_default()
+                    .push((bk, prob, backoff));
+            }
+        }
+    }
+
     let mut calibrated: Vec<(String, String, String, f32, u32)> = Vec::new();
     for ((prev, curr_q), mut cands) in by_prev_q {
         let Some(bucket) = unigrams.get(&curr_q) else {
@@ -4148,6 +4170,16 @@ fn calibrate_spoken_canto_bigrams(
             continue;
         };
         let prev_tot = prev_total.get(&prev).copied().unwrap_or(1).max(1);
+        let curr_bk = curr_q.strip_prefix(CANTONESE_KEY_PREFIX);
+        let p_reads = prev_readings.get(prev.as_str());
+        let default_backoff = if prev.chars().count() <= 1 { -0.30f32 } else { -0.25f32 };
+        let prev_max_backoff = p_reads
+            .and_then(|v| {
+                v.iter()
+                    .map(|&(_, _, b)| b)
+                    .fold(None, |acc: Option<f32>, b| Some(acc.map_or(b, |m| m.max(b))))
+            })
+            .unwrap_or(default_backoff);
         cands.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         for (rank, (curr_w, w_cnt)) in cands.into_iter().take(2).enumerate() {
@@ -4162,7 +4194,30 @@ fn calibrate_spoken_canto_bigrams(
             } else {
                 -0.15 + 0.25 * strength
             };
-            let bi = (top_uni + offset).max(curr_uni - 0.20).clamp(-4.80, -0.55);
+            let mut bi = (top_uni + offset).max(curr_uni - 0.20).clamp(-4.80, -0.55);
+
+            // Preserve attested multi-char `@C:` phrases (including weaker phrases) across every
+            // reading-aligned `@C:<prev_bk>-<curr_bk>` entry with a 0.05 log10 safety margin
+            // (`phrase_p + 0.65 > prev_uni + bi`). Skip emission if the bound is at/below normal
+            // backoff or below the `-4.80` floor (never let the floor override the phrase bound).
+            if let (Some(cbk), Some(reads)) = (curr_bk, p_reads) {
+                let phrase_w = format!("{prev}{curr_w}");
+                let mut phrase_cap: Option<f32> = None;
+                for &(pbk, prev_uni, _) in reads {
+                    let pq = format!("{CANTONESE_KEY_PREFIX}{pbk}-{cbk}");
+                    if let Some(&(phrase_p, _)) = unigrams.get(&pq).and_then(|m| m.get(&phrase_w)) {
+                        let cap = phrase_p - prev_uni + 0.60;
+                        phrase_cap = Some(phrase_cap.map_or(cap, |m| m.min(cap)));
+                    }
+                }
+                if let Some(cap) = phrase_cap {
+                    let backoff_floor = curr_uni + prev_max_backoff;
+                    if cap <= backoff_floor || cap < -4.80 {
+                        continue;
+                    }
+                    bi = bi.min(cap);
+                }
+            }
             calibrated.push((prev.clone(), curr_q.clone(), curr_w, bi, w_cnt));
         }
     }
@@ -5568,10 +5623,30 @@ fn build_english_to_hk_lexicon(
         }
     }
 
-    // Collect finalized corpus probabilities ONCE for OMW attestation & Unihan noise floor.
+    // Collect finalized corpus probabilities ONCE for OMW attestation & Unihan noise floor,
+    // retaining raw keys and storing HK-variant-normalized aliases (`opencc_hk.convert_hk_variants`)
+    // via max-score merge so Taiwan-variant corpus unigrams (`衛生`/`麵包`/`裡面`) attest HK-normalized OMW/Unihan hits.
     let mut word_prob: HashMap<String, f32> = HashMap::with_capacity(240_000);
     let mut canto_prob: HashMap<String, f32> = HashMap::with_capacity(180_000);
     let mut common_char_prob: HashMap<char, f32> = HashMap::new();
+    let merge_word_max = |map: &mut HashMap<String, f32>, key: &str, p: f32| {
+        if let Some(slot) = map.get_mut(key) {
+            if p > *slot {
+                *slot = p;
+            }
+        } else {
+            map.insert(key.to_string(), p);
+        }
+    };
+    let merge_char_max = |map: &mut HashMap<char, f32>, ch: char, p: f32| {
+        map.entry(ch)
+            .and_modify(|e| {
+                if p > *e {
+                    *e = p;
+                }
+            })
+            .or_insert(p);
+    };
     for (q, vals) in unigrams.iter() {
         let is_canto = q.starts_with(CANTONESE_KEY_PREFIX) && !q.starts_with("@C:@ny:");
         let is_mand = !is_special_lexicon_key(q);
@@ -5581,34 +5656,29 @@ fn build_english_to_hk_lexicon(
         for (cur, &(p, _)) in vals {
             let clen = cur.chars().count();
             if (1..=4).contains(&clen) && cur.chars().all(is_cjk_char) {
-                word_prob
-                    .entry(cur.clone())
-                    .and_modify(|e| {
-                        if p > *e {
-                            *e = p;
-                        }
-                    })
-                    .or_insert(p);
+                merge_word_max(&mut word_prob, cur, p);
+                let hk_conv = opencc_hk.convert_hk_variants(cur);
+                let hk_alias = if hk_conv != *cur {
+                    let norm = normalize_nfc(&hk_conv);
+                    merge_word_max(&mut word_prob, &norm, p);
+                    Some(norm)
+                } else {
+                    None
+                };
                 if is_canto {
-                    canto_prob
-                        .entry(cur.clone())
-                        .and_modify(|e| {
-                            if p > *e {
-                                *e = p;
-                            }
-                        })
-                        .or_insert(p);
+                    merge_word_max(&mut canto_prob, cur, p);
+                    if let Some(ref alias) = hk_alias {
+                        merge_word_max(&mut canto_prob, alias, p);
+                    }
                     if clen == 1 && p >= -5.60 {
                         if let Some(ch) = cur.chars().next() {
                             if (0x4E00..=0x9FFF).contains(&(ch as u32)) {
-                                common_char_prob
-                                    .entry(ch)
-                                    .and_modify(|e| {
-                                        if p > *e {
-                                            *e = p;
-                                        }
-                                    })
-                                    .or_insert(p);
+                                merge_char_max(&mut common_char_prob, ch, p);
+                                if let Some(&hk_ch) = opencc_hk.hk_var_chars.get(&ch) {
+                                    if (0x4E00..=0x9FFF).contains(&(hk_ch as u32)) {
+                                        merge_char_max(&mut common_char_prob, hk_ch, p);
+                                    }
+                                }
                             }
                         }
                     }
@@ -5963,6 +6033,53 @@ mod tests {
         assert!(bi_zi > -2.30 && bi_zi <= -0.55 && bi_zi >= -4.80, "unexpected bi_zi={bi_zi}");
         // Phrase safety: `P(唔=-2.28) + bi_zi - 0.60 < P(唔知=-2.15) + 0.05`
         assert!(-2.28 + bi_zi - 0.60 < -2.15 + 0.05);
+
+        // Weaker attested phrase safety (`佢話` at -5.50 vs `佢`=-2.25, `華`=-2.60, `話`=-2.75):
+        // cap = -5.50 - (-2.25) + 0.60 = -2.65 (> backoff_floor -3.05), so `bi` clamps to `-2.65`.
+        unigrams.entry("@C:keoi".to_string()).or_default().insert("佢".to_string(), (-2.25, -0.30));
+        unigrams.entry("@C:waa".to_string()).or_default().extend([
+            ("華".to_string(), (-2.60, -0.30)),
+            ("話".to_string(), (-2.75, -0.30)),
+        ]);
+        unigrams
+            .entry("@C:keoi-waa".to_string())
+            .or_default()
+            .insert("佢話".to_string(), (-5.50, -0.25));
+        // Very weak phrase where `cap <= backoff_floor` (`-6.20 - (-2.25) + 0.60 = -3.35 <= -3.05`) -> skipped.
+        unigrams.entry("@C:taa".to_string()).or_default().insert("他".to_string(), (-2.25, -0.30));
+        unigrams
+            .entry("@C:taa-waa".to_string())
+            .or_default()
+            .insert("他話".to_string(), (-6.20, -0.25));
+        // Multi-char prev (`backoff = -0.25`) at exact backoff boundary (`-5.60 - (-2.00) + 0.60 = -3.00 <= -2.75 - 0.25`) -> skipped.
+        unigrams
+            .entry("@C:ngo-dei".to_string())
+            .or_default()
+            .insert("我哋".to_string(), (-2.00, -0.25));
+        unigrams
+            .entry("@C:ngo-dei-waa".to_string())
+            .or_default()
+            .insert("我哋話".to_string(), (-5.60, -0.25));
+        // Sub-floor phrase (`cap = -8.00 - (-2.25) + 0.60 = -5.15 < -4.80`) -> skipped (never floored back up).
+        unigrams.entry("@C:nei".to_string()).or_default().insert("你".to_string(), (-2.25, -0.30));
+        unigrams
+            .entry("@C:nei-waa".to_string())
+            .or_default()
+            .insert("你話".to_string(), (-8.00, -0.25));
+
+        let mut weak_raw = HashMap::new();
+        weak_raw.insert(("佢".to_string(), "@C:waa".to_string(), "話".to_string()), 2);
+        weak_raw.insert(("他".to_string(), "@C:waa".to_string(), "話".to_string()), 20);
+        weak_raw.insert(("我哋".to_string(), "@C:waa".to_string(), "話".to_string()), 20);
+        weak_raw.insert(("你".to_string(), "@C:waa".to_string(), "話".to_string()), 20);
+        let weak_cal = calibrate_spoken_canto_bigrams(&weak_raw, &HashMap::new(), &unigrams, 25_000);
+        assert_eq!(weak_cal.len(), 1, "very-weak/multi-char-backoff/sub-floor phrases must be skipped: {weak_cal:?}");
+        assert_eq!(weak_cal[0].0, "佢");
+        assert!(
+            (weak_cal[0].3 - (-2.65)).abs() < 1e-4,
+            "weaker phrase `佢話` (-5.50) must clamp spoken bigram to -2.65, got {}",
+            weak_cal[0].3
+        );
     }
 
     #[test]
@@ -5992,12 +6109,15 @@ mod tests {
              telescope\tcldr_yue\tn\t0\t0\t望遠鏡\n\
              telescope\tomw_cwn\tn\t0\t0\t千里眼\n\
              algorithm\tomw_cow\tn\t0\t0\t算法\n\
+             sanitation\tomw_cwn\tn\t0\t0\t衛生\n\
+             bakery\tomw_cow\tn\t0\t0\t面包\n\
+             interior\tomw_cwn\tn\t0\t0\t裡面\n\
              gam\tomw_cwn\tn\t0\t0\t魚群\n",
         )
         .unwrap();
         fs::write(
             root.join("Unihan_Readings.txt"),
-            "U+6C23\tkDefinition\tair, gas, steam\nU+7B97\tkDefinition\talgorithm\n",
+            "U+6C23\tkDefinition\tair, gas, steam\nU+7B97\tkDefinition\talgorithm\nU+885E\tkDefinition\tguardpost\n",
         )
         .unwrap();
         let mut unigrams: BTreeMap<String, BTreeMap<String, (f32, f32)>> = BTreeMap::new();
@@ -6008,6 +6128,11 @@ mod tests {
             ("@C:jyu-kwan", "魚群", -3.5),
             ("@C:hei", "氣", -2.5),
             ("@C:syun", "算", -2.8),
+            // Taiwan-variant corpus unigrams only (`衛生`, `麵包`, `裡面`, `衛`): HK-variant aliasing must attest HK OMW/Unihan forms.
+            ("wei-sheng", "衛生", -2.6),
+            ("mian-bao", "麵包", -2.7),
+            ("@C:leoi-min", "裡面", -2.9),
+            ("@C:wai", "衛", -2.8),
         ] {
             unigrams.entry(q.to_string()).or_default().insert(w.to_string(), (p, 0.0));
         }
@@ -6022,6 +6147,11 @@ mod tests {
         // Tier 3 OMW (`algorithm -> 算法`) beats Tier 4 Unihan (`算`).
         let algo_b = unigrams.get("@E:algorithm").expect("@E:algorithm");
         assert!(algo_b["算法"].0 > algo_b["算"].0);
+        // HK-variant corpus aliasing attests `衞生`, `麪包`, `裏面`, and direct HK Unihan `U+885E` `衞`.
+        assert!(unigrams.get("@E:sanitation").map_or(false, |b| b.contains_key("衞生")));
+        assert!(unigrams.get("@E:bakery").map_or(false, |b| b.contains_key("麪包")));
+        assert!(unigrams.get("@E:interior").map_or(false, |b| b.contains_key("裏面")));
+        assert!(unigrams.get("@E:guardpost").map_or(false, |b| b.contains_key("衞")));
         // 3-letter Cantonese syllable guard blocks `gam` from OMW.
         assert!(!unigrams.contains_key("@E:gam"));
 

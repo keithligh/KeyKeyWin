@@ -10879,10 +10879,18 @@ mod tests {
         unigrams.insert("@C:hai".into(), vec![("係".into(), -2.20, -0.30)]);
         // Attested 2-char phrase `我係` must NEVER be split by an anchored spoken bigram `我 -> 係`.
         unigrams.insert("@C:ngo-hai".into(), vec![("我係".into(), -2.10, -0.25)]);
+        // Weaker attested phrase (`佢知` at -5.50 vs `佢`=-2.25, `知`=-2.75) with phrase-bounded bigram (-2.65)
+        // must STILL decode as 1 single phrase segment (phrase -5.45 > split -5.50).
+        unigrams.insert(
+            "@C:zi".into(),
+            vec![("之".into(), -2.60, -0.30), ("知".into(), -2.75, -0.30)],
+        );
+        unigrams.insert("@C:keoi-zi".into(), vec![("佢知".into(), -5.50, -0.25)]);
 
         let bigrams = vec![
             ("佢".to_string(), "@C:waa".to_string(), "話".to_string(), -2.35),
             ("我".to_string(), "@C:hai".to_string(), "係".to_string(), -1.90),
+            ("佢".to_string(), "@C:zi".to_string(), "知".to_string(), -2.65),
         ];
         let bytes = build_klm_bytes(&KlmBuildInput {
             version: "1.1.6-spoken-bi".into(),
@@ -10919,6 +10927,17 @@ mod tests {
             comp.segments().len(),
             1,
             "anchored spoken bigram `我 -> 係` must never split attested 2-char phrase `我係`"
+        );
+
+        comp.clear();
+        for ch in "keoizi".chars() {
+            comp.insert_key_char(ch, &store, &cache);
+        }
+        assert_eq!(comp.full_text(), "佢知");
+        assert_eq!(
+            comp.segments().len(),
+            1,
+            "phrase-bounded spoken bigram (-2.65) must preserve weaker attested phrase `佢知` (-5.50) as 1 segment"
         );
     }
 }

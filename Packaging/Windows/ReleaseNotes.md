@@ -12,7 +12,7 @@ KeyKey for Windows 11 publishes bilingual Traditional Chinese and English releas
   - 補齊一批香港日常生活高頻英譯詞條（如 `gas -> 煤氣／氣體／汽油／石油氣`、`petrol -> 電油`、`mortgage -> 按揭`、`chocolate -> 朱古力`、`aircon -> 冷氣`、`hotpot -> 打邊爐`、`fridge -> 雪櫃`、`plug -> 插蘇` 等）。
   - 引入嚴格寬鬆授權的 Unicode CLDR `release-49-1`（粵語 `yue` 與香港繁體 `zh_Hant_HK`，`Unicode-3.0`）及 Open Multilingual Wordnet（WordNet 3.0、中研院 CWN 與 NTU COW，`WordNet Permissive License`，經 OpenCC 統一轉換為香港教育局標準字形並以本機語料驗證），以四層優先級排序並擴大前綴掃描上限（`48 -> 192`），配合三字粵拼避碰保護，確保不干擾「混合輸入」與「智慧粵語」原有粵語／倉頡首選。
 - **零介面及設定變動，完整沿用既有設定：**
-  - 僅更新詞庫編譯器與 `KeyKeyLexicon.klm`，無需變更任何偏好設定、介面或個人詞庫格式。
+  - 除更新詞庫編譯器與 `KeyKeyLexicon.klm` 外，亦同步擴大核心引擎的英譯前綴查詢上限（`48 -> 192`），無需變更任何偏好設定、介面或個人詞庫格式。
 - **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）一鍵升級，或直接執行 `KeyKeyWin-Setup-1.1.6.exe`（完整保留 `%APPDATA%\KeyKey` 個人詞庫與設定）。
 
 ### English
@@ -23,8 +23,8 @@ KeyKey for Windows 11 publishes bilingual Traditional Chinese and English releas
 - **Over 9x Larger English-to-Chinese/Cantonese Translation Dictionary (`@E:`, 18,000+ Words):**
   - Adds curated Hong Kong everyday terms that were previously missing (including `gas -> 煤氣 / 氣體 / 汽油 / 石油氣`, `petrol -> 電油`, `mortgage -> 按揭`, `chocolate -> 朱古力`, `aircon -> 冷氣`, `hotpot -> 打邊爐`, `fridge -> 雪櫃`, `plug -> 插蘇`, and more).
   - Integrates strictly permissive Unicode CLDR `release-49-1` (`yue` + `zh_Hant_HK`, `Unicode-3.0`) and corpus-attested Open Multilingual Wordnet (`WordNet 3.0`, Academia Sinica CWN, and NTU COW under the WordNet Permissive License, normalized to Hong Kong EDB glyphs via OpenCC `Apache-2.0`) in a strict 4-tier hierarchy, raises the `@E:` prefix scan cap (`48 -> 192`), and applies a 3-letter Cantonese syllable guard so everyday Cantonese and Cangjie queries stay collision-free.
-- **Drop-In Lexicon Upgrade (Zero UI or Config Churn):**
-  - Keeps KLM v2 binary compatibility, C FFI, `.plist` preferences, and user databases 100% unchanged.
+- **Drop-In Engine & Lexicon Upgrade (Zero UI or Config Churn):**
+  - Updates `KeyKeyLexicon.klm` alongside the core engine's `@E:` prefix-scan ceiling (`48 -> 192`), keeping KLM v2 binary compatibility, C FFI, `.plist` preferences, and user databases 100% unchanged.
 - **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.1.6.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
 ### 下載與校驗
