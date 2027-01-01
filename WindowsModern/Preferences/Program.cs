@@ -452,11 +452,11 @@ namespace KeyKeyPreferences
                             throw new Exception("Phrases tab should remain lazy (unloaded) on initial General tab open.");
                         if (coldForm.AreBuiltInSnippetsLoadedForTest())
                             throw new Exception("Snippets built-in categories should remain lazy (unloaded) on initial General tab open.");
-                        if (!coldForm.SelectPageByIndexForTest(5) || !coldForm.IsPhraseGridLoadedForTest())
+                        if (!coldForm.SelectPageByIndexForTest(4) || !coldForm.IsPhraseGridLoadedForTest())
                             throw new Exception("Selecting Phrases tab did not lazily load the user phrase grid.");
                         if (coldForm.AreBuiltInSnippetsLoadedForTest())
                             throw new Exception("Selecting Phrases tab should not eagerly load Snippets built-in categories.");
-                        if (!coldForm.SelectPageByIndexForTest(6) || !coldForm.AreBuiltInSnippetsLoadedForTest())
+                        if (!coldForm.SelectPageByIndexForTest(5) || !coldForm.AreBuiltInSnippetsLoadedForTest())
                             throw new Exception("Selecting Snippets tab did not lazily load built-in categories.");
                     }
                     finally
@@ -485,7 +485,7 @@ namespace KeyKeyPreferences
                         }
                         if (form.IsApplyEnabledForTest())
                             throw new Exception("Apply button should start disabled on clean load.");
-                        for (int p = 0; p < 9; ++p)
+                        for (int p = 0; p < 8; ++p)
                         {
                             if (!form.SelectPageByIndexForTest(p))
                                 throw new Exception("Toolbar failed to switch to page index " + p);
@@ -499,17 +499,20 @@ namespace KeyKeyPreferences
                         if (!form.TestInlineEnterSafetyForTest())
                             throw new Exception("Inline Enter-key safety failed.");
                         if (!form.TestKeyKeySoulAndHkFidelityUiForTest())
-                            throw new Exception("KeyKey Soul & HK Fidelity UI checks failed (toolbar order, HK v5 Cangjie/Quick binding, built-in symbols, Yale phrase editor).");
+                            throw new Exception("KeyKey Soul & HK Fidelity UI checks failed (8-tab order, Mixed & Tables contextual binding, built-in symbols, Yale phrase editor).");
+                        if (!form.TestRestoreDefaultsInMemoryForTest())
+                            throw new Exception("Restore Defaults in-memory reset check failed.");
                         if (!form.TestAuthorCreditLinksForTest())
                             throw new Exception("About tab Keith Li author credit LinkLabel check failed.");
-                        if (!form.SelectGenericModuleForTest("Generic-Relaxhk-cin") ||
+                        if (!form.SelectGenericModuleForTest("BlendedMixed") ||
+                            !form.SelectGenericModuleForTest("Generic-Relaxhk-cin") ||
                             !form.SelectGenericModuleForTest("Generic-NewYale-cin") ||
                             !form.SelectGenericModuleForTest("Generic-cj5-hk-cin") ||
                             !form.SelectGenericModuleForTest("Generic-simplex5-hk-cin") ||
                             !form.SelectGenericModuleForTest("Generic-cj-cin") ||
                             !form.SelectGenericModuleForTest("Generic-simplex-cin") ||
                             !form.SelectGenericModuleForTest("Generic-stroke5-cin"))
-                            throw new Exception("Generic tab did not expose built-in RelaxHK, HK, and classic Gen 3 modules.");
+                            throw new Exception("Mixed & Tables tab did not expose BlendedMixed, RelaxHK, NewYale, HK Gen 5, classic Gen 3, and 5-Stroke modules.");
                         form.SaveSettings();
                         if (form.IsApplyEnabledForTest())
                             throw new Exception("Apply button should reset to disabled after SaveSettings.");
@@ -564,7 +567,7 @@ namespace KeyKeyPreferences
                 // 1b. Verify live UI language hot-swap on Apply, disabled ChineseConverterToggleKey, and auto-filled phrase reading.
                 using (var langForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
-                    if (!langForm.SelectPageByIndexForTest(5))
+                    if (!langForm.SelectPageByIndexForTest(4))
                         throw new Exception("Failed to select Phrases tab before language hot-swap.");
                     if (!langForm.TestAutoPhraseReadingAndAddForTest())
                         throw new Exception("Automatic human phrase reading pre-fill & live filter check failed.");
@@ -574,8 +577,8 @@ namespace KeyKeyPreferences
                     string expectedEnTitle = "KeyKey Preferences (v" + UpdateChecker.GetCurrentVersion() + ")";
                     if (langForm.Text != expectedEnTitle)
                         throw new Exception("Live UI language Apply did not update window title to '" + expectedEnTitle + "': " + langForm.Text);
-                    if (langForm.GetActivePageIndexForTest() != 5)
-                        throw new Exception("Live UI language Apply did not preserve active tab index 5.");
+                    if (langForm.GetActivePageIndexForTest() != 4)
+                        throw new Exception("Live UI language Apply did not preserve active tab index 4.");
                     if (langForm.IsApplyEnabledForTest())
                         throw new Exception("Apply button should remain disabled after live language rebuild.");
                 }
@@ -775,8 +778,9 @@ namespace KeyKeyPreferences
                 }
                 using (var allUniForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
-                    allUniForm.SelectCangjieGenerationForTest("3");
-                    allUniForm.SetCangjieCharSetForTest(string.Empty);
+                    allUniForm.SelectPageByIndexForTest(2);
+                    allUniForm.SelectGenericModuleForTest("Generic-cj-cin");
+                    allUniForm.SetSelectedGenericCharSetForTest(string.Empty);
                     allUniForm.SaveSettings();
                 }
                 var cjAllUniDoc = PlistStore.Load(cjPlist);
@@ -787,12 +791,13 @@ namespace KeyKeyPreferences
                 }
                 using (var reloadAllUniForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
-                    reloadAllUniForm.SelectCangjieGenerationForTest("3");
-                    if (reloadAllUniForm.GetCangjieCharSetForTest() != string.Empty)
+                    reloadAllUniForm.SelectPageByIndexForTest(2);
+                    reloadAllUniForm.SelectGenericModuleForTest("Generic-cj-cin");
+                    if (reloadAllUniForm.GetSelectedGenericCharSetForTest() != string.Empty)
                     {
-                        throw new Exception("Reloading Generic-cj-cin clobbered explicit All Unicode ('') back to: " + reloadAllUniForm.GetCangjieCharSetForTest());
+                        throw new Exception("Reloading Generic-cj-cin clobbered explicit All Unicode ('') back to: " + reloadAllUniForm.GetSelectedGenericCharSetForTest());
                     }
-                    reloadAllUniForm.SetCangjieCharSetForTest("BIG5-HKSCS");
+                    reloadAllUniForm.SetSelectedGenericCharSetForTest("BIG5-HKSCS");
                     reloadAllUniForm.SaveSettings();
                 }
 
@@ -805,11 +810,11 @@ namespace KeyKeyPreferences
                 }
                 using (var st5Form = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
-                    if (!st5Form.SelectPageByIndexForTest(3) ||
+                    if (!st5Form.SelectPageByIndexForTest(2) ||
                         !st5Form.SelectGenericModuleForTest("Generic-stroke5-cin") ||
                         !st5Form.IsStroke5NumpadGroupVisibleForTest())
                     {
-                        throw new Exception("Stroke5 G6 Numpad settings group did not appear on Generic tab.");
+                        throw new Exception("Stroke5 G6 Numpad settings group did not appear on Mixed & Tables tab.");
                     }
                     st5Form.SetStroke5NumpadModeForTest(true);
                     st5Form.SaveSettings();
@@ -820,7 +825,7 @@ namespace KeyKeyPreferences
                 }
                 using (var st5ResetForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
-                    st5ResetForm.SelectPageByIndexForTest(3);
+                    st5ResetForm.SelectPageByIndexForTest(2);
                     st5ResetForm.SelectGenericModuleForTest("Generic-stroke5-cin");
                     st5ResetForm.SetStroke5NumpadModeForTest(false);
                     st5ResetForm.SaveSettings();
@@ -1135,18 +1140,11 @@ namespace KeyKeyPreferences
                         throw new Exception("Module Management allowed unchecking the final remaining module.");
                     }
 
-                    // Importing a new .cin before clicking Apply/OK must preserve the unsaved unchecked built-ins
-                    // AND preserve a non-default Gen 5 binding in the Cangjie/Quick tab!
-                    customForm.SelectCangjieGenerationForTest("5");
+                    // Importing a new .cin before clicking Apply/OK must preserve the unsaved unchecked built-ins!
                     if (!customForm.InstallCinAndRefreshForTest(extraCinSrc))
                     {
                         throw new Exception("InstallCinAndRefreshForTest failed for ExtraTmp.cin.");
                     }
-                    if (!customForm.IsCangjieGenerationBoundToForTest("5"))
-                    {
-                        throw new Exception("RefreshAfterCinInventoryChanged silently reset _cjDoc/_simplexDoc away from Gen 5.");
-                    }
-                    customForm.SelectCangjieGenerationForTest("3");
                     if (customForm.IsModuleEnabledForTest("SmartCantonese") ||
                         customForm.IsModuleEnabledForTest("Generic-Relaxhk-cin") ||
                         customForm.IsModuleEnabledForTest("Generic-NewYale-cin") ||
@@ -1243,8 +1241,9 @@ namespace KeyKeyPreferences
                     throw new Exception("SmartMandarin ShiftUppercase/KeyboardLayout did not persist.");
                 var tradDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "TraditionalMandarin"));
                 if (tradDocCheck.GetString("KeyboardLayout", "") != "Hsu" ||
+                    tradDocCheck.GetString("CandidateSelectionKeys", "") != "asdfghjkl" ||
                     tradDocCheck.GetString("UseCharactersSupportedByEncoding", "") != "BIG-5")
-                    throw new Exception("TraditionalMandarin independent KeyboardLayout=Hsu / BIG-5 did not persist.");
+                    throw new Exception("TraditionalMandarin independent KeyboardLayout=Hsu / CandidateSelectionKeys=asdfghjkl / BIG-5 did not persist.");
                 var cantoDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "SmartCantonese"));
                 if (cantoDocCheck.GetString("RomanizationScheme", "") != "Yale" ||
                     cantoDocCheck.GetBool("FuzzyLazySounds", true) ||

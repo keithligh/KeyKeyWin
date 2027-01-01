@@ -83,12 +83,33 @@ namespace KeyKeyPreferences
             _numGenMaxLen.Value = Math.Max(_numGenMaxLen.Minimum, Math.Min(_numGenMaxLen.Maximum, maxLen));
             _chkGenCommitAtMax.Checked = commitAtMax;
             _chkGenDynamicFreq.Checked = dynamicFreq;
-            _chkGenClearOnError.Checked = clearOnError;
-            _chkGenAutoCompose.Checked = autoCompose;
-            _chkGenSpaceFirst.Checked = spaceFirst;
+            if (autoCompose)
+            {
+                _rbGenComposeLive.Checked = true;
+            }
+            else
+            {
+                _rbGenComposeManual.Checked = true;
+                _chkGenClearOnError.Checked = clearOnError;
+            }
+            SelectComboByKey(_cmbGenSpaceMode, spaceFirst ? "SendCandidate" : "NextPage");
             _txtGenMatchOne.Text = matchOne ?? string.Empty;
             _txtGenMatchMore.Text = matchZeroOrMore ?? string.Empty;
             CommitActiveGenericControlsToDoc();
+        }
+
+        public void SetSelectedGenericCharSetForTest(string enc)
+        {
+            if (_cmbGenCharSet != null)
+            {
+                SelectCharacterSetCombo(_cmbGenCharSet, enc ?? string.Empty);
+                CommitActiveGenericControlsToDoc();
+            }
+        }
+
+        public string GetSelectedGenericCharSetForTest()
+        {
+            return _cmbGenCharSet != null ? EffectiveCharacterSetKey(_cmbGenCharSet) : string.Empty;
         }
 
         public void SetStroke5NumpadModeForTest(bool enabled)
@@ -207,40 +228,85 @@ namespace KeyKeyPreferences
 
         public bool TestCoreKeyKeyParityUiForTest()
         {
-            // 1. Shift / Caps Lock mutual exclusion + Issue #41 non-destructive InitialInputMode lock & hint
-            bool origShift = _chkShiftToggle.Checked;
-            bool origCaps = _chkCapsLockAlpha.Checked;
+            // 1. Unified 3-option Chinese/EN toggle constraint + Issue #41 non-destructive InitialInputMode lock & hint
+            string origAlpha = SelectedComboKey(_cmbAlphaToggleKey, "");
+            bool origCommitRaw = _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked;
             string origInitMode = SelectedComboKey(_cmbInitialMode, "Chinese");
             SelectComboByKey(_cmbInitialMode, "English");
-            _chkCapsLockAlpha.Checked = true;
-            if (_chkShiftToggle.Checked) return false;
+            SelectComboByKey(_cmbAlphaToggleKey, "CapsLock");
+            if (IsShiftToggleCheckedForTest() || !IsCapsLockAlphaCheckedForTest()) return false;
+            if (_chkShiftCommitRawAscii.Enabled) return false;
             if (_cmbInitialMode.Enabled || !IsInitialModeCapsHintVisibleForTest()) return false;
             if (SelectedComboKey(_cmbInitialMode, "Chinese") != "English") return false;
-            _chkShiftToggle.Checked = true;
-            if (_chkCapsLockAlpha.Checked) return false;
+            SelectComboByKey(_cmbAlphaToggleKey, "Shift");
+            if (IsCapsLockAlphaCheckedForTest() || !IsShiftToggleCheckedForTest()) return false;
+            if (!_chkShiftCommitRawAscii.Enabled) return false;
             if (!_cmbInitialMode.Enabled || IsInitialModeCapsHintVisibleForTest()) return false;
             if (SelectedComboKey(_cmbInitialMode, "Chinese") != "English") return false;
+            SelectComboByKey(_cmbAlphaToggleKey, "");
+            if (_chkShiftCommitRawAscii.Enabled) return false;
             SelectComboByKey(_cmbInitialMode, origInitMode);
-            _chkShiftToggle.Checked = origShift;
-            _chkCapsLockAlpha.Checked = origCaps;
-            RefreshInitialModeControlState();
+            SelectComboByKey(_cmbAlphaToggleKey, origAlpha);
+            if (_chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Enabled)
+            {
+                _chkShiftCommitRawAscii.Checked = origCommitRaw;
+            }
 
-            // 2. Cangjie & Quick independent Gen 3 vs Gen 5 editing (zero blind cross-generation overwrite)
-            SelectPage(_tabCangjieSimplex);
-            string origCjGen = SelectedComboKey(_cmbCjGeneration, "3");
-            SelectComboByKey(_cmbCjGeneration, "5");
-            string origPunct5 = SelectedComboKey(_cmbCjPunctStyle, "");
-            string origSimPunct5 = SelectedComboKey(_cmbSimplexPunctStyle, "");
-            string origCj5Enc = EffectiveCharacterSetKey(_cmbCjCharSet);
-            string origSim5Enc = EffectiveCharacterSetKey(_cmbSimplexCharSet);
+            // 1b. Tab 0 English translation custom-table gating + inline hotkey collision notice
+            bool origEn = _chkEnableEnglishTranslation.Checked;
+            _chkEnableEnglishTranslation.Checked = false;
+            bool enDisabledGatingOk = !_btnImportCustomEnglish.Enabled && !_btnClearCustomEnglish.Enabled;
+            _chkEnableEnglishTranslation.Checked = true;
+            bool enEnabledGatingOk = _btnImportCustomEnglish.Enabled;
+            _chkEnableEnglishTranslation.Checked = origEn;
+            if (!enDisabledGatingOk || !enEnabledGatingOk) return false;
+
+            string origSimpKey = SelectedComboKey(_cmbSimpToggleKey, "");
+            string origRepKey = SelectedComboKey(_cmbRepeatCommitKey, "");
+            SelectComboByKey(_cmbSimpToggleKey, "k");
+            SelectComboByKey(_cmbRepeatCommitKey, "k");
+            bool collisionHandledOk = SelectedComboKey(_cmbSimpToggleKey, "BAD") == "" &&
+                                      SelectedComboKey(_cmbRepeatCommitKey, "BAD") == "k" &&
+                                      _hotkeyCollisionVisible &&
+                                      !string.IsNullOrEmpty(_lblHotkeyCollisionNotice.Text);
+            SelectComboByKey(_cmbSimpToggleKey, origSimpKey);
+            SelectComboByKey(_cmbRepeatCommitKey, origRepKey);
+            ShowHotkeyCollisionNotice(string.Empty, false);
+            if (!collisionHandledOk) return false;
+
+            // 2. Unified Tab 2 (Mixed & Tables): independent Cangjie/Quick Gen 3 vs Gen 5 editing,
+            //    lossless hidden-key preservation, custom charset Tag preservation, and 2-way Compose radio constraint.
+            SelectPage(_tabMixedAndTables);
+            string origPunct5 = _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "");
+            string origSimPunct5 = _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "");
+            string origCj5Enc = _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BIG5-HKSCS");
+            string origSim5Enc = _genericDocs["Generic-simplex5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BIG5-HKSCS");
             string origPunct3 = _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "");
             string origSimPunct3 = _genericDocs["Generic-simplex-cin"].GetString("UseOverrideTable", "");
             string origCj3Enc = _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "BIG5-HKSCS");
             string origSim3Enc = _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "BIG5-HKSCS");
-            SelectComboByKey(_cmbCjPunctStyle, "Punctuations-cj-mixedwidth-cin");
-            SelectComboByKey(_cmbSimplexPunctStyle, "Punctuations-cj-halfwidth-cin");
-            SelectCharacterSetCombo(_cmbCjCharSet, "");
-            SelectCharacterSetCombo(_cmbSimplexCharSet, "BIG-5");
+            int origCj5MaxLen = _genericDocs["Generic-cj5-hk-cin"].GetInt("MaximumRadicalLength", 5);
+
+            if (!SelectGenericModuleForTest("Generic-cj5-hk-cin")) return false;
+            if (!_genCharSetVisible || _genMaxLenVisible || !_genWildcardCheckVisible || _genWildcardGroupVisible) return false;
+            SelectComboByKey(_cmbGenPunctStyle, "Punctuations-cj-mixedwidth-cin");
+            SetSelectedGenericCharSetForTest("");
+            // Test 2-way Compose Mode radio mutual exclusion: switching to Live disables ClearOnError and persists false
+            bool origCj5Live = _rbGenComposeLive.Checked;
+            bool origCj5Clear = _chkGenClearOnError.Checked;
+            _rbGenComposeLive.Checked = true;
+            bool liveDisablesClearOk = !_chkGenClearOnError.Enabled &&
+                                       _genericDocs["Generic-cj5-hk-cin"].GetBool("ComposeWhileTyping", false) &&
+                                       !_genericDocs["Generic-cj5-hk-cin"].GetBool("ClearReadingBufferAtCompositionError", true);
+            _rbGenComposeManual.Checked = true;
+            _chkGenClearOnError.Checked = origCj5Clear;
+            if (origCj5Live) _rbGenComposeLive.Checked = true;
+            if (!liveDisablesClearOk) return false;
+
+            if (!SelectGenericModuleForTest("Generic-simplex5-hk-cin")) return false;
+            if (!_genCharSetVisible || _genMaxLenVisible || _genCommitAtMaxVisible || _genWildcardCheckVisible) return false;
+            SelectComboByKey(_cmbGenPunctStyle, "Punctuations-cj-halfwidth-cin");
+            SetSelectedGenericCharSetForTest("BIG-5");
             bool gen5Isolated =
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-mixedwidth-cin" &&
                 _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "") == origPunct3 &&
@@ -249,23 +315,28 @@ namespace KeyKeyPreferences
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == "" &&
                 _genericDocs["Generic-simplex5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == "BIG-5" &&
                 _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origCj3Enc &&
-                _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origSim3Enc;
+                _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origSim3Enc &&
+                _genericDocs["Generic-cj5-hk-cin"].GetInt("MaximumRadicalLength", -1) == origCj5MaxLen;
+
             // Verify custom non-preset UseCharactersSupportedByEncoding preservation via Tag without mutating Items
-            SelectCharacterSetCombo(_cmbCjCharSet, "CUSTOM-ENC");
+            SelectGenericModuleForTest("Generic-cj5-hk-cin");
+            SelectCharacterSetCombo(_cmbGenCharSet, "CUSTOM-ENC");
             bool customEncPreserved =
-                _cmbCjCharSet.SelectedIndex == -1 &&
-                string.Equals(EffectiveCharacterSetKey(_cmbCjCharSet), "CUSTOM-ENC", StringComparison.Ordinal);
-            SelectComboByKey(_cmbCjPunctStyle, origPunct5);
-            SelectComboByKey(_cmbSimplexPunctStyle, origSimPunct5);
-            SelectCharacterSetCombo(_cmbCjCharSet, origCj5Enc);
-            SelectCharacterSetCombo(_cmbSimplexCharSet, origSim5Enc);
+                _cmbGenCharSet.SelectedIndex == -1 &&
+                string.Equals(EffectiveCharacterSetKey(_cmbGenCharSet), "CUSTOM-ENC", StringComparison.Ordinal);
+            SelectComboByKey(_cmbGenPunctStyle, origPunct5);
+            SetSelectedGenericCharSetForTest(origCj5Enc);
+            SelectGenericModuleForTest("Generic-simplex5-hk-cin");
+            SelectComboByKey(_cmbGenPunctStyle, origSimPunct5);
+            SetSelectedGenericCharSetForTest(origSim5Enc);
             if (!gen5Isolated || !customEncPreserved) return false;
 
-            SelectComboByKey(_cmbCjGeneration, "3");
-            if (_chkSimplexDynamicFreq.Checked) return false; // Classic Quick 3 defaults to fixed order
-            SelectComboByKey(_cmbCjPunctStyle, "Punctuations-cj-halfwidth-cin");
-            SelectComboByKey(_cmbSimplexPunctStyle, "Punctuations-cj-mixedwidth-cin");
-            SelectCharacterSetCombo(_cmbCjCharSet, "");
+            if (!SelectGenericModuleForTest("Generic-simplex-cin")) return false;
+            if (_chkGenDynamicFreq.Checked) return false; // Classic Quick 3 defaults to fixed order
+            SelectComboByKey(_cmbGenPunctStyle, "Punctuations-cj-mixedwidth-cin");
+            if (!SelectGenericModuleForTest("Generic-cj-cin")) return false;
+            SelectComboByKey(_cmbGenPunctStyle, "Punctuations-cj-halfwidth-cin");
+            SetSelectedGenericCharSetForTest("");
             bool gen3UpdatedOnlyGen3 =
                 _genericDocs["Generic-cj-cin"].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseOverrideTable", "") == origPunct5 &&
@@ -273,60 +344,59 @@ namespace KeyKeyPreferences
                 _genericDocs["Generic-simplex5-hk-cin"].GetString("UseOverrideTable", "") == origSimPunct5 &&
                 _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == "" &&
                 _genericDocs["Generic-cj5-hk-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origCj5Enc;
-            SelectComboByKey(_cmbCjPunctStyle, origPunct3);
-            SelectComboByKey(_cmbSimplexPunctStyle, origSimPunct3);
-            SelectCharacterSetCombo(_cmbCjCharSet, origCj3Enc);
-            SelectComboByKey(_cmbCjGeneration, origCjGen);
+            SelectComboByKey(_cmbGenPunctStyle, origPunct3);
+            SetSelectedGenericCharSetForTest(origCj3Enc);
+            SelectGenericModuleForTest("Generic-simplex-cin");
+            SelectComboByKey(_cmbGenPunctStyle, origSimPunct3);
             if (!gen3UpdatedOnlyGen3) return false;
 
-            // 2b. Cantonese & Generic tab punctuation style controls
+            // 2b. Cantonese punctuation style & dynamic numeric-tone hint
             SelectPage(_tabCantonese);
             string origCantoPunct = SelectedComboKey(_cmbCantoPunctStyle, "");
             SelectComboByKey(_cmbCantoPunctStyle, "Punctuations-cj-halfwidth-cin");
             bool cantoPunctOk = SelectedComboKey(_cmbCantoPunctStyle, "") == "Punctuations-cj-halfwidth-cin";
             SelectComboByKey(_cmbCantoPunctStyle, origCantoPunct);
-            if (!cantoPunctOk) return false;
+            bool origCantoTones = _chkCantoNumericTones.Checked;
+            _chkCantoNumericTones.Checked = true;
+            bool cantoToneHintOk = _cantoToneHintVisible && !string.IsNullOrEmpty(_lblCantoToneHint.Text);
+            _chkCantoNumericTones.Checked = origCantoTones;
+            if (!cantoPunctOk || !cantoToneHintOk) return false;
 
-            SelectPage(_tabGeneric);
-            if (_lstGenericModules.Items.Count > 0)
-            {
-                int origGenIdx = _lstGenericModules.SelectedIndex;
-                int targetGenIdx = 0;
-                string targetSimId = _activeSimplexModuleId;
-                for (int i = 0; i < _lstGenericModules.Items.Count; ++i)
-                {
-                    ModuleListItem item = _lstGenericModules.Items[i] as ModuleListItem;
-                    if (item != null && string.Equals(item.Id, targetSimId, StringComparison.Ordinal))
-                    {
-                        targetGenIdx = i;
-                        break;
-                    }
-                }
-                _lstGenericModules.SelectedIndex = targetGenIdx;
-                string genId = _activeGenericModuleId;
-                string origGenPunct = _genericDocs[genId].GetString("UseOverrideTable", "");
-                SelectComboByKey(_cmbGenPunctStyle, "Punctuations-cj-halfwidth-cin");
-                bool genPunctOk = _genericDocs[genId].GetString("UseOverrideTable", "") == "Punctuations-cj-halfwidth-cin" &&
-                    (!string.Equals(genId, targetSimId, StringComparison.Ordinal) ||
-                     SelectedComboKey(_cmbSimplexPunctStyle, "") == "Punctuations-cj-halfwidth-cin");
-                SelectComboByKey(_cmbGenPunctStyle, origGenPunct);
-                if (origGenIdx >= 0 && origGenIdx < _lstGenericModules.Items.Count)
-                {
-                    _lstGenericModules.SelectedIndex = origGenIdx;
-                }
-                if (!genPunctOk) return false;
-            }
-
-            // 3. Independent TraditionalMandarin layout & BopomofoCorrection & Appearance toggles
+            // 3. Tab 3 (Pinyin / Phonetic): segmented view switching (zero dirty), independent TraditionalMandarin layout + selKeys, BopomofoCorrection
             SelectPage(_tabPhonetic);
+            bool prevDirtyBeforeSwitch = _isDirty;
+            ClearDirty();
+            SelectPhoneticSubView("SmartBpmf");
+            SelectPhoneticSubView("TradBpmf");
+            SelectPhoneticSubView("Pinyin");
+            if (IsApplyEnabledForTest()) return false;
+            if (prevDirtyBeforeSwitch) MarkDirty();
+            SelectPhoneticSubView("SmartBpmf");
             SelectComboByKey(_cmbBpmfLayout, "ETen");
-            SelectComboByKey(_cmbTradBpmfLayout, "Hsu");
-            _chkTradAllowNonBig5.Checked = false;
             _chkBopomofoCorrection.Checked = true;
+            SelectPhoneticSubView("TradBpmf");
+            SelectComboByKey(_cmbTradBpmfLayout, "Hsu");
+            int tradAsdfIdx = _cmbTradSelKeys.Items.IndexOf("asdfghjkl");
+            if (tradAsdfIdx >= 0) _cmbTradSelKeys.SelectedIndex = tradAsdfIdx;
+            _chkTradAllowNonBig5.Checked = false;
+            SelectPhoneticSubView("Pinyin");
+
+            // 4. Tab 6 (Appearance): floating-bar -> transparent-bar non-destructive constraint + 2-widget color picker (11 presets, zero __custom__)
             SelectPage(_tabAppearance);
+            bool origFloatBar = _chkShowFloatingBar.Checked;
+            _chkShowFloatingBar.Checked = true;
             _chkTransparentBar.Checked = true;
+            _chkShowFloatingBar.Checked = false;
+            bool floatBarConstraintOk = !_chkTransparentBar.Enabled && _chkTransparentBar.Checked;
+            _chkShowFloatingBar.Checked = origFloatBar;
+            if (!floatBarConstraintOk) return false;
+
             _chkFloatingInputBuffer.Checked = true;
             _chkKeyboardFollowCursor.Checked = false;
+            if (_cmbHighlightColor.Items.Count != 11 || _cmbCandBgColor.Items.Count != 11 || _cmbCandTextColor.Items.Count != 11)
+            {
+                return false;
+            }
             // Verify custom #RRGGBB, #RGB, and legacy Yahoo! KeyKey "Color <argb>" / "Color <r> <g> <b>" handling without popping ColorDialog
             SelectCandidateColorCombo(_cmbHighlightColor, _swatchHighlightColor, "#10B981", v => _prevHighlightColorKey = v);
             SelectCandidateColorCombo(_cmbCandBgColor, _swatchCandBgColor, "Color -16711936", v => _prevCandBgColorKey = v);
@@ -334,11 +404,11 @@ namespace KeyKeyPreferences
             Color parsedTriplet;
             bool customColorOk =
                 EffectiveCandidateColorKey(_cmbHighlightColor) == "#10B981" &&
-                SelectedComboKey(_cmbHighlightColor, "") == "__custom__" &&
+                _cmbHighlightColor.SelectedIndex == -1 &&
                 EffectiveCandidateColorKey(_cmbCandBgColor) == "#00FF00" &&
-                SelectedComboKey(_cmbCandBgColor, "") == "__custom__" &&
+                _cmbCandBgColor.SelectedIndex == -1 &&
                 EffectiveCandidateColorKey(_cmbCandTextColor) == "#FF8800" &&
-                SelectedComboKey(_cmbCandTextColor, "") == "__custom__" &&
+                _cmbCandTextColor.SelectedIndex == -1 &&
                 TryParseCandidateColorValue("Color 16 185 129", out parsedTriplet) &&
                 parsedTriplet.R == 16 && parsedTriplet.G == 185 && parsedTriplet.B == 129;
             if (!customColorOk) return false;
@@ -349,12 +419,53 @@ namespace KeyKeyPreferences
             SelectCandidateColorCombo(_cmbCandBgColor, _swatchCandBgColor, "Black", v => _prevCandBgColorKey = v);
             SelectCandidateColorCombo(_cmbCandTextColor, _swatchCandTextColor, "White", v => _prevCandTextColorKey = v);
 
-            // 4. EditPhraseDialog creation & polyphone ComboBox population
+            // 5. EditPhraseDialog creation & polyphone ComboBox population (including active scheme in prompt)
             using (Form editDlg = CreateEditPhraseDialog(new PhraseRowKey("\u597D\u884C", "\u7CB5:hou,haang")))
             {
                 if (editDlg == null) return false;
             }
+
+            // 6. Unsaved-changes close prompt predicate must stay false during headless tests / clean state
+            if (ShouldPromptUnsavedChangesOnClose(CloseReason.UserClosing) ||
+                ShouldPromptUnsavedChangesOnClose(CloseReason.ApplicationExitCall))
+            {
+                return false;
+            }
+
             return true;
+        }
+
+        public bool TestRestoreDefaultsInMemoryForTest()
+        {
+            string origLang = SelectedComboKey(_cmbUiLang, _lang);
+            SelectComboByKey(_cmbOneKeyTrigger, "~");
+            SelectComboByKey(_cmbAlphaToggleKey, "CapsLock");
+            SelectComboByKey(_cmbCantoScheme, "Jyutping");
+            _chkCantoFuzzy.Checked = false;
+            _chkPlayErrorSound.Checked = false;
+            ResetSettingsToDefaultsInMemory();
+
+            bool ok =
+                IsApplyEnabledForTest() &&
+                SelectedComboKey(_cmbUiLang, "") == origLang &&
+                SelectedComboKey(_cmbOneKeyTrigger, "BAD") == "" &&
+                SelectedComboKey(_cmbAlphaToggleKey, "BAD") == "" &&
+                SelectedComboKey(_cmbCantoScheme, "") == "NewYale" &&
+                _chkCantoFuzzy.Checked &&
+                _chkCantoInitialAbbrev.Checked &&
+                _chkCantoMixedAbbrev.Checked &&
+                _chkPlayErrorSound.Checked &&
+                IsModuleEnabledForTest("SmartCantonese") &&
+                IsModuleEnabledForTest("BlendedMixed") &&
+                !IsModuleEnabledForTest("Generic-NewYale-cin") &&
+                _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG5-HKSCS" &&
+                _genericDocs["Generic-NewYale-cin"].GetBool("ComposeWhileTyping", false);
+
+            // Reload from disk without saving to prove ResetSettingsToDefaultsInMemory is reversible via Cancel.
+            LoadAllDocs();
+            PopulateControls();
+            ClearDirty();
+            return ok;
         }
 
         public void DumpUiAuditPngsForTest(string outDir, string prefix = null)
@@ -367,13 +478,22 @@ namespace KeyKeyPreferences
             {
                 pfx + "tab0_general.png",
                 pfx + "tab1_cantonese.png",
-                pfx + "tab2_cangjie.png",
-                pfx + "tab3_generic.png",
-                pfx + "tab4_phonetic.png",
-                pfx + "tab5_phrases.png",
-                pfx + "tab6_snippets.png",
-                pfx + "tab7_appearance.png",
-                pfx + "tab8_about.png"
+                pfx + "tab2_mixed_tables.png",
+                pfx + "tab3_phonetic.png",
+                pfx + "tab4_phrases.png",
+                pfx + "tab5_snippets.png",
+                pfx + "tab6_appearance.png",
+                pfx + "tab7_about.png"
+            };
+            Action<string> captureCurrent = (fileName) =>
+            {
+                PerformLayout();
+                Application.DoEvents();
+                using (var bmp = new Bitmap(Width, Height))
+                {
+                    DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                    bmp.Save(Path.Combine(outDir, fileName), System.Drawing.Imaging.ImageFormat.Png);
+                }
             };
             try
             {
@@ -381,25 +501,33 @@ namespace KeyKeyPreferences
                 for (int i = 0; i < _pages.Count && i < names.Length; ++i)
                 {
                     SelectPageByIndexForTest(i);
-                    PerformLayout();
-                    Application.DoEvents();
-                    using (var bmp = new Bitmap(Width, Height))
-                    {
-                        DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
-                        bmp.Save(Path.Combine(outDir, names[i]), System.Drawing.Imaging.ImageFormat.Png);
-                    }
+                    captureCurrent(names[i]);
                 }
-                // Also capture Tab 8 in Update Available state (v1.0.7) for visual audit of all 3 update buttons
+
+                // Contextual sub-views on Tab 2 (Cangjie 5 HK + 5-Stroke), Tab 3 (Smart/Trad Bopomofo), and Footer Sandbox open
+                SelectPage(_tabMixedAndTables);
+                if (SelectGenericModuleForTest("Generic-cj5-hk-cin")) captureCurrent(pfx + "tab2_mixed_cangjie5.png");
+                if (SelectGenericModuleForTest("Generic-stroke5-cin")) captureCurrent(pfx + "tab2_mixed_stroke5.png");
+                SelectGenericModuleForTest("BlendedMixed");
+
+                SelectPage(_tabPhonetic);
+                SelectPhoneticSubView("SmartBpmf");
+                captureCurrent(pfx + "tab3_phonetic_smart_bpmf.png");
+                SelectPhoneticSubView("TradBpmf");
+                captureCurrent(pfx + "tab3_phonetic_trad_bpmf.png");
+                SelectPhoneticSubView("Pinyin");
+
+                SelectPage(_tabCantonese);
+                ToggleSandboxDrawer(true);
+                captureCurrent(pfx + "tab1_cantonese_sandbox_open.png");
+                ToggleSandboxDrawer(false);
+
+                // Tab 7 in Update Available state
                 SelectPage(_tabAbout);
-                SetSimulatedUpdateAvailableForTest("1.0.7", "https://github.com/keithligh/KeyKeyWin/releases/tag/v1.0.7");
-                PerformLayout();
-                Application.DoEvents();
-                using (var bmp = new Bitmap(Width, Height))
-                {
-                    DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
-                    bmp.Save(Path.Combine(outDir, pfx + "tab8_about_update_available.png"), System.Drawing.Imaging.ImageFormat.Png);
-                }
+                SetSimulatedUpdateAvailableForTest("1.2.1", "https://github.com/keithligh/KeyKeyWin/releases/tag/v1.2.1");
+                captureCurrent(pfx + "tab7_about_update_available.png");
                 ResetUpdateUiForTest();
+
                 using (Form editDlg = CreateEditPhraseDialog(new PhraseRowKey("\u771F\u4FC2", "\u7CB5:zan,hai")))
                 {
                     try
@@ -474,7 +602,7 @@ namespace KeyKeyPreferences
                     }
                 }
 
-                // Capture Tab 5 (_phraseGrid) after genuine live 1.0x -> 1.5x DPI rescale (CRIT-02 surface #1)
+                // Capture Tab 4 (_phraseGrid) after genuine live 1.0x -> 1.5x DPI rescale (CRIT-02 surface #1)
                 WinFormsDpiHelper.RescaleFormForTest(this, 1.0f, 1.5f, ref _dpiScale, _fonts, 840, 620, () =>
                 {
                     RefreshDpiBitmaps();
@@ -482,13 +610,13 @@ namespace KeyKeyPreferences
                     FitModuleListExactRows();
                     if (_previewPanel != null) _previewPanel.Invalidate();
                 });
-                SelectPageByIndexForTest(5);
+                SelectPageByIndexForTest(4);
                 PerformLayout();
                 Application.DoEvents();
                 using (var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height)))
                 {
                     DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
-                    bmp.Save(Path.Combine(outDir, "prefs_" + tag + "_rescaled_100_to_150_tab5_phrases.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    bmp.Save(Path.Combine(outDir, "prefs_" + tag + "_rescaled_100_to_150_tab4_phrases.png"), System.Drawing.Imaging.ImageFormat.Png);
                 }
             }
             finally
@@ -515,33 +643,6 @@ namespace KeyKeyPreferences
             return string.Equals(SelectedComboKey(_cmbCantoSpaceMode, ""), cantoSendFirst ? "SendCandidate" : "NextPage", StringComparison.Ordinal) &&
                    string.Equals(SelectedComboKey(_cmbBlendedSpaceMode, ""), blendedSendFirst ? "SendCandidate" : "NextPage", StringComparison.Ordinal) &&
                    string.Equals(SelectedComboKey(_cmbPinyinSpaceMode, ""), pinyinSendFirst ? "SendCandidate" : "NextPage", StringComparison.Ordinal);
-        }
-
-        public void SelectCangjieGenerationForTest(string gen)
-        {
-            SelectComboByKey(_cmbCjGeneration, string.Equals(gen, "3", StringComparison.Ordinal) ? "3" : "5");
-        }
-
-        public bool IsCangjieGenerationBoundToForTest(string expectedGen)
-        {
-            bool wantGen3 = string.Equals(expectedGen, "3", StringComparison.Ordinal);
-            string wantCjId = wantGen3 ? "Generic-cj-cin" : "Generic-cj5-hk-cin";
-            string wantSimId = wantGen3 ? "Generic-simplex-cin" : "Generic-simplex5-hk-cin";
-            return SelectedComboKey(_cmbCjGeneration, "") == (wantGen3 ? "3" : "5") &&
-                   string.Equals(_activeCjModuleId, wantCjId, StringComparison.Ordinal) &&
-                   string.Equals(_activeSimplexModuleId, wantSimId, StringComparison.Ordinal) &&
-                   _genericDocs.ContainsKey(wantCjId) && ReferenceEquals(_cjDoc, _genericDocs[wantCjId]) &&
-                   _genericDocs.ContainsKey(wantSimId) && ReferenceEquals(_simplexDoc, _genericDocs[wantSimId]);
-        }
-
-        public void SetCangjieCharSetForTest(string enc)
-        {
-            SelectCharacterSetCombo(_cmbCjCharSet, enc ?? string.Empty);
-        }
-
-        public string GetCangjieCharSetForTest()
-        {
-            return EffectiveCharacterSetKey(_cmbCjCharSet);
         }
 
         public bool SelectPageByIndexForTest(int index)
@@ -821,15 +922,14 @@ namespace KeyKeyPreferences
 
         public bool TestKeyKeySoulAndHkFidelityUiForTest()
         {
-            // 1. Verify HK-first toolbar order & icon ID mapping (index 5 stays Phrases)
-            if (_pages.Count != 9 || _pages[0] != _tabGeneral || _pages[1] != _tabCantonese ||
-                _pages[2] != _tabCangjieSimplex || _pages[3] != _tabGeneric || _pages[4] != _tabPhonetic ||
-                _pages[5] != _tabPhrases || _pages[6] != _tabSnippets || _pages[7] != _tabAppearance ||
-                _pages[8] != _tabAbout)
+            // 1. Verify Don Norman 8-tab HK-first toolbar order & icon ID mapping (retired icon 4)
+            if (_pages.Count != 8 || _pages[0] != _tabGeneral || _pages[1] != _tabCantonese ||
+                _pages[2] != _tabMixedAndTables || _pages[3] != _tabPhonetic || _pages[4] != _tabPhrases ||
+                _pages[5] != _tabSnippets || _pages[6] != _tabAppearance || _pages[7] != _tabAbout)
             {
                 return false;
             }
-            int[] expectedIconIds = new[] { 0, 1, 3, 4, 2, 5, 6, 7, 8 };
+            int[] expectedIconIds = new[] { 0, 1, 3, 2, 5, 6, 7, 8 };
             if (_toolbarIconIds.Count != expectedIconIds.Length) return false;
             for (int i = 0; i < expectedIconIds.Length; ++i)
             {
@@ -903,16 +1003,13 @@ namespace KeyKeyPreferences
                 _suppressDirty = prevSupDirty;
             }
 
-            // 3. Verify 1st-time safe global shortcut defaults (Shift toggle, Ctrl+Alt+S, Ctrl+Alt+G, OneKey all OFF)
-            //    and SmartCantonese/Mixed/Pinyin defaults (Smart Cantonese Settings heading, NewYale #1 default, Jyutping last #5,
-            //    ReverseLookup Jyutping last built-in, all 3 SmartCantonese helpers default ON, Shift+Letter uppercase,
-            //    dynamic frequency, per-IME Space=NextPage, floating bar, Phrases scope note)
+            // 3. Verify 1st-time safe global shortcut defaults & SmartCantonese/Mixed/Pinyin defaults
             Label cantoHeadingLbl = (_tabCantonese.Controls.Count > 0 && _tabCantonese.Controls[0].Controls.Count > 0)
                 ? (_tabCantonese.Controls[0].Controls[0] as Label)
                 : null;
             string expectedCantoHeading = T("智慧粵語設定", "智慧粤语设置", "Smart Cantonese Settings");
             if (cantoHeadingLbl == null || !string.Equals(cantoHeadingLbl.Text, expectedCantoHeading, StringComparison.Ordinal) ||
-                _chkShiftToggle.Checked || _chkCapsLockAlpha.Checked ||
+                IsShiftToggleCheckedForTest() || IsCapsLockAlphaCheckedForTest() ||
                 SelectedComboKey(_cmbSimpToggleKey, "BAD") != "" ||
                 SelectedComboKey(_cmbRepeatCommitKey, "BAD") != "" ||
                 SelectedComboKey(_cmbOneKeyTrigger, "BAD") != "" ||
@@ -957,8 +1054,22 @@ namespace KeyKeyPreferences
             }
             if (revJpIdx != revBuiltInCount - 1 || revCj3Idx < 0 || revCj5Idx < 0 || revCj3Idx >= revCj5Idx) return false;
 
-            // 3b. Verify bundled Keith Li RelaxHK & NewYale remarks and live auto-compose defaults in Generic tab
-            SelectPage(_tabGeneric);
+            // 3b. Verify unified Tab 2 (Mixed & Tables) contextual detail views: BlendedMixed first,
+            //     Cantonese .cin (hides MaximumRadicalLength), Cangjie/Quick (shows CharacterSet BIG5-HKSCS), Stroke5 (Numpad + UIOJKL)
+            SelectPage(_tabMixedAndTables);
+            if (_lstGenericModules.Items.Count < 8 ||
+                !(_lstGenericModules.Items[0] is ModuleListItem) ||
+                !string.Equals(((ModuleListItem)_lstGenericModules.Items[0]).Id, "BlendedMixed", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            if (!SelectGenericModuleForTest("BlendedMixed") || !_blendedGroupVisible ||
+                _lnkGeneralAssocEn == null || !_lnkGeneralAssocEn.Enabled || _lnkGeneralAssocEn.UseMnemonic ||
+                _lnkGeneralAssocEn.Links.Count != 1 || !_tabMixedAndTables.Contains(_lnkGeneralAssocEn) ||
+                string.IsNullOrWhiteSpace(_lblBlendedGlobalStatus.Text))
+            {
+                return false;
+            }
             if (!SelectGenericModuleForTest("Generic-Relaxhk-cin") ||
                 _lblGenericSubtitle == null ||
                 _lblGenericSubtitle.Text.IndexOf("Keith Li", StringComparison.Ordinal) < 0 ||
@@ -967,7 +1078,9 @@ namespace KeyKeyPreferences
                  _lblGenericSubtitle.Text.IndexOf("耶鲁", StringComparison.Ordinal) < 0) ||
                 _lblGenericSubtitle.Text.IndexOf("粵拼", StringComparison.Ordinal) >= 0 ||
                 _lblGenericSubtitle.Text.IndexOf("粤拼", StringComparison.Ordinal) >= 0 ||
-                !_chkGenAutoCompose.Checked ||
+                !_rbGenComposeLive.Checked ||
+                _genMaxLenVisible ||
+                _genCharSetVisible ||
                 IsStroke5NumpadGroupVisibleForTest())
             {
                 return false;
@@ -977,8 +1090,24 @@ namespace KeyKeyPreferences
                 (_lblGenericSubtitle.Text.IndexOf("Yale", StringComparison.OrdinalIgnoreCase) < 0 &&
                  _lblGenericSubtitle.Text.IndexOf("耶魯", StringComparison.Ordinal) < 0 &&
                  _lblGenericSubtitle.Text.IndexOf("耶鲁", StringComparison.Ordinal) < 0) ||
-                !_chkGenAutoCompose.Checked ||
+                !_rbGenComposeLive.Checked ||
+                _genMaxLenVisible ||
+                _genCharSetVisible ||
                 IsStroke5NumpadGroupVisibleForTest())
+            {
+                return false;
+            }
+            if (!SelectGenericModuleForTest("Generic-cj-cin") ||
+                !_genCharSetVisible ||
+                EffectiveCharacterSetKey(_cmbGenCharSet) != "BIG5-HKSCS" ||
+                _chkGenShiftUppercase.Checked)
+            {
+                return false;
+            }
+            if (!SelectGenericModuleForTest("Generic-simplex5-hk-cin") ||
+                !_genCharSetVisible ||
+                EffectiveCharacterSetKey(_cmbGenCharSet) != "BIG5-HKSCS" ||
+                !_chkGenDynamicFreq.Checked)
             {
                 return false;
             }
@@ -986,7 +1115,7 @@ namespace KeyKeyPreferences
                 _lblGenericSubtitle == null ||
                 _lblGenericSubtitle.Text.IndexOf("jklui", StringComparison.OrdinalIgnoreCase) < 0 ||
                 _lblGenericSubtitle.Text.IndexOf("uiojkl", StringComparison.OrdinalIgnoreCase) < 0 ||
-                !_chkGenAutoCompose.Checked ||
+                !_rbGenComposeLive.Checked ||
                 !IsStroke5NumpadGroupVisibleForTest() ||
                 _chkGenStroke5Uiojkl == null ||
                 _chkGenStroke5Uiojkl.Checked ||
@@ -1002,9 +1131,10 @@ namespace KeyKeyPreferences
             {
                 return false;
             }
+            SelectGenericModuleForTest("BlendedMixed");
+            ClearDirty();
 
-            // 4. Verify single-home General Associated Phrases gating, Tab 2 -> Tab 0 jump link,
-            //    and Cangjie/Quick live generation binding (5代 vs 3代) independently.
+            // 4. Verify single-home General Associated Phrases gating
             SelectPage(_tabGeneral);
             if (_chkAssociatedPhrase == null || _cmbAssociatedPhraseMode == null || _chkAssociatedPhraseSpacePages == null)
             {
@@ -1022,88 +1152,13 @@ namespace KeyKeyPreferences
             SelectComboByKey(_cmbAssociatedPhraseMode, origAssocMode);
             if (!assocEnabledOk || !assocModeChanged || !assocDisabledOk)
                 return false;
-            SelectPage(_tabCangjieSimplex);
-            if (_lnkGeneralAssocEn == null || !_lnkGeneralAssocEn.Enabled || _lnkGeneralAssocEn.UseMnemonic ||
-                _lnkGeneralAssocEn.Links.Count != 1 || !_tabCangjieSimplex.Contains(_lnkGeneralAssocEn) ||
-                string.IsNullOrWhiteSpace(_lnkGeneralAssocEn.Text) ||
-                _lnkGeneralAssocEn.Text.IndexOf("&&", StringComparison.Ordinal) >= 0 ||
-                (string.Equals(_lang, "en", StringComparison.Ordinal) && _lnkGeneralAssocEn.Text.IndexOf('&') < 0))
-                return false;
-            // Default generation selector must start on Classic Gen 3 ("3") with BIG5-HKSCS selected first
-            if (!IsCangjieGenerationBoundToForTest("3") ||
-                _cmbCjGeneration.Items.Count < 2 ||
-                !string.Equals(((KeyValuePair<string, string>)_cmbCjGeneration.Items[0]).Key, "3", StringComparison.Ordinal) ||
-                !string.Equals(((KeyValuePair<string, string>)_cmbCjCharSet.Items[0]).Key, "BIG5-HKSCS", StringComparison.Ordinal) ||
-                EffectiveCharacterSetKey(_cmbCjCharSet) != "BIG5-HKSCS" ||
-                EffectiveCharacterSetKey(_cmbSimplexCharSet) != "BIG5-HKSCS")
-            {
-                return false;
-            }
-            bool origGen3SimDyn = _chkSimplexDynamicFreq.Checked;
-            bool origGen3CjDyn = _chkCjDynamicFreq.Checked;
-            bool origSimDyn = _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", true);
-            _chkCjDynamicFreq.Checked = !origGen3CjDyn;
-            bool cjDidNotClobberSimplex = _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == origGen3SimDyn;
-            _chkCjDynamicFreq.Checked = origGen3CjDyn;
-            if (!cjDidNotClobberSimplex) return false;
 
-            _chkSimplexDynamicFreq.Checked = !origGen3SimDyn;
-            bool gen3Synced = _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == !origGen3SimDyn &&
-                              _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", true) == origSimDyn;
-            _chkSimplexDynamicFreq.Checked = origGen3SimDyn;
-            if (!gen3Synced) return false;
-
-            // Switching to Gen 5 should not mark dirty and should independently edit Quick 5 HK
-            ClearDirty();
-            SelectComboByKey(_cmbCjGeneration, "5");
-            if (IsApplyEnabledForTest() ||
-                EffectiveCharacterSetKey(_cmbCjCharSet) != "BIG5-HKSCS" ||
-                EffectiveCharacterSetKey(_cmbSimplexCharSet) != "BIG5-HKSCS")
-            {
-                return false;
-            }
-            bool origSimSpace = _chkSimplexSpaceFirst.Checked;
-            _chkSimplexDynamicFreq.Checked = !origSimDyn;
-            _chkSimplexSpaceFirst.Checked = !origSimSpace;
-            bool hkSynced = _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseDynamicFrequency", origSimDyn) == !origSimDyn &&
-                            _genericDocs["Generic-simplex5-hk-cin"].GetBool("UseSpaceAsFirstCandidateSelectionKey", origSimSpace) == !origSimSpace &&
-                            _genericDocs["Generic-simplex-cin"].GetBool("UseDynamicFrequency", false) == origGen3SimDyn;
-            _chkSimplexDynamicFreq.Checked = origSimDyn;
-            _chkSimplexSpaceFirst.Checked = origSimSpace;
-            SelectComboByKey(_cmbCjGeneration, "3");
-            if (!hkSynced) return false;
-
-            // Verify v1.0.28 ShiftKeyAlwaysCommitUppercaseCharacters default false + two-way Cangjie/Quick <-> Generic mirror
-            if (_chkCjShiftUppercase == null || _chkCjShiftUppercase.Checked ||
-                _chkSimplexShiftUppercase == null || _chkSimplexShiftUppercase.Checked ||
-                _chkGenShiftUppercase == null)
-            {
-                return false;
-            }
-            _chkCjShiftUppercase.Checked = true;
-            bool cjShiftSaved = _genericDocs["Generic-cj-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false) &&
-                                !_genericDocs["Generic-cj5-hk-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
-            _chkSimplexShiftUppercase.Checked = true;
-            bool simShiftSaved = _genericDocs["Generic-simplex-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false) &&
-                                 !_genericDocs["Generic-simplex5-hk-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
-            SelectPage(_tabGeneric);
-            bool genShiftMirrored = SelectGenericModuleForTest("Generic-cj-cin") && _chkGenShiftUppercase.Checked;
-            _chkGenShiftUppercase.Checked = false;
-            SelectPage(_tabCangjieSimplex);
-            bool genShiftClearedBack = !_chkCjShiftUppercase.Checked &&
-                                       !_genericDocs["Generic-cj-cin"].GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
-            _chkSimplexShiftUppercase.Checked = false;
-            ClearDirty();
-            if (!cjShiftSaved || !simShiftSaved || !genShiftMirrored || !genShiftClearedBack)
-            {
-                return false;
-            }
-
-            // 5. Verify built-in symbols populate tab 6 (when system lexicon exists) and stay read-only
+            // 5. Verify built-in symbols populate Tab 5 (when system lexicon exists), show read-only guidance banner,
+            //    and keep controls disabled; if lexicon is absent, verify explicit K-LAW-06 warning banner appears.
+            SelectPage(_tabSnippets);
             if (File.Exists(_systemDbPath))
             {
-                SelectPage(_tabSnippets);
-                if (_builtInCannedCategories.Count == 0 || _lstSnippetCategories.Items.Count == 0)
+                if (_builtInCannedCategories.Count == 0 || _lstSnippetCategories.Items.Count == 0 || _snippetLexiconWarningVisible)
                 {
                     return false;
                 }
@@ -1119,14 +1174,18 @@ namespace KeyKeyPreferences
                 }
                 if (builtInIdx < 0) return false;
                 _lstSnippetCategories.SelectedIndex = builtInIdx;
-                if (_lstSnippetItems.Items.Count == 0 || _btnSnippetRemCat.Enabled || _btnSnippetAddItem.Enabled)
+                if (_lstSnippetItems.Items.Count == 0 || _btnSnippetRemCat.Enabled || _btnSnippetAddItem.Enabled ||
+                    !_snippetReadOnlyInfoVisible)
                 {
                     return false;
                 }
 
-                // 6. Verify NewYale/Yale scheme-aware Phrase Editor round-trip ("真係" -> "jan hai" -> stored as "粵:zan,hai")
-                //    AND that switching Cantonese scheme refreshes untouched auto-filled readings cleanly.
+                // 6. Verify NewYale/Yale scheme-aware Phrase Editor round-trip & Edit/Delete selection gating
                 SelectPage(_tabPhrases);
+                if (_phraseGrid.Rows.Count == 0 && (_btnPhraseEdit.Enabled || _btnPhraseDelete.Enabled))
+                {
+                    return false;
+                }
                 SelectComboByKey(_cmbCantoScheme, "NewYale");
                 SelectComboByKey(_cmbPhraseReadingMode, "Cantonese");
                 _userEditedReading = false;
@@ -1287,6 +1346,11 @@ namespace KeyKeyPreferences
                 RefreshPhraseGrid();
             }
 
+            else if (!_snippetLexiconWarningVisible)
+            {
+                return false;
+            }
+
             // 7. Wave 3 C-m7: Last-module uncheck rejection must NOT mark dirty, and custom
             //    CandidateSelectionKeys must survive PopulateControls() without resetting to preset 0.
             var savedChecks = new bool[_chkModules.Items.Count];
@@ -1351,7 +1415,9 @@ namespace KeyKeyPreferences
                     new UTF8Encoding(false));
                 string expectedCinId = CinHelper.ModuleIdFromFileName("HKTestCase.cin");
                 string generalPathForCin = PlistStore.PathForModule(_userDir);
+                bool hadGeneralPlistOnDisk = File.Exists(generalPathForCin);
                 PlistDocument origGeneralDoc = PlistStore.Load(generalPathForCin);
+                bool hadSupKey = origGeneralDoc.Arrays.ContainsKey("ModulesSuppressedFromUI");
                 List<string> origSup = origGeneralDoc.GetArray("ModulesSuppressedFromUI");
                 List<string> seededSup = new List<string>(origSup);
                 seededSup.Add(expectedCinId.ToUpperInvariant());
@@ -1383,9 +1449,24 @@ namespace KeyKeyPreferences
                 ApplyCinInventoryRefreshPreservingDirty(null, null, false, false);
                 bool removeCleanApply = !IsApplyEnabledForTest();
 
-                origGeneralDoc.SetArray("ModulesSuppressedFromUI", origSup);
-                PlistStore.SaveAtomic(generalPathForCin, origGeneralDoc);
-                _generalDoc = PlistStore.Load(generalPathForCin);
+                if (!hadGeneralPlistOnDisk)
+                {
+                    try { if (File.Exists(generalPathForCin)) File.Delete(generalPathForCin); } catch { }
+                    _generalDoc = PlistStore.Load(generalPathForCin);
+                }
+                else
+                {
+                    if (hadSupKey)
+                    {
+                        origGeneralDoc.SetArray("ModulesSuppressedFromUI", origSup);
+                    }
+                    else
+                    {
+                        origGeneralDoc.Arrays.Remove("ModulesSuppressedFromUI");
+                    }
+                    PlistStore.SaveAtomic(generalPathForCin, origGeneralDoc);
+                    _generalDoc = PlistStore.Load(generalPathForCin);
+                }
                 RefreshAfterCinInventoryChanged(null);
                 SelectPage(_tabGeneral);
 
@@ -1421,7 +1502,7 @@ namespace KeyKeyPreferences
                 _cmbCantoPunctStyle.Items.Count == 3 &&
                 _cmbCantoPunctStyle.SelectedIndex == -1 &&
                 string.Equals(EffectivePunctuationStyleKey(_cmbCantoPunctStyle), "Punctuations-custom-canto-cin", StringComparison.Ordinal);
-            SelectPage(_tabGeneric);
+            SelectPage(_tabMixedAndTables);
             bool customGenSelected = SelectGenericModuleForTest("Generic-NewYale-cin");
             bool customGenLoaded =
                 customGenSelected &&
@@ -1609,6 +1690,10 @@ namespace KeyKeyPreferences
 
         public void SetShiftCommitRawAsciiForTest(bool enabled)
         {
+            if (enabled && _cmbAlphaToggleKey != null)
+            {
+                SelectComboByKey(_cmbAlphaToggleKey, "Shift");
+            }
             if (_chkShiftCommitRawAscii != null)
             {
                 _chkShiftCommitRawAscii.Checked = enabled;
@@ -1617,23 +1702,38 @@ namespace KeyKeyPreferences
 
         public void SetShiftToggleForTest(bool enabled)
         {
-            if (_chkShiftToggle != null)
+            if (_cmbAlphaToggleKey != null)
             {
-                _chkShiftToggle.Checked = enabled;
+                if (enabled)
+                {
+                    SelectComboByKey(_cmbAlphaToggleKey, "Shift");
+                }
+                else if (IsShiftToggleCheckedForTest())
+                {
+                    SelectComboByKey(_cmbAlphaToggleKey, "");
+                }
             }
         }
 
         public void SetCapsLockAlphaForTest(bool enabled)
         {
-            if (_chkCapsLockAlpha != null)
+            if (_cmbAlphaToggleKey != null)
             {
-                _chkCapsLockAlpha.Checked = enabled;
+                if (enabled)
+                {
+                    SelectComboByKey(_cmbAlphaToggleKey, "CapsLock");
+                }
+                else if (IsCapsLockAlphaCheckedForTest())
+                {
+                    SelectComboByKey(_cmbAlphaToggleKey, "");
+                }
             }
         }
 
         public bool IsShiftToggleCheckedForTest()
         {
-            return _chkShiftToggle != null && _chkShiftToggle.Checked;
+            return _cmbAlphaToggleKey != null &&
+                   string.Equals(SelectedComboKey(_cmbAlphaToggleKey, ""), "Shift", StringComparison.Ordinal);
         }
 
         public bool IsShiftCommitRawAsciiCheckedForTest()
@@ -1643,7 +1743,8 @@ namespace KeyKeyPreferences
 
         public bool IsCapsLockAlphaCheckedForTest()
         {
-            return _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
+            return _cmbAlphaToggleKey != null &&
+                   string.Equals(SelectedComboKey(_cmbAlphaToggleKey, ""), "CapsLock", StringComparison.Ordinal);
         }
 
         public bool IsInitialModeComboEnabledForTest()
@@ -1764,7 +1865,7 @@ namespace KeyKeyPreferences
                         this,
                         "PreferencesForm[" + _lang + "," + variantTag + ",tab=" + p + ",scale=" + scaleStr + "]",
                         _dpiScale);
-                    if (p == 5 && _phraseGrid != null && _phraseGrid.RowTemplate != null)
+                    if (p == 4 && _phraseGrid != null && _phraseGrid.RowTemplate != null)
                     {
                         int expectedRowH = Math.Max(24, S(28));
                         if (_phraseGrid.RowTemplate.Height != expectedRowH)
@@ -1781,18 +1882,17 @@ namespace KeyKeyPreferences
                     }
                 }
 
-                // Also verify Tab 0 (General) with Caps Lock toggle active so _lblInitialModeCapsHint
-                // wrapping label is checked across all DPI/locale/compact1024 sweeps.
-                bool origCapsForLayout = _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
-                bool origShiftForLayout = _chkShiftToggle != null && _chkShiftToggle.Checked;
+                // Also verify Tab 0 (General) with Caps Lock toggle active + hotkey collision notice
+                string origAlphaForLayout = _cmbAlphaToggleKey != null ? SelectedComboKey(_cmbAlphaToggleKey, "") : "";
                 bool origCommitAsciiForLayout = _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked;
                 try
                 {
                     SelectPage(_tabGeneral);
-                    if (_chkCapsLockAlpha != null)
+                    if (_cmbAlphaToggleKey != null)
                     {
-                        _chkCapsLockAlpha.Checked = true;
+                        SelectComboByKey(_cmbAlphaToggleKey, "CapsLock");
                     }
+                    ShowHotkeyCollisionNotice(T("快捷鍵衝突測試訊息", "快捷键冲突测试消息", "Shortcut conflict test notice"), true);
                     PerformLayout();
                     Application.DoEvents();
                     if (IsInitialModeComboEnabledForTest() || !IsInitialModeCapsHintVisibleForTest())
@@ -1810,10 +1910,10 @@ namespace KeyKeyPreferences
                     _suppressDirty = true;
                     try
                     {
-                        if (_chkCapsLockAlpha != null) _chkCapsLockAlpha.Checked = origCapsForLayout;
-                        if (_chkShiftToggle != null) _chkShiftToggle.Checked = origShiftForLayout;
+                        if (_cmbAlphaToggleKey != null) SelectComboByKey(_cmbAlphaToggleKey, origAlphaForLayout);
                         if (_chkShiftCommitRawAscii != null) _chkShiftCommitRawAscii.Checked = origCommitAsciiForLayout;
-                        RefreshInitialModeControlState();
+                        RefreshAlphaToggleDependentStates();
+                        ShowHotkeyCollisionNotice(string.Empty, false);
                     }
                     finally
                     {
@@ -1821,10 +1921,38 @@ namespace KeyKeyPreferences
                     }
                 }
 
-                // Also verify Tab 3 (Generic) with Generic-stroke5-cin selected so contextual G6 Numpad
-                // GroupBox + wrapping hint label are checked across all DPI/locale/compact1024 sweeps,
-                // and verify it hides cleanly when switching to a non-stroke5 module while Form is shown.
-                SelectPage(_tabGeneric);
+                // Verify Tab 1 (Smart Cantonese) with numeric tone hint + Footer Sandbox drawer open
+                bool origCantoTonesLayout = _chkCantoNumericTones != null && _chkCantoNumericTones.Checked;
+                try
+                {
+                    SelectPage(_tabCantonese);
+                    if (_chkCantoNumericTones != null) _chkCantoNumericTones.Checked = true;
+                    ToggleSandboxDrawer(true);
+                    PerformLayout();
+                    Application.DoEvents();
+                    WinFormsDpiHelper.VerifyNoClippedControls(
+                        this,
+                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=1-toneHint+sandbox,scale=" + scaleStr + "]",
+                        _dpiScale);
+                }
+                finally
+                {
+                    ToggleSandboxDrawer(false);
+                    bool prevSup = _suppressDirty;
+                    _suppressDirty = true;
+                    try
+                    {
+                        if (_chkCantoNumericTones != null) _chkCantoNumericTones.Checked = origCantoTonesLayout;
+                        RefreshCantoneseToneHint();
+                    }
+                    finally
+                    {
+                        _suppressDirty = prevSup;
+                    }
+                }
+
+                // Verify Tab 2 (Mixed & Tables) across BlendedMixed, NewYale, Cangjie 5 HK, and 5-Stroke contextual panes
+                SelectPage(_tabMixedAndTables);
                 if (SelectGenericModuleForTest("Generic-NewYale-cin"))
                 {
                     PerformLayout();
@@ -1833,6 +1961,19 @@ namespace KeyKeyPreferences
                     {
                         throw new Exception("Stroke5 G6 Numpad GroupBox unexpectedly visible on NewYale at PreferencesForm[" + _lang + "," + variantTag + ",scale=" + scaleStr + "]");
                     }
+                    WinFormsDpiHelper.VerifyNoClippedControls(
+                        this,
+                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=2-newYale,scale=" + scaleStr + "]",
+                        _dpiScale);
+                }
+                if (SelectGenericModuleForTest("Generic-cj5-hk-cin"))
+                {
+                    PerformLayout();
+                    Application.DoEvents();
+                    WinFormsDpiHelper.VerifyNoClippedControls(
+                        this,
+                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=2-cj5hk,scale=" + scaleStr + "]",
+                        _dpiScale);
                 }
                 if (SelectGenericModuleForTest("Generic-stroke5-cin"))
                 {
@@ -1840,22 +1981,37 @@ namespace KeyKeyPreferences
                     Application.DoEvents();
                     if (!IsStroke5NumpadGroupVisibleForTest())
                     {
-                        throw new Exception("Stroke5 G6 Numpad GroupBox was not visible at PreferencesForm[" + _lang + "," + variantTag + ",tab=3-stroke5Numpad,scale=" + scaleStr + "]");
+                        throw new Exception("Stroke5 G6 Numpad GroupBox was not visible at PreferencesForm[" + _lang + "," + variantTag + ",tab=2-stroke5Numpad,scale=" + scaleStr + "]");
                     }
                     WinFormsDpiHelper.VerifyNoClippedControls(
                         this,
-                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=3-stroke5Numpad,scale=" + scaleStr + "]",
+                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=2-stroke5Numpad,scale=" + scaleStr + "]",
                         _dpiScale);
                 }
+                SelectGenericModuleForTest("BlendedMixed");
 
-                // Also verify Tab 8 (About) zero-clip layout when Update Available buttons + longer status text are active
+                // Verify Tab 3 (Pinyin / Phonetic) across all 3 segmented sub-views
+                SelectPage(_tabPhonetic);
+                foreach (string phView in new[] { "Pinyin", "SmartBpmf", "TradBpmf" })
+                {
+                    SelectPhoneticSubView(phView);
+                    PerformLayout();
+                    Application.DoEvents();
+                    WinFormsDpiHelper.VerifyNoClippedControls(
+                        this,
+                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=3-" + phView + ",scale=" + scaleStr + "]",
+                        _dpiScale);
+                }
+                SelectPhoneticSubView("Pinyin");
+
+                // Also verify Tab 7 (About) zero-clip layout when Update Available buttons + longer status text are active
                 SelectPage(_tabAbout);
-                SetSimulatedUpdateAvailableForTest("1.0.7", "https://github.com/keithligh/KeyKeyWin/releases/tag/v1.0.7");
+                SetSimulatedUpdateAvailableForTest("1.2.1", "https://github.com/keithligh/KeyKeyWin/releases/tag/v1.2.1");
                 PerformLayout();
                 Application.DoEvents();
                 WinFormsDpiHelper.VerifyNoClippedControls(
                     this,
-                    "PreferencesForm[" + _lang + "," + variantTag + ",tab=8-updateAvailable,scale=" + scaleStr + "]",
+                    "PreferencesForm[" + _lang + "," + variantTag + ",tab=7-updateAvailable,scale=" + scaleStr + "]",
                     _dpiScale);
                 ResetUpdateUiForTest();
             };
@@ -1915,7 +2071,7 @@ namespace KeyKeyPreferences
                     verifyAllViews("dpiRescale150");
                     if (_phraseGrid != null)
                     {
-                        SelectPageByIndexForTest(5);
+                        SelectPageByIndexForTest(4);
                         PerformLayout();
                         Application.DoEvents();
                         if (_phraseGrid.ColumnHeadersDefaultCellStyle.Font == null ||
@@ -1962,7 +2118,7 @@ namespace KeyKeyPreferences
                     verifyAllViews("dpiRoundTrip100");
                     if (_phraseGrid != null)
                     {
-                        SelectPageByIndexForTest(5);
+                        SelectPageByIndexForTest(4);
                         PerformLayout();
                         Application.DoEvents();
                         using (var gridBmp = new Bitmap(Math.Max(1, _phraseGrid.Width), Math.Max(1, _phraseGrid.Height)))

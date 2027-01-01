@@ -28,8 +28,6 @@ namespace KeyKeyPreferences
         private PlistDocument _pinyinDoc;
         private PlistDocument _smartDoc;
         private PlistDocument _tradDoc;
-        private PlistDocument _cjDoc;
-        private PlistDocument _simplexDoc;
         private readonly Dictionary<string, PlistDocument> _genericDocs = new Dictionary<string, PlistDocument>(StringComparer.Ordinal);
         private List<CinTableInfo> _installedGenericCins = new List<CinTableInfo>();
         private readonly List<Bitmap> _toolbarIcons = new List<Bitmap>();
@@ -44,19 +42,25 @@ namespace KeyKeyPreferences
 
         private Panel _tabGeneral;
         private Panel _tabCantonese;
+        private Panel _tabMixedAndTables;
         private Panel _tabPhonetic;
-        private Panel _tabCangjieSimplex;
-        private Panel _tabGeneric;
-        private Panel _tabAppearance;
         private Panel _tabPhrases;
         private Panel _tabSnippets;
+        private Panel _tabAppearance;
         private Panel _tabAbout;
 
         private Button _btnOk;
         private Button _btnCancel;
         private Button _btnApply;
+        private Button _btnRestoreDefaults;
+        private Button _btnToggleSandbox;
+        private Label _lblApplyFeedback;
+        private System.Windows.Forms.Timer _applyFeedbackTimer;
+        private Panel _pnlSandboxDrawer;
+        private bool _sandboxDrawerExpanded;
         private bool _isDirty;
         private bool _suppressDirty;
+        private bool _suppressUnsavedClosePrompt;
 
         // General controls
         private CheckedListBox _chkModules;
@@ -65,16 +69,16 @@ namespace KeyKeyPreferences
         private ComboBox _cmbInitialMode;
         private Label _lblInitialModeCapsHint;
         private bool _initialModeCapsHintVisible;
-        private CheckBox _chkShiftToggle;
+        private ComboBox _cmbAlphaToggleKey;
         private CheckBox _chkShiftCommitRawAscii;
-        private CheckBox _chkCapsLockAlpha;
         private CheckBox _chkShiftSpaceFullWidth;
-        private bool _syncingShiftToggle;
         private CheckBox _chkCtrlBackslash;
         private CheckBox _chkSimplified;
         private ComboBox _cmbOneKeyTrigger;
         private ComboBox _cmbSimpToggleKey;
         private ComboBox _cmbRepeatCommitKey;
+        private Label _lblHotkeyCollisionNotice;
+        private bool _hotkeyCollisionVisible;
         private ComboBox _cmbReverseLookup;
         private ComboBox _cmbUiLang;
         private CheckBox _chkAssociatedPhrase;
@@ -110,12 +114,21 @@ namespace KeyKeyPreferences
         private ComboBox _cmbCantoPunctStyle;
         private CheckBox _chkCantoDynamicFreq;
         private CheckBox _chkCantoNumericTones;
+        private Label _lblCantoToneHint;
+        private bool _cantoToneHintVisible;
         private CheckBox _chkCantoShowPronunciation;
         private CheckBox _chkCantoEscClears;
         private CheckBox _chkCantoShiftUppercase;
         private CheckBox _chkCantoMoveCursor;
 
-        // Hanyu Pinyin controls
+        // Hanyu Pinyin & Bopomofo (Tab 3 segmented switcher) controls
+        private RadioButton _rbPhoneticPinyin;
+        private RadioButton _rbPhoneticSmartBpmf;
+        private RadioButton _rbPhoneticTradBpmf;
+        private GroupBox _grpPhoneticPinyin;
+        private GroupBox _grpPhoneticSmartBpmf;
+        private GroupBox _grpPhoneticTradBpmf;
+        private string _activePhoneticSubView = "Pinyin";
         private ComboBox _cmbPinyinSelKeys;
         private ComboBox _cmbPinyinSpaceMode;
         private ComboBox _cmbPinyinPunctStyle;
@@ -128,6 +141,7 @@ namespace KeyKeyPreferences
         private ComboBox _cmbBpmfLayout;
         private ComboBox _cmbTradBpmfLayout;
         private ComboBox _cmbSelKeys;
+        private ComboBox _cmbTradSelKeys;
         private NumericUpDown _numBufferSize;
         private CheckBox _chkSpaceShowsCand;
         private CheckBox _chkEscClears;
@@ -136,57 +150,57 @@ namespace KeyKeyPreferences
         private CheckBox _chkBopomofoCorrection;
         private CheckBox _chkTradAllowNonBig5;
 
-        // Cangjie & Simplex controls
-        private ComboBox _cmbCjGeneration;
-        private GroupBox _grpCj;
-        private GroupBox _grpSimplex;
-        private string _activeCjModuleId = "Generic-cj-cin";
-        private string _activeSimplexModuleId = "Generic-simplex-cin";
-        private CheckBox _chkCjCommitAtMax;
-        private CheckBox _chkCjDynamicFreq;
-        private CheckBox _chkCjAutoCompose;
-        private CheckBox _chkCjClearOnError;
-        private CheckBox _chkCjWildcard;
-        private CheckBox _chkCjShiftUppercase;
-        private ComboBox _cmbCjPunctStyle;
-        private ComboBox _cmbCjCharSet;
-        private CheckBox _chkSimplexDynamicFreq;
-        private CheckBox _chkSimplexSpaceFirst;
-        private CheckBox _chkSimplexAutoCompose;
-        private CheckBox _chkSimplexClearOnError;
-        private CheckBox _chkSimplexShiftUppercase;
-        private ComboBox _cmbSimplexPunctStyle;
-        private ComboBox _cmbSimplexCharSet;
-        private ComboBox _cmbBlendedCjGen;
-        private ComboBox _cmbBlendedSpaceMode;
-        private LinkLabel _lnkGeneralAssocEn;
-        private bool _loadingCjSimplex;
+        // Unified Tab 2: Mixed & Tables controls
+        private enum TableModuleKind
+        {
+            BlendedMixed,
+            Cangjie,
+            Quick,
+            CantoneseCin,
+            Stroke5,
+            CustomCin
+        }
 
-        // Generic tab controls (Screenshot 2)
         private ListBox _lstGenericModules;
         private Button _btnGenericImport;
         private Button _btnGenericRemove;
         private Label _lblGenericTitle;
         private Label _lblGenericSubtitle;
-        private GroupBox _grpGenBasic;
-        private NumericUpDown _numGenMaxLen;
-        private ComboBox _cmbGenPunctStyle;
-        private GroupBox _grpGenTyping;
-        private CheckBox _chkGenCommitAtMax;
-        private CheckBox _chkGenDynamicFreq;
-        private CheckBox _chkGenClearOnError;
-        private CheckBox _chkGenAutoCompose;
-        private CheckBox _chkGenSpaceFirst;
-        private CheckBox _chkGenShiftUppercase;
-        private GroupBox _grpGenWildcard;
-        private TextBox _txtGenMatchOne;
-        private TextBox _txtGenMatchMore;
+        private GroupBox _grpBlended;
+        private ComboBox _cmbBlendedCjGen;
+        private ComboBox _cmbBlendedSpaceMode;
+        private Label _lblBlendedGlobalStatus;
+        private LinkLabel _lnkGeneralAssocEn;
         private GroupBox _grpGenStroke5Numpad;
         private CheckBox _chkGenStroke5Uiojkl;
         private Label _lblGenStroke5UiojklHint;
         private CheckBox _chkGenStroke5Numpad;
         private Label _lblGenStroke5NumpadHint;
+        private GroupBox _grpGenBasic;
+        private Label _lblGenCharSet;
+        private ComboBox _cmbGenCharSet;
+        private Label _lblGenMaxLen;
+        private NumericUpDown _numGenMaxLen;
+        private ComboBox _cmbGenPunctStyle;
+        private ComboBox _cmbGenSpaceMode;
+        private GroupBox _grpGenTyping;
+        private RadioButton _rbGenComposeLive;
+        private RadioButton _rbGenComposeManual;
+        private CheckBox _chkGenClearOnError;
+        private CheckBox _chkGenDynamicFreq;
+        private CheckBox _chkGenCommitAtMax;
+        private CheckBox _chkGenWildcard;
+        private CheckBox _chkGenShiftUppercase;
+        private GroupBox _grpGenWildcard;
+        private TextBox _txtGenMatchOne;
+        private TextBox _txtGenMatchMore;
         private bool _stroke5NumpadVisible;
+        private bool _blendedGroupVisible;
+        private bool _genCharSetVisible;
+        private bool _genMaxLenVisible;
+        private bool _genCommitAtMaxVisible;
+        private bool _genWildcardCheckVisible;
+        private bool _genWildcardGroupVisible;
         private string _activeGenericModuleId;
         private bool _loadingGenericPane;
 
@@ -197,12 +211,9 @@ namespace KeyKeyPreferences
         private ComboBox _cmbHighlightColor;
         private ComboBox _cmbCandBgColor;
         private ComboBox _cmbCandTextColor;
-        private Panel _swatchHighlightColor;
-        private Panel _swatchCandBgColor;
-        private Panel _swatchCandTextColor;
-        private Button _btnHighlightCustomColor;
-        private Button _btnCandBgCustomColor;
-        private Button _btnCandTextCustomColor;
+        private ColorSwatchButton _swatchHighlightColor;
+        private ColorSwatchButton _swatchCandBgColor;
+        private ColorSwatchButton _swatchCandTextColor;
         private bool _suppressColorDialog;
         private string _prevHighlightColorKey = string.Empty;
         private string _prevCandBgColorKey = string.Empty;
@@ -218,6 +229,8 @@ namespace KeyKeyPreferences
 
         // Phrase editor controls
         private DataGridView _phraseGrid;
+        private Button _btnPhraseEdit;
+        private Button _btnPhraseDelete;
         private Label _lblPhraseScopeNote;
         private Label _lblPhraseStatus;
         private Label _lblPhraseCount;
@@ -232,6 +245,10 @@ namespace KeyKeyPreferences
         // Custom symbols & canned snippets controls
         private List<CannedCategoryEntry> _userCannedCategories = new List<CannedCategoryEntry>();
         private readonly List<CannedCategoryEntry> _builtInCannedCategories = new List<CannedCategoryEntry>();
+        private Label _lblSnippetLexiconWarning;
+        private bool _snippetLexiconWarningVisible;
+        private Label _lblSnippetReadOnlyInfo;
+        private bool _snippetReadOnlyInfoVisible;
         private ListBox _lstSnippetCategories;
         private TextBox _txtNewSnippetCategory;
         private CheckBox _chkSnippetButtonGrid;
@@ -327,9 +344,9 @@ namespace KeyKeyPreferences
                 {
                     SelectPage(_tabSnippets);
                 }
-                else if (openGenericTab && _tabGeneric != null)
+                else if (openGenericTab && _tabMixedAndTables != null)
                 {
-                    SelectPage(_tabGeneric);
+                    SelectPage(_tabMixedAndTables);
                 }
                 else if (openPhrasesTab && _tabPhrases != null)
                 {
@@ -504,7 +521,7 @@ namespace KeyKeyPreferences
             }
             else if (string.Equals(cmd, "OPEN:GENERIC", StringComparison.Ordinal))
             {
-                SelectPage(_tabGeneric);
+                SelectPage(_tabMixedAndTables);
             }
             else if (string.Equals(cmd, "OPEN:SNIPPETS", StringComparison.Ordinal))
             {
@@ -644,16 +661,18 @@ namespace KeyKeyPreferences
                 string id = allGeneric[i].ModuleId;
                 _genericDocs[id] = CinHelper.LoadOrCreateDefaultGenericPlist(_userDir, id);
             }
-            string cjKey = (!string.IsNullOrEmpty(_activeCjModuleId) && _genericDocs.ContainsKey(_activeCjModuleId))
-                ? _activeCjModuleId
-                : "Generic-cj-cin";
-            string simKey = (!string.IsNullOrEmpty(_activeSimplexModuleId) && _genericDocs.ContainsKey(_activeSimplexModuleId))
-                ? _activeSimplexModuleId
-                : "Generic-simplex-cin";
-            _cjDoc = _genericDocs[cjKey];
-            _simplexDoc = _genericDocs[simKey];
             _userCannedCategories = PlistStore.LoadUserCannedCategories(_userDir);
             _userCannedDirty = false;
+        }
+
+        internal bool ShouldPromptUnsavedChangesOnClose(CloseReason reason)
+        {
+            return _isDirty &&
+                   Visible &&
+                   !_testDpiScale.HasValue &&
+                   !WinFormsDpiHelper.IsOffScreenLayoutTestActive &&
+                   !_suppressUnsavedClosePrompt &&
+                   reason == CloseReason.UserClosing;
         }
 
         protected override void OnShown(EventArgs e)
@@ -674,6 +693,27 @@ namespace KeyKeyPreferences
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (ShouldPromptUnsavedChangesOnClose(e.CloseReason))
+            {
+                DialogResult choice = MessageBox.Show(
+                    this,
+                    T(
+                        "您有尚未儲存的偏好設定變更。關閉前要先儲存嗎？\n\n按「是」儲存並關閉，按「否」放棄變更並關閉，或按「取消」留在目前視窗。",
+                        "您有尚未保存的偏好设置更改。关闭前要先保存吗？\n\n按“是”保存并关闭，按“否”放弃更改并关闭，或按“取消”留在当前窗口。",
+                        "You have unsaved changes in Preferences. Save them before closing?\n\nClick Yes to save and close, No to discard and close, or Cancel to stay."),
+                    Text,
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+                if (choice == DialogResult.Cancel)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                if (choice == DialogResult.Yes)
+                {
+                    SaveSettings(false);
+                }
+            }
             AbortAndDetachUpdateOperation();
             base.OnFormClosing(e);
         }
@@ -683,6 +723,12 @@ namespace KeyKeyPreferences
             if (disposing)
             {
                 AbortAndDetachUpdateOperation();
+                if (_applyFeedbackTimer != null)
+                {
+                    _applyFeedbackTimer.Stop();
+                    _applyFeedbackTimer.Dispose();
+                    _applyFeedbackTimer = null;
+                }
             }
             base.Dispose(disposing);
             if (disposing)
@@ -831,7 +877,6 @@ namespace KeyKeyPreferences
             if (kind == 1) return RenderCalligraphyTileIcon(px, "粵", Color.FromArgb(147, 51, 234), Color.FromArgb(91, 33, 182));
             if (kind == 2) return RenderCalligraphyTileIcon(px, "注", Color.FromArgb(245, 158, 11), Color.FromArgb(180, 83, 9));
             if (kind == 3) return RenderCalligraphyTileIcon(px, "倉", Color.FromArgb(22, 163, 74), Color.FromArgb(21, 128, 61));
-            if (kind == 4) return RenderCalligraphyTileIcon(px, "泛", Color.FromArgb(100, 116, 139), Color.FromArgb(51, 65, 85));
             if (kind == 8) return RenderKeyKeyEmblemBitmap(px);
 
             var bmp = new Bitmap(px, px, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -1319,10 +1364,87 @@ namespace KeyKeyPreferences
             }
         }
 
+        private sealed class ColorSwatchButton : Control
+        {
+            private readonly Func<string> _getColorKey;
+            private readonly Func<string> _getAutoLabel;
+            private readonly Func<float> _getDpiScale;
+            private bool _hovered;
+
+            public ColorSwatchButton(Func<string> getColorKey, Func<string> getAutoLabel, Func<float> getDpiScale)
+            {
+                _getColorKey = getColorKey;
+                _getAutoLabel = getAutoLabel;
+                _getDpiScale = getDpiScale;
+                DoubleBuffered = true;
+                ResizeRedraw = true;
+                Cursor = Cursors.Hand;
+                TabStop = true;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+            protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+                {
+                    OnClick(EventArgs.Empty);
+                    e.Handled = true;
+                    return;
+                }
+                base.OnKeyDown(e);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                float dpi = _getDpiScale != null ? Math.Max(1f, Math.Min(3f, _getDpiScale())) : WinFormsDpiHelper.GetDpiScale(this);
+                var rect = new RectangleF(1f, 1f, Math.Max(2f, Width - 2.5f), Math.Max(2f, Height - 2.5f));
+                Color borderColor = Focused
+                    ? Color.FromArgb(59, 130, 246)
+                    : (_hovered ? Color.FromArgb(100, 116, 139) : Color.FromArgb(148, 163, 184));
+
+                string rawKey = _getColorKey != null ? _getColorKey() : string.Empty;
+                Color parsed;
+                bool hasExplicit = TryParseCandidateColorValue(rawKey, out parsed);
+                using (GraphicsPath path = CreateRoundedPath(rect, 4f * dpi))
+                {
+                    if (hasExplicit)
+                    {
+                        using (var br = new SolidBrush(parsed))
+                            g.FillPath(br, path);
+                    }
+                    else
+                    {
+                        using (var br = new SolidBrush(_hovered ? Color.FromArgb(241, 245, 249) : Color.FromArgb(248, 250, 252)))
+                            g.FillPath(br, path);
+                        string autoTxt = _getAutoLabel != null ? _getAutoLabel() : "Auto";
+                        using (var font = WinFormsDpiHelper.CreateFont("Microsoft JhengHei UI", 8.0f, dpi, FontStyle.Regular))
+                        {
+                            TextRenderer.DrawText(
+                                g,
+                                autoTxt,
+                                font,
+                                new Rectangle(2, 1, Math.Max(1, Width - 4), Math.Max(1, Height - 2)),
+                                Color.FromArgb(71, 85, 105),
+                                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                        }
+                    }
+                    using (var pen = new Pen(borderColor, Focused ? Math.Max(1.5f, 1.5f * dpi) : 1f))
+                        g.DrawPath(pen, path);
+                }
+            }
+        }
+
         private void SelectPage(Panel page)
         {
             if (page == null || page == _activePage) return;
-            if (_activePage == _tabGeneric)
+            if (_activePage == _tabMixedAndTables)
             {
                 CommitActiveGenericControlsToDoc();
             }
@@ -1348,13 +1470,9 @@ namespace KeyKeyPreferences
                     _toolbarButtons[i].Selected = isTarget;
                 }
             }
-            if (page == _tabGeneric)
+            if (page == _tabMixedAndTables)
             {
                 LoadSelectedGenericPane();
-            }
-            else if (page == _tabCangjieSimplex)
-            {
-                LoadCangjieSimplexControlsFromDocs();
             }
             else if (page == _tabPhrases)
             {
@@ -1380,7 +1498,7 @@ namespace KeyKeyPreferences
 
         private void MarkDirty()
         {
-            if (_suppressDirty || _loadingGenericPane || _loadingCjSimplex || _loadingSnippetPane || _populatingModules)
+            if (_suppressDirty || _loadingGenericPane || _loadingSnippetPane || _populatingModules)
             {
                 return;
             }
@@ -1388,6 +1506,11 @@ namespace KeyKeyPreferences
             if (_btnApply != null)
             {
                 _btnApply.Enabled = true;
+            }
+            if (_lblApplyFeedback != null && _lblApplyFeedback.Visible)
+            {
+                _lblApplyFeedback.Visible = false;
+                if (_applyFeedbackTimer != null) _applyFeedbackTimer.Stop();
             }
         }
 
@@ -1397,6 +1520,46 @@ namespace KeyKeyPreferences
             if (_btnApply != null)
             {
                 _btnApply.Enabled = false;
+            }
+        }
+
+        private void ShowApplyFeedbackPulse()
+        {
+            if (_lblApplyFeedback == null || _lblApplyFeedback.IsDisposed) return;
+            _lblApplyFeedback.Visible = true;
+            if (_applyFeedbackTimer == null)
+            {
+                _applyFeedbackTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+                _applyFeedbackTimer.Tick += (s, e) =>
+                {
+                    if (_applyFeedbackTimer != null) _applyFeedbackTimer.Stop();
+                    if (_lblApplyFeedback != null && !_lblApplyFeedback.IsDisposed)
+                    {
+                        _lblApplyFeedback.Visible = false;
+                    }
+                };
+            }
+            _applyFeedbackTimer.Stop();
+            _applyFeedbackTimer.Start();
+        }
+
+        private void ToggleSandboxDrawer(bool? forceExpanded = null)
+        {
+            bool next = forceExpanded.HasValue ? forceExpanded.Value : !_sandboxDrawerExpanded;
+            _sandboxDrawerExpanded = next;
+            if (_pnlSandboxDrawer != null && !_pnlSandboxDrawer.IsDisposed)
+            {
+                _pnlSandboxDrawer.Visible = next;
+            }
+            if (_btnToggleSandbox != null && !_btnToggleSandbox.IsDisposed)
+            {
+                _btnToggleSandbox.Text = next
+                    ? T("試打區 ▴", "试打区 ▴", "Sandbox ▴")
+                    : T("試打區 ▾", "试打区 ▾", "Sandbox ▾");
+            }
+            if (next && _txtLiveSandbox != null && !_txtLiveSandbox.IsDisposed && Visible && !WinFormsDpiHelper.IsOffScreenLayoutTestActive)
+            {
+                _txtLiveSandbox.Focus();
             }
         }
 
@@ -1412,8 +1575,10 @@ namespace KeyKeyPreferences
                 if (c == _txtNewPhrase || c == _txtNewReading || c == _txtPhraseFilter || c == _cmbPhraseReadingMode ||
                     c == _txtLiveSandbox || c == _txtNewSnippetCategory || c == _txtNewSnippetItem ||
                     c == _lstGenericModules || c == _lstSnippetCategories || c == _lstSnippetItems ||
-                    c == _cmbCjGeneration || c == _chkModules ||
-                    c == _cmbHighlightColor || c == _cmbCandBgColor || c == _cmbCandTextColor)
+                    c == _chkModules ||
+                    c == _cmbHighlightColor || c == _cmbCandBgColor || c == _cmbCandTextColor ||
+                    c == _rbPhoneticPinyin || c == _rbPhoneticSmartBpmf || c == _rbPhoneticTradBpmf ||
+                    c == _rbGenComposeLive || c == _rbGenComposeManual)
                 {
                     continue;
                 }
@@ -1464,7 +1629,7 @@ namespace KeyKeyPreferences
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 3,
+                RowCount = 4,
                 Margin = new Padding(0),
                 Padding = new Padding(0)
             });
@@ -1472,8 +1637,9 @@ namespace KeyKeyPreferences
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            // Authentic KeyKey top icon-toolbar strip (Per-Monitor DPI scaled)
+            // Authentic KeyKey 8-tab top icon-toolbar strip (Per-Monitor DPI scaled)
             int iconPx = Math.Max(32, Math.Min(64, S(32)));
             int stripH = S(76);
             _toolbarStrip = SuspendBox(new KeyKeyToolbarPanel
@@ -1486,7 +1652,7 @@ namespace KeyKeyPreferences
             var toolbarGrid = SuspendBox(new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 9,
+                ColumnCount = 8,
                 RowCount = 1,
                 BackColor = Color.Transparent,
                 Margin = new Padding(0),
@@ -1495,9 +1661,8 @@ namespace KeyKeyPreferences
 
             _tabGeneral = BuildGeneralTab();
             _tabCantonese = BuildCantoneseTab();
+            _tabMixedAndTables = BuildMixedAndTablesTab();
             _tabPhonetic = BuildPhoneticTab();
-            _tabCangjieSimplex = BuildCangjieSimplexTab();
-            _tabGeneric = BuildGenericTab();
             _tabPhrases = BuildPhrasesTab();
             _tabSnippets = BuildSnippetsTab();
             _tabAppearance = BuildAppearanceTab();
@@ -1507,12 +1672,11 @@ namespace KeyKeyPreferences
             {
                 Tuple.Create(0, T("一般", "常规", "General"), _tabGeneral),
                 Tuple.Create(1, T("智慧粵語", "智慧粤语", "Smart Cantonese"), _tabCantonese),
-                Tuple.Create(3, T("倉頡／速成", "仓颉／速成", "Cangjie"), _tabCangjieSimplex),
-                Tuple.Create(4, T("通用", "通用", "Generic"), _tabGeneric),
+                Tuple.Create(3, T("混合與碼表", "混合与码表", "Mixed & Tables"), _tabMixedAndTables),
                 Tuple.Create(2, T("拼音／注音", "拼音／注音", "Pinyin / Phonetic"), _tabPhonetic),
-                Tuple.Create(5, T("詞庫", "词库", "Phrases"), _tabPhrases),
-                Tuple.Create(6, T("符號", "符号", "Snippets"), _tabSnippets),
-                Tuple.Create(7, T("外觀", "外观", "Appearance"), _tabAppearance),
+                Tuple.Create(5, T("個人詞庫", "个人词库", "Phrases"), _tabPhrases),
+                Tuple.Create(6, T("符號常用", "符号常用", "Snippets"), _tabSnippets),
+                Tuple.Create(7, T("外觀與提示", "外观与提示", "Appearance"), _tabAppearance),
                 Tuple.Create(8, T("關於", "关于", "About"), _tabAbout)
             };
             using (Font tabMeasureFont = WinFormsDpiHelper.CreateFont("Microsoft JhengHei UI", 8.5f, _dpiScale, FontStyle.Bold))
@@ -1520,7 +1684,7 @@ namespace KeyKeyPreferences
                 for (int i = 0; i < navSpecs.Length; ++i)
                 {
                     Size tabSz = TextRenderer.MeasureText(navSpecs[i].Item2, tabMeasureFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                    float weight = Math.Max(S(52), tabSz.Width + S(12));
+                    float weight = Math.Max(S(56), tabSz.Width + S(14));
                     toolbarGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, weight));
                 }
             }
@@ -1561,6 +1725,55 @@ namespace KeyKeyPreferences
             root.Controls.Add(_toolbarStrip, 0, 0);
             root.Controls.Add(_pageHost, 0, 1);
 
+            // Global collapsible Live Typing Sandbox drawer (accessible from any tab)
+            _pnlSandboxDrawer = SuspendBox(new Panel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                BackColor = Color.FromArgb(244, 247, 251),
+                Padding = SPad(14, 6, 14, 6),
+                Visible = _sandboxDrawerExpanded
+            });
+            _pnlSandboxDrawer.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(216, 222, 232)))
+                    e.Graphics.DrawLine(pen, 0, 0, _pnlSandboxDrawer.Width, 0);
+            };
+            var sandboxLayout = SuspendBox(new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                ColumnCount = 1,
+                RowCount = 2,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+            sandboxLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            sandboxLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            sandboxLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            sandboxLayout.Controls.Add(new Label
+            {
+                Text = T("即時試打測試區（按 Win + Space 切換至 KeyKey，點「套用」後立即測試最新設定）", "实时试打测试区（按 Win + Space 切换至 KeyKey，点“应用”后立即测试最新设置）", "Live Typing Sandbox (Press Win + Space for KeyKey; click Apply to test changes immediately)"),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(0, 0, 0, 4)
+            }, 0, 0);
+            _txtLiveSandbox = new TextBox
+            {
+                Dock = DockStyle.Top,
+                Multiline = true,
+                AcceptsReturn = true,
+                ScrollBars = ScrollBars.Vertical,
+                Height = S(52),
+                Font = F(11f),
+                Text = string.Empty
+            };
+            sandboxLayout.Controls.Add(_txtLiveSandbox, 0, 1);
+            _pnlSandboxDrawer.Controls.Add(sandboxLayout);
+            root.Controls.Add(_pnlSandboxDrawer, 0, 2);
+
             var footerBorder = SuspendBox(new Panel
             {
                 Dock = DockStyle.Fill,
@@ -1574,17 +1787,78 @@ namespace KeyKeyPreferences
                     e.Graphics.DrawLine(pen, 0, 0, footerBorder.Width, 0);
             };
 
+            var footerGrid = SuspendBox(new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+            footerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            footerGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var leftBtnRow = SuspendBox(new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                AutoSize = true,
+                WrapContents = false,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+            _btnRestoreDefaults = new Button
+            {
+                Text = T("還原預設值...", "还原默认值...", "Restore Defaults..."),
+                UseMnemonic = false,
+                AutoSize = true,
+                MinimumSize = SSize(104, 30),
+                Padding = SPad(8, 2, 8, 2),
+                Margin = SPad(0, 0, 6, 0)
+            };
+            _btnRestoreDefaults.Click += (s, e) => ConfirmAndRestoreDefaults();
+
+            _btnToggleSandbox = new Button
+            {
+                Text = _sandboxDrawerExpanded
+                    ? T("試打區 ▴", "试打区 ▴", "Sandbox ▴")
+                    : T("試打區 ▾", "试打区 ▾", "Sandbox ▾"),
+                UseMnemonic = false,
+                AutoSize = true,
+                MinimumSize = SSize(84, 30),
+                Padding = SPad(8, 2, 8, 2),
+                Margin = new Padding(0)
+            };
+            _btnToggleSandbox.Click += (s, e) => ToggleSandboxDrawer();
+            leftBtnRow.Controls.Add(_btnRestoreDefaults);
+            leftBtnRow.Controls.Add(_btnToggleSandbox);
+            footerGrid.Controls.Add(leftBtnRow, 0, 0);
+
             var btnRow = SuspendBox(new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 FlowDirection = FlowDirection.RightToLeft,
                 AutoSize = true,
-                WrapContents = false
+                WrapContents = false,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
             });
 
-            _btnApply = new Button { Text = T("套用(&A)", "应用(&A)", "&Apply"), AutoSize = true, MinimumSize = SSize(92, 32), Padding = SPad(10, 2, 10, 2), Margin = SPad(6, 0, 0, 0), Enabled = false };
-            _btnCancel = new Button { Text = T("取消(&C)", "取消(&C)", "&Cancel"), AutoSize = true, MinimumSize = SSize(92, 32), Padding = SPad(10, 2, 10, 2), Margin = SPad(6, 0, 0, 0), DialogResult = DialogResult.Cancel };
-            _btnOk = new Button { Text = T("確定(&O)", "确定(&O)", "&OK"), AutoSize = true, MinimumSize = SSize(92, 32), Padding = SPad(10, 2, 10, 2), Margin = new Padding(0), DialogResult = DialogResult.OK };
+            _btnApply = new Button { Text = T("套用(&A)", "应用(&A)", "&Apply"), AutoSize = true, MinimumSize = SSize(84, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0), Enabled = false };
+            _btnCancel = new Button { Text = T("取消(&C)", "取消(&C)", "&Cancel"), AutoSize = true, MinimumSize = SSize(84, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0), DialogResult = DialogResult.Cancel };
+            _btnOk = new Button { Text = T("確定(&O)", "确定(&O)", "&OK"), AutoSize = true, MinimumSize = SSize(84, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0), DialogResult = DialogResult.OK };
+            _lblApplyFeedback = new Label
+            {
+                Text = T("✓ 已套用", "✓ 已应用", "✓ Applied"),
+                Font = F(9.0f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(22, 101, 52),
+                AutoSize = true,
+                UseMnemonic = false,
+                Visible = false,
+                Margin = SPad(0, 6, 4, 0)
+            };
 
             _btnApply.Click += (s, e) => SaveSettings(true);
             _btnOk.Click += (s, e) => { SaveSettings(false); Close(); };
@@ -1593,8 +1867,10 @@ namespace KeyKeyPreferences
             btnRow.Controls.Add(_btnApply);
             btnRow.Controls.Add(_btnCancel);
             btnRow.Controls.Add(_btnOk);
-            footerBorder.Controls.Add(btnRow);
-            root.Controls.Add(footerBorder, 0, 2);
+            btnRow.Controls.Add(_lblApplyFeedback);
+            footerGrid.Controls.Add(btnRow, 1, 0);
+            footerBorder.Controls.Add(footerGrid);
+            root.Controls.Add(footerBorder, 0, 3);
 
             AcceptButton = _btnOk;
             CancelButton = _btnCancel;
@@ -1616,13 +1892,14 @@ namespace KeyKeyPreferences
             {
                 Graphics g = measureGraphics ?? ownedGraphics;
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPrimaryIm, _dpiScale, 260, 440, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbUiLang, _dpiScale, 200, 360, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbAlphaToggleKey, _dpiScale, 260, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbInitialMode, _dpiScale, 200, 360, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbAssociatedPhraseMode, _dpiScale, 220, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbOneKeyTrigger, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSimpToggleKey, _dpiScale, 200, 360, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbRepeatCommitKey, _dpiScale, 200, 360, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbReverseLookup, _dpiScale, 260, 440, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbUiLang, _dpiScale, 200, 360, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCantoScheme, _dpiScale, 260, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCantoSelKeys, _dpiScale, 200, 340, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbCantoSpaceMode, _dpiScale, 240, 440, Font, g);
@@ -1630,22 +1907,20 @@ namespace KeyKeyPreferences
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPinyinSelKeys, _dpiScale, 200, 340, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPinyinSpaceMode, _dpiScale, 240, 440, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPinyinPunctStyle, _dpiScale, 240, 440, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbBpmfLayout, _dpiScale, 220, 380, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbTradBpmfLayout, _dpiScale, 220, 380, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbBpmfLayout, _dpiScale, 240, 420, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbTradBpmfLayout, _dpiScale, 240, 420, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbSelKeys, _dpiScale, 200, 340, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCjGeneration, _dpiScale, 260, 460, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCjPunctStyle, _dpiScale, 260, 440, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCjCharSet, _dpiScale, 280, 480, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexPunctStyle, _dpiScale, 260, 440, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbSimplexCharSet, _dpiScale, 280, 480, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbBlendedCjGen, _dpiScale, 220, 420, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbBlendedSpaceMode, _dpiScale, 240, 440, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbGenPunctStyle, _dpiScale, 240, 440, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandOrientation, _dpiScale, 240, 420, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbTheme, _dpiScale, 240, 420, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbHighlightColor, _dpiScale, 140, 230, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandBgColor, _dpiScale, 140, 230, Font, g);
-                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandTextColor, _dpiScale, 140, 230, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbTradSelKeys, _dpiScale, 200, 340, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbBlendedCjGen, _dpiScale, 220, 380, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbBlendedSpaceMode, _dpiScale, 220, 380, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbGenCharSet, _dpiScale, 240, 390, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbGenPunctStyle, _dpiScale, 220, 380, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbGenSpaceMode, _dpiScale, 220, 380, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandOrientation, _dpiScale, 175, 235, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbTheme, _dpiScale, 175, 235, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbHighlightColor, _dpiScale, 130, 185, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandBgColor, _dpiScale, 130, 185, Font, g);
+                WinFormsDpiHelper.FitComboBoxWidth(_cmbCandTextColor, _dpiScale, 130, 185, Font, g);
                 WinFormsDpiHelper.FitComboBoxWidth(_cmbPhraseReadingMode, _dpiScale, 96, 220, Font, g);
             }
             finally
@@ -1756,7 +2031,7 @@ namespace KeyKeyPreferences
 
             var grpBasic = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("基本設定", "基本设置", "Basic"),
+                Text = T("基本設定與語言", "基本设置与语言", "Basic && Language"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 4, 10, 6),
@@ -1776,11 +2051,58 @@ namespace KeyKeyPreferences
             _chkModules.Font = F(9.5f);
             FitModuleListExactRows();
             _chkModules.ItemCheck += OnModuleItemCheck;
-            AddRow(basicGrid, T("輸入法選單管理：", "输入法菜单管理：", "Module Management:"), _chkModules);
+            AddRow(basicGrid, T("輸入法選單管理：", "输入法菜单管理：", "Enabled Input Methods:"), _chkModules);
+
+            int nyNoteRow = basicGrid.RowCount++;
+            basicGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            basicGrid.Controls.Add(new Label
+            {
+                Text = T(
+                    "提示：「智慧粵語」預設使用新耶魯並支援整句輸入，因此單字碼表「新耶魯（單字碼表）」預設不勾選；需要時可於上方勾選啟用。",
+                    "提示：“智慧粤语”默认使用新耶鲁并支持整句输入，因此单字码表“新耶鲁（单字码表）”默认不勾选；需要时可在上方勾选启用。",
+                    "Tip: Smart Cantonese already uses NewYale with continuous sentences, so NewYale (Single-Char Table) is unchecked by default."),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(4, 0, 4, 4)
+            }, 1, nyNoteRow);
 
             _cmbPrimaryIm = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(280) };
             _cmbPrimaryIm.DisplayMember = "Value";
             AddRow(basicGrid, T("主要輸入法：", "主要输入法：", "Primary Input Method:"), _cmbPrimaryIm);
+
+            _cmbUiLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
+            _cmbUiLang.Items.AddRange(new object[]
+            {
+                new KeyValuePair<string, string>("zh-HK", "繁體中文"),
+                new KeyValuePair<string, string>("zh-CN", "简体中文"),
+                new KeyValuePair<string, string>("en", "English")
+            });
+            _cmbUiLang.DisplayMember = "Value";
+            AddRow(basicGrid, T("介面語言：", "界面语言：", "Interface Language:"), _cmbUiLang);
+
+            _cmbAlphaToggleKey = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(320) };
+            _cmbAlphaToggleKey.Items.AddRange(new object[]
+            {
+                new KeyValuePair<string, string>("", T("停用（使用 Windows 預設 Ctrl+Space / Win+Space）", "禁用（使用 Windows 默认 Ctrl+Space / Win+Space）", "Disabled (Windows Ctrl+Space / Win+Space)")),
+                new KeyValuePair<string, string>("Shift", T("按 Shift 鍵切換中／英文", "按 Shift 键切换中／英文", "Press Shift to toggle Chinese / English")),
+                new KeyValuePair<string, string>("CapsLock", T("按 Caps Lock 切換中／英文", "按 Caps Lock 切换中／英文", "Press Caps Lock to toggle Chinese / English"))
+            });
+            _cmbAlphaToggleKey.DisplayMember = "Value";
+            _cmbAlphaToggleKey.SelectedIndexChanged += (s, e) => RefreshAlphaToggleDependentStates();
+            AddRow(basicGrid, T("中／英切換鍵：", "中／英切换键：", "Chinese/EN Toggle:"), _cmbAlphaToggleKey);
+
+            _chkShiftCommitRawAscii = new CheckBox
+            {
+                Text = T("組字時按 Shift 直接送出已輸入英文字母", "组字时按 Shift 直接送出已输入英文字母", "Shift while composing outputs typed English"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(4, 0, 4, 4)
+            };
+            int shiftCommitRow = basicGrid.RowCount++;
+            basicGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            basicGrid.Controls.Add(_chkShiftCommitRawAscii, 1, shiftCommitRow);
 
             _cmbInitialMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
             _cmbInitialMode.Items.AddRange(new object[]
@@ -1813,105 +2135,27 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 2,
-                RowCount = 5,
-                Margin = SPad(0, 2, 0, 0)
+                RowCount = 2,
+                Margin = SPad(0, 2, 0, 2)
             });
             toggleGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             toggleGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            _chkShiftToggle = new CheckBox { Text = T("使用 Shift 鍵切換中／英文", "使用 Shift 键切换中／英文", "Shift toggles Chinese / English"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
-            _chkShiftCommitRawAscii = new CheckBox { Text = T("組字時按 Shift 送出已輸入英文字母", "组字时按 Shift 送出已输入英文字母", "Shift while composing outputs typed English"), AutoSize = true, Margin = SPad(18, 0, 2, 4) };
-            _chkCapsLockAlpha = new CheckBox { Text = T("使用 Caps Lock 切換中／英文", "使用 Caps Lock 切换中／英文", "Caps Lock toggles Chinese / English"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
-            _chkShiftToggle.CheckedChanged += (s, e) =>
-            {
-                if (_suppressDirty || _syncingShiftToggle) return;
-                _syncingShiftToggle = true;
-                try
-                {
-                    if (_chkShiftToggle.Checked && _chkCapsLockAlpha.Checked)
-                    {
-                        _chkCapsLockAlpha.Checked = false;
-                    }
-                    if (!_chkShiftToggle.Checked && _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked)
-                    {
-                        _chkShiftCommitRawAscii.Checked = false;
-                    }
-                }
-                finally
-                {
-                    _syncingShiftToggle = false;
-                }
-            };
-            _chkShiftCommitRawAscii.CheckedChanged += (s, e) =>
-            {
-                if (_suppressDirty || _syncingShiftToggle) return;
-                _syncingShiftToggle = true;
-                try
-                {
-                    if (_chkShiftCommitRawAscii.Checked)
-                    {
-                        if (_chkCapsLockAlpha.Checked)
-                        {
-                            _chkCapsLockAlpha.Checked = false;
-                        }
-                        if (!_chkShiftToggle.Checked)
-                        {
-                            _chkShiftToggle.Checked = true;
-                        }
-                    }
-                }
-                finally
-                {
-                    _syncingShiftToggle = false;
-                }
-            };
-            _chkCapsLockAlpha.CheckedChanged += (s, e) =>
-            {
-                RefreshInitialModeControlState();
-                if (_suppressDirty || _syncingShiftToggle) return;
-                _syncingShiftToggle = true;
-                try
-                {
-                    if (_chkCapsLockAlpha.Checked)
-                    {
-                        if (_chkShiftToggle.Checked)
-                        {
-                            _chkShiftToggle.Checked = false;
-                        }
-                        if (_chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked)
-                        {
-                            _chkShiftCommitRawAscii.Checked = false;
-                        }
-                    }
-                }
-                finally
-                {
-                    _syncingShiftToggle = false;
-                }
-            };
-            _chkShiftSpaceFullWidth = new CheckBox { Text = T("使用 Shift + 空白鍵切換全形／半形", "使用 Shift + 空格键切换全角／半角", "Shift + Space toggles Full / Half Width"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
-            _chkCtrlBackslash = new CheckBox { Text = T("使用 Ctrl + \\ 切換輸入法", "使用 Ctrl + \\ 切换输入法", "Ctrl + \\ switches Input Method"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
-            _chkShowNotify = new CheckBox { Text = T("切換模式時顯示提示視窗", "切换模式时显示提示窗口", "Show mode-switch notify window"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
-            _chkAssociatedPhrase = new CheckBox { Text = T("啟用聯想詞", "启用联想词", "Enable Associated Phrases"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
-            _chkAssociatedPhrase.CheckedChanged += (s, e) => RefreshAssociatedPhraseControlsState();
-            _chkSimplified = new CheckBox { Text = T("輸出簡體中文", "输出简体中文", "Output Simplified Chinese"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
+            _chkCtrlBackslash = new CheckBox { Text = T("使用 Ctrl + \\ 切換輸入法", "使用 Ctrl + \\ 切换输入法", "Ctrl + \\ switches Input Method"), AutoSize = true, UseMnemonic = false, Margin = SPad(2, 2, 8, 2) };
+            _chkSimplified = new CheckBox { Text = T("輸出簡體中文", "输出简体中文", "Output Simplified Chinese"), AutoSize = true, UseMnemonic = false, Margin = SPad(2, 2, 2, 2) };
+            _chkShiftSpaceFullWidth = new CheckBox { Text = T("使用 Shift + 空白鍵切換全形／半形", "使用 Shift + 空格键切换全角／半角", "Shift + Space toggles Full / Half Width"), AutoSize = true, UseMnemonic = false, Margin = SPad(2, 2, 2, 2) };
 
-            toggleGrid.Controls.Add(_chkShiftToggle, 0, 0);
-            toggleGrid.Controls.Add(_chkCapsLockAlpha, 1, 0);
-            toggleGrid.Controls.Add(_chkShiftCommitRawAscii, 0, 1);
-            toggleGrid.SetColumnSpan(_chkShiftCommitRawAscii, 2);
-            toggleGrid.Controls.Add(_chkShiftSpaceFullWidth, 0, 2);
+            toggleGrid.Controls.Add(_chkCtrlBackslash, 0, 0);
+            toggleGrid.Controls.Add(_chkSimplified, 1, 0);
+            toggleGrid.Controls.Add(_chkShiftSpaceFullWidth, 0, 1);
             toggleGrid.SetColumnSpan(_chkShiftSpaceFullWidth, 2);
-            toggleGrid.Controls.Add(_chkCtrlBackslash, 0, 3);
-            toggleGrid.Controls.Add(_chkShowNotify, 1, 3);
-            toggleGrid.Controls.Add(_chkAssociatedPhrase, 0, 4);
-            toggleGrid.Controls.Add(_chkSimplified, 1, 4);
             AddRow(basicGrid, null, toggleGrid);
+
+            _chkAssociatedPhrase = new CheckBox { Text = T("啟用聯想詞（打完一個字後自動提示後續常用詞）", "启用联想词（打完一个字后自动提示后续常用词）", "Enable Associated Phrases (suggest follow-up words)"), AutoSize = true, UseMnemonic = false };
+            _chkAssociatedPhrase.CheckedChanged += (s, e) => RefreshAssociatedPhraseControlsState();
+            AddRow(basicGrid, null, _chkAssociatedPhrase);
 
             _cmbAssociatedPhraseMode = CreateAssociatedPhraseModeCombo();
             AddRow(basicGrid, T("聯想詞庫模式：", "联想词库模式：", "Assoc. Phrase Mode:"), _cmbAssociatedPhraseMode);
@@ -1926,21 +2170,50 @@ namespace KeyKeyPreferences
                 basicGrid,
                 T("自訂聯想詞表：", "自定义联想词表：", "Custom Phrase Table:"),
                 BuildCustomAssociatedPhraseRow(out _btnImportCustomAssoc, out _btnClearCustomAssoc, out _lblCustomAssocStatus));
+            int assocHintRow = basicGrid.RowCount++;
+            basicGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            basicGrid.Controls.Add(new Label
+            {
+                Text = T(
+                    "支援 .txt / .tsv / .csv，每行格式：字頭<Tab>詞尾1,詞尾2（例如：我<Tab>們,國,家）",
+                    "支持 .txt / .tsv / .csv，每行格式：字头<Tab>词尾1,词尾2（例如：我<Tab>们,国,家）",
+                    "Supports .txt / .tsv / .csv, format: head<Tab>tail1,tail2 (e.g. 我<Tab>們,國,家)"),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(4, 0, 4, 4)
+            }, 1, assocHintRow);
 
             _chkEnableEnglishTranslation = new CheckBox
             {
                 Text = T(
-                    "啟用英譯中／粵候選（所有英文字母輸入法適用，不含注音）",
-                    "启用英译中／粤候选（所有英文字母输入法适用，不含注音）",
-                    "Enable English-to-Cantonese/Chinese translation (Latin-key IMEs; excludes Bopomofo)"),
+                    "啟用英譯中／粵候選（適用所有英文字母輸入法，不含注音）",
+                    "启用英译中／粤候选（适用所有英文字母输入法，不含注音）",
+                    "Enable English-to-Cantonese/Chinese translation (Latin IMEs)"),
                 AutoSize = true,
                 UseMnemonic = false
             };
+            _chkEnableEnglishTranslation.CheckedChanged += (s, e) => RefreshCustomEnglishTranslationControlsState();
             AddRow(basicGrid, null, _chkEnableEnglishTranslation);
             AddRow(
                 basicGrid,
                 T("自訂英譯詞表：", "自定义英译词表：", "Custom English Table:"),
                 BuildCustomEnglishTranslationRow(out _btnImportCustomEnglish, out _btnClearCustomEnglish, out _lblCustomEnglishStatus));
+            int enHintRow = basicGrid.RowCount++;
+            basicGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            basicGrid.Controls.Add(new Label
+            {
+                Text = T(
+                    "支援 .txt / .tsv / .csv，每行格式：英文<Tab>譯詞1,譯詞2（例如：meeting<Tab>開會,會議）",
+                    "支持 .txt / .tsv / .csv，每行格式：英文<Tab>译词1,译词2（例如：meeting<Tab>开会,会议）",
+                    "Supports .txt / .tsv / .csv, format: word<Tab>cand1,cand2 (e.g. meeting<Tab>開會,會議)"),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(4, 0, 4, 2)
+            }, 1, enHintRow);
 
             grpBasic.Controls.Add(basicGrid);
             stack.Controls.Add(grpBasic, 0, 1);
@@ -1965,7 +2238,7 @@ namespace KeyKeyPreferences
                 new KeyValuePair<string, string>("~", T("~ (波浪號)", "~ (波浪号)", "~ (Tilde)"))
             });
             _cmbOneKeyTrigger.DisplayMember = "Value";
-            AddRow(keyGrid, T("啟動一點通功能按鍵：", "启动一点通功能按键：", "Activate One-Key feature:"), _cmbOneKeyTrigger);
+            AddRow(keyGrid, T("快捷工具列觸發鍵（一點通）：", "快捷工具栏触发键（一点通）：", "Quick Tool Trigger (One-Key):"), _cmbOneKeyTrigger);
 
             _cmbSimpToggleKey = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
             _cmbSimpToggleKey.Items.Add(new KeyValuePair<string, string>("", T("（停用）", "（禁用）", "(Disabled)")));
@@ -1989,6 +2262,16 @@ namespace KeyKeyPreferences
                     string.Equals(simpKey, repKey, StringComparison.OrdinalIgnoreCase))
                 {
                     SelectComboByKey(_cmbRepeatCommitKey, "");
+                    ShowHotkeyCollisionNotice(
+                        T(
+                            "快捷鍵衝突：已自動停用「重複上一次輸入內容」原本的 Ctrl + Alt + " + simpKey.ToUpperInvariant() + "。",
+                            "快捷键冲突：已自动停用“重复上一次输入内容”原本的 Ctrl + Alt + " + simpKey.ToUpperInvariant() + "。",
+                            "Shortcut conflict: cleared Ctrl + Alt + " + simpKey.ToUpperInvariant() + " from \"Repeat last committed text\"."),
+                        true);
+                }
+                else
+                {
+                    ShowHotkeyCollisionNotice(string.Empty, false);
                 }
             };
             AddRow(keyGrid, T("切換繁／簡體中文輸出：", "切换繁／简体中文输出：", "Switch Traditional/Simplified Chinese:"), _cmbSimpToggleKey);
@@ -2012,12 +2295,36 @@ namespace KeyKeyPreferences
                 string repKey = SelectedComboKey(_cmbRepeatCommitKey, "");
                 string simpKey = SelectedComboKey(_cmbSimpToggleKey, "");
                 if (!string.IsNullOrEmpty(repKey) && !string.IsNullOrEmpty(simpKey) &&
-                    string.Equals(simpKey, repKey, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(repKey, simpKey, StringComparison.OrdinalIgnoreCase))
                 {
                     SelectComboByKey(_cmbSimpToggleKey, "");
+                    ShowHotkeyCollisionNotice(
+                        T(
+                            "快捷鍵衝突：已自動停用「切換繁／簡體中文輸出」原本的 Ctrl + Alt + " + repKey.ToUpperInvariant() + "。",
+                            "快捷键冲突：已自动停用“切换繁／简体中文输出”原本的 Ctrl + Alt + " + repKey.ToUpperInvariant() + "。",
+                            "Shortcut conflict: cleared Ctrl + Alt + " + repKey.ToUpperInvariant() + " from \"Switch Traditional/Simplified Chinese\"."),
+                        true);
+                }
+                else
+                {
+                    ShowHotkeyCollisionNotice(string.Empty, false);
                 }
             };
             AddRow(keyGrid, T("重複上一次輸入內容：", "重复上一次输入内容：", "Repeat last committed text:"), _cmbRepeatCommitKey);
+
+            _lblHotkeyCollisionNotice = new Label
+            {
+                Text = string.Empty,
+                ForeColor = Color.FromArgb(146, 64, 14),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(4, 0, 4, 4),
+                Visible = false
+            };
+            int collisionRow = keyGrid.RowCount++;
+            keyGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            keyGrid.Controls.Add(_lblHotkeyCollisionNotice, 1, collisionRow);
 
             _cmbReverseLookup = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(280) };
             _cmbReverseLookup.DisplayMember = "Value";
@@ -2026,30 +2333,54 @@ namespace KeyKeyPreferences
             AddRow(keyGrid, null, new Label
             {
                 Text = T(
-                    "註：「反查」於送出中文字後自動顯示字根／讀音提示；「一點通」按 ` 後可輸入 c倉頡／速成碼（支援 * / ? 萬用字元）、y粵拼／耶魯、p漢語拼音、b注音、u萬國碼或 =算式。",
-                    "注：“反查”在送出中文字后自动显示字根／读音提示；“一点通”按 ` 后可输入 c仓颉／速成码（支持 * / ? 通配符）、y粤拼／耶鲁、p汉语拼音、b注音、u统一码或 =算式。",
-                    "Note: Reverse Lookup shows a code/reading tooltip after committing Chinese; One-Key (`) accepts c<Cangjie/Quick> (* / ? wildcards), y<Cantonese>, p<Pinyin>, b<Bopomofo>, u<Hex>, or =<Math>."),
+                    "註：「反查」於送出中文字後自動顯示字根／讀音提示；「快捷工具列（一點通）」按觸發鍵後可輸入 c倉頡／速成碼（支援 * / ? 萬用字元）、y粵拼／耶魯、p漢語拼音、b注音、u萬國碼或 =算式。",
+                    "注：“反查”在送出中文字后自动显示字根／读音提示；“快捷工具栏（一点通）”按触发键后可输入 c仓颉／速成码（支持 * / ? 通配符）、y粤拼／耶鲁、p汉语拼音、b注音、u统一码或 =算式。",
+                    "Note: Reverse Lookup shows a code/reading tooltip after committing Chinese; Quick Tool (One-Key) accepts c<Cangjie/Quick> (* / ? wildcards), y<Cantonese>, p<Pinyin>, b<Bopomofo>, u<Hex>, or =<Math>."),
                 ForeColor = SystemColors.GrayText,
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill
             });
 
-            _cmbUiLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
-            _cmbUiLang.Items.AddRange(new object[]
-            {
-                new KeyValuePair<string, string>("zh-HK", "繁體中文"),
-                new KeyValuePair<string, string>("zh-CN", "简体中文"),
-                new KeyValuePair<string, string>("en", "English")
-            });
-            _cmbUiLang.DisplayMember = "Value";
-            AddRow(keyGrid, T("介面語言：", "界面语言：", "Interface Language:"), _cmbUiLang);
-
             grpKeys.Controls.Add(keyGrid);
             stack.Controls.Add(grpKeys, 0, 2);
 
             page.Controls.Add(stack);
             return page;
+        }
+
+        private void ShowHotkeyCollisionNotice(string message, bool visible)
+        {
+            _hotkeyCollisionVisible = visible && !string.IsNullOrEmpty(message);
+            if (_lblHotkeyCollisionNotice != null && !_lblHotkeyCollisionNotice.IsDisposed)
+            {
+                _lblHotkeyCollisionNotice.Text = _hotkeyCollisionVisible ? message : string.Empty;
+                _lblHotkeyCollisionNotice.Visible = _hotkeyCollisionVisible;
+            }
+        }
+
+        private void RefreshAlphaToggleDependentStates()
+        {
+            string mode = _cmbAlphaToggleKey != null ? SelectedComboKey(_cmbAlphaToggleKey, "") : "";
+            bool isShift = string.Equals(mode, "Shift", StringComparison.Ordinal);
+            if (_chkShiftCommitRawAscii != null)
+            {
+                _chkShiftCommitRawAscii.Enabled = isShift;
+                if (!isShift && _chkShiftCommitRawAscii.Checked)
+                {
+                    bool prevSup = _suppressDirty;
+                    _suppressDirty = true;
+                    try
+                    {
+                        _chkShiftCommitRawAscii.Checked = false;
+                    }
+                    finally
+                    {
+                        _suppressDirty = prevSup;
+                    }
+                }
+            }
+            RefreshInitialModeControlState();
         }
 
         private Panel BuildCantoneseTab()
@@ -2060,9 +2391,10 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 3
+                RowCount = 4
             });
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2074,7 +2406,7 @@ namespace KeyKeyPreferences
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
                 UseMnemonic = false,
-                Margin = SPad(4, 2, 4, 8)
+                Margin = SPad(4, 2, 4, 6)
             }, 0, 0);
 
             var grpScheme = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
@@ -2082,8 +2414,8 @@ namespace KeyKeyPreferences
                 Text = T("拼音方案", "拼音方案", "Romanization"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 10)
+                Padding = SPad(10, 4, 10, 8),
+                Margin = SPad(2, 0, 2, 8)
             });
             var schemeGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
             schemeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -2101,6 +2433,7 @@ namespace KeyKeyPreferences
             _cmbCantoScheme.DisplayMember = "Value";
             _cmbCantoScheme.SelectedIndexChanged += (s, e) =>
             {
+                RefreshCantoneseToneHint();
                 if (_suppressDirty || _autoFillingReading) return;
                 if (!_userEditedReading && _txtNewPhrase != null && !string.IsNullOrWhiteSpace(_txtNewPhrase.Text))
                 {
@@ -2111,8 +2444,9 @@ namespace KeyKeyPreferences
 
             _chkCantoFuzzy = new CheckBox
             {
-                Text = T("懶音容錯（n/l、ng/m、gw/g、-n/-ng、-t/-k）", "懒音容错（n/l、ng/m、gw/g、-n/-ng、-t/-k）", "Fuzzy Cantonese pronunciation (n/l, ng/m, gw/g)"),
-                AutoSize = true
+                Text = T("懶音容錯（n/l、ng/m、gw/g、-n/-ng、-t/-k）", "懒音容错（n/l、ng/m、gw/g、-n/-ng、-t/-k）", "Fuzzy Cantonese pronunciation (n/l, ng/m, gw/g, -n/-ng, -t/-k)"),
+                AutoSize = true,
+                UseMnemonic = false
             };
             AddRow(schemeGrid, null, _chkCantoFuzzy);
 
@@ -2140,7 +2474,7 @@ namespace KeyKeyPreferences
                 Text = T("輸入行為", "输入行为", "Typing"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
+                Padding = SPad(10, 4, 10, 8),
                 Margin = SPad(2, 0, 2, 6)
             });
             var typingGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
@@ -2149,30 +2483,64 @@ namespace KeyKeyPreferences
 
             _cmbCantoSelKeys = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
             _cmbCantoSelKeys.Items.AddRange(new object[] { "1234567890", "123456789", "12345678", "asdfghjkl;", "asdfghjkl", "asdfzxcvb" });
+            _cmbCantoSelKeys.SelectedIndexChanged += (s, e) => RefreshCantoneseToneHint();
             AddRow(typingGrid, T("選字按鍵：", "选字按键：", "Selection Keys:"), _cmbCantoSelKeys);
 
             _cmbCantoSpaceMode = CreateSpaceKeyModeCombo(true);
             AddRow(typingGrid, T("空白鍵功能：", "空格键功能：", "Space Key:"), _cmbCantoSpaceMode);
 
-            _numCantoBufferSize = new NumericUpDown { Minimum = 4, Maximum = 40, Value = 15, Width = S(92) };
-            AddRow(typingGrid, T("緩衝區字數：", "缓冲区字数：", "Buffer Length:"), _numCantoBufferSize);
+            var cantoBufFlow = SuspendBox(new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+            _numCantoBufferSize = new NumericUpDown { Minimum = 4, Maximum = 40, Value = 15, Width = S(84), Margin = SPad(0, 0, 8, 0) };
+            cantoBufFlow.Controls.Add(_numCantoBufferSize);
+            cantoBufFlow.Controls.Add(new Label
+            {
+                Text = T("（達上限自動送出前段）", "（达上限自动送出前段）", "(auto-commits front when full)"),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(0, 4, 0, 0)
+            });
+            AddRow(typingGrid, T("連續組字上限（字數）：", "连续组字上限（字数）：", "Max Sentence Buffer (chars):"), cantoBufFlow);
 
             _cmbCantoPunctStyle = CreatePunctuationStyleCombo(280);
             AddRow(typingGrid, T("標點符號樣式：", "标点符号样式：", "Punctuation Style:"), _cmbCantoPunctStyle);
 
             _chkCantoDynamicFreq = new CheckBox
             {
-                Text = T("依常用度自動排列同音候選字詞", "按常用频率自动排列同音候选字词", "Sort homophone candidates by usage frequency."),
-                AutoSize = true
+                Text = T("記憶常用候選字詞順序（常用優先）", "记忆常用候选字词顺序（常用优先）", "Remember frequently chosen candidates (most-used first)"),
+                AutoSize = true,
+                UseMnemonic = false
             };
             AddRow(typingGrid, null, _chkCantoDynamicFreq);
 
             _chkCantoNumericTones = new CheckBox
             {
-                Text = T("以數字鍵 1–6 輸入聲調（預設 1–9, 0 直接選字，v/x/q 標調）", "使用数字键 1–6 输入声调（默认 1–9, 0 直接选字，v/x/q 标调）", "Use 1–6 for tones (default: 1–9, 0 selects, v/x/q tones)."),
-                AutoSize = true
+                Text = T("以數字鍵 1–6 輸入聲調（新耶魯／耶魯預設可用 v/x/q 標調）", "使用数字键 1–6 输入声调（新耶鲁／耶鲁默认可用 v/x/q 标调）", "Use digits 1–6 for tones (NewYale/Yale also support v/x/q tones)"),
+                AutoSize = true,
+                UseMnemonic = false
             };
+            _chkCantoNumericTones.CheckedChanged += (s, e) => RefreshCantoneseToneHint();
             AddRow(typingGrid, null, _chkCantoNumericTones);
+
+            _lblCantoToneHint = new Label
+            {
+                Text = string.Empty,
+                ForeColor = Color.FromArgb(146, 64, 14),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(20, 0, 4, 4),
+                Visible = false
+            };
+            AddRow(typingGrid, null, _lblCantoToneHint);
 
             _chkCantoShowPronunciation = new CheckBox
             {
@@ -2182,20 +2550,97 @@ namespace KeyKeyPreferences
             };
             AddRow(typingGrid, null, _chkCantoShowPronunciation);
 
-            _chkCantoEscClears = new CheckBox { Text = T("按 Esc 清除整個組字區", "按 Esc 清除整个组字区", "Clear entire composing buffer with Esc."), AutoSize = true };
+            _chkCantoEscClears = new CheckBox { Text = T("按 Esc 清除整個組字區", "按 Esc 清除整个组字区", "Clear entire composing buffer with Esc."), AutoSize = true, UseMnemonic = false };
             AddRow(typingGrid, null, _chkCantoEscClears);
 
-            _chkCantoShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true };
+            _chkCantoShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true, UseMnemonic = false };
             AddRow(typingGrid, null, _chkCantoShiftUppercase);
 
-            _chkCantoMoveCursor = new CheckBox { Text = T("選字後自動將游標移至下一個字", "选字后自动将光标移至下一个字", "Move cursor forward after selecting a candidate."), AutoSize = true };
+            _chkCantoMoveCursor = new CheckBox
+            {
+                Text = T("修改句中字詞後，游標自動跳至下一個字", "修改句中字词后，光标自动跳至下一个字", "Move cursor to next word after editing mid-sentence"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
             AddRow(typingGrid, null, _chkCantoMoveCursor);
 
             grpTyping.Controls.Add(typingGrid);
             stack.Controls.Add(grpTyping, 0, 2);
 
+            stack.Controls.Add(new Label
+            {
+                Text = T(
+                    "小貼士：組字時可按 Tab 手動斷詞 · Shift+Enter 送出英文 · Ctrl+2/3/4 立即存成個人詞彙 · Delete 隱藏錯詞。",
+                    "小贴士：组字时可按 Tab 手动分词 · Shift+Enter 送出英文 · Ctrl+2/3/4 立即存成个人词汇 · Delete 隐藏错词。",
+                    "Tip: While composing, press Tab to split · Shift+Enter for raw English · Ctrl+2/3/4 to save a phrase · Delete to hide a candidate."),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(4, 2, 4, 2)
+            }, 0, 3);
+
             page.Controls.Add(stack);
             return page;
+        }
+
+        private void RefreshCantoneseToneHint()
+        {
+            if (_lblCantoToneHint == null || _lblCantoToneHint.IsDisposed) return;
+            bool tonesOn = _chkCantoNumericTones != null && _chkCantoNumericTones.Checked;
+            _cantoToneHintVisible = tonesOn;
+            if (!tonesOn)
+            {
+                _lblCantoToneHint.Visible = false;
+                return;
+            }
+            string selKeys = (_cmbCantoSelKeys != null && _cmbCantoSelKeys.SelectedItem != null)
+                ? _cmbCantoSelKeys.SelectedItem.ToString()
+                : "1234567890";
+            bool hasDigitOverlap = false;
+            for (int i = 0; i < selKeys.Length; ++i)
+            {
+                if (selKeys[i] >= '1' && selKeys[i] <= '6')
+                {
+                    hasDigitOverlap = true;
+                    break;
+                }
+            }
+            if (hasDigitOverlap)
+            {
+                _lblCantoToneHint.ForeColor = Color.FromArgb(146, 64, 14);
+                _lblCantoToneHint.Text = T(
+                    "提示：數字 1–6 將用於標調；選字請按 ↓ 或空白鍵展開清單，或將上方「選字按鍵」改為 asdfghjkl;。",
+                    "提示：数字 1–6 将用于标调；选字请按 ↓ 或空格键展开列表，或将上方“选字按键”改为 asdfghjkl;。",
+                    "Tip: Digits 1–6 now enter tones. Press ↓ or Space to select candidates, or switch Selection Keys above to asdfghjkl;.");
+            }
+            else
+            {
+                _lblCantoToneHint.ForeColor = Color.FromArgb(30, 64, 175);
+                _lblCantoToneHint.Text = T(
+                    "已使用字母選字鍵，數字鍵 1–6 可直接標調且不衝突。",
+                    "已使用字母选字键，数字键 1–6 可直接标调且不冲突。",
+                    "Letter selection keys active: digits 1–6 enter tones with zero conflict.");
+            }
+            _lblCantoToneHint.Visible = true;
+        }
+
+        private void SelectPhoneticSubView(string viewKey)
+        {
+            string norm = string.Equals(viewKey, "SmartBpmf", StringComparison.Ordinal)
+                ? "SmartBpmf"
+                : (string.Equals(viewKey, "TradBpmf", StringComparison.Ordinal) ? "TradBpmf" : "Pinyin");
+            _activePhoneticSubView = norm;
+            if (_rbPhoneticPinyin != null && _rbPhoneticPinyin.Checked != (norm == "Pinyin"))
+                _rbPhoneticPinyin.Checked = (norm == "Pinyin");
+            if (_rbPhoneticSmartBpmf != null && _rbPhoneticSmartBpmf.Checked != (norm == "SmartBpmf"))
+                _rbPhoneticSmartBpmf.Checked = (norm == "SmartBpmf");
+            if (_rbPhoneticTradBpmf != null && _rbPhoneticTradBpmf.Checked != (norm == "TradBpmf"))
+                _rbPhoneticTradBpmf.Checked = (norm == "TradBpmf");
+
+            if (_grpPhoneticPinyin != null) _grpPhoneticPinyin.Visible = (norm == "Pinyin");
+            if (_grpPhoneticSmartBpmf != null) _grpPhoneticSmartBpmf.Visible = (norm == "SmartBpmf");
+            if (_grpPhoneticTradBpmf != null) _grpPhoneticTradBpmf.Visible = (norm == "TradBpmf");
         }
 
         private Panel BuildPhoneticTab()
@@ -2206,9 +2651,10 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 4
+                RowCount = 5
             });
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2221,16 +2667,68 @@ namespace KeyKeyPreferences
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
                 UseMnemonic = false,
-                Margin = SPad(4, 2, 4, 8)
+                Margin = SPad(4, 2, 4, 6)
             }, 0, 0);
 
-            var grpPinyin = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            // Top 3-engine segmented view switcher (clean single-engine scope, zero scroll clipping, never marks dirty)
+            var switcherBar = SuspendBox(new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                Margin = SPad(2, 0, 2, 8),
+                Padding = new Padding(0)
+            });
+            _rbPhoneticPinyin = new RadioButton
+            {
+                Appearance = Appearance.Button,
+                Text = T("漢語拼音（普通話繁體）", "汉语拼音（普通话繁体）", "Hanyu Pinyin"),
+                AutoSize = true,
+                MinimumSize = SSize(128, 30),
+                Padding = SPad(10, 2, 10, 2),
+                Margin = SPad(0, 0, 6, 2),
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            _rbPhoneticSmartBpmf = new RadioButton
+            {
+                Appearance = Appearance.Button,
+                Text = T("好打注音（智慧整句）", "好打注音（智能整句）", "Smart Phonetic"),
+                AutoSize = true,
+                MinimumSize = SSize(128, 30),
+                Padding = SPad(10, 2, 10, 2),
+                Margin = SPad(0, 0, 6, 2),
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            _rbPhoneticTradBpmf = new RadioButton
+            {
+                Appearance = Appearance.Button,
+                Text = T("傳統注音（逐字選字）", "传统注音（逐字选字）", "Traditional Phonetic"),
+                AutoSize = true,
+                MinimumSize = SSize(128, 30),
+                Padding = SPad(10, 2, 10, 2),
+                Margin = new Padding(0),
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            _rbPhoneticPinyin.CheckedChanged += (s, e) => { if (_rbPhoneticPinyin.Checked) SelectPhoneticSubView("Pinyin"); };
+            _rbPhoneticSmartBpmf.CheckedChanged += (s, e) => { if (_rbPhoneticSmartBpmf.Checked) SelectPhoneticSubView("SmartBpmf"); };
+            _rbPhoneticTradBpmf.CheckedChanged += (s, e) => { if (_rbPhoneticTradBpmf.Checked) SelectPhoneticSubView("TradBpmf"); };
+            switcherBar.Controls.Add(_rbPhoneticPinyin);
+            switcherBar.Controls.Add(_rbPhoneticSmartBpmf);
+            switcherBar.Controls.Add(_rbPhoneticTradBpmf);
+            stack.Controls.Add(switcherBar, 0, 1);
+
+            // Sub-view 1: Hanyu Pinyin
+            _grpPhoneticPinyin = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
                 Text = T("漢語拼音（普通話繁體）", "汉语拼音（普通话繁体）", "Hanyu Pinyin (Traditional)"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 10)
+                Margin = SPad(2, 0, 2, 6)
             });
             var pinyinGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
             pinyinGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -2256,7 +2754,7 @@ namespace KeyKeyPreferences
 
             _chkPinyinDynamicFreq = new CheckBox
             {
-                Text = T("記憶常用詞彙順序（動態詞頻）", "记忆常用词汇顺序（动态词频）", "Remember frequently selected words (dynamic frequency)."),
+                Text = T("記憶常用候選字詞順序（常用優先）", "记忆常用候选字词顺序（常用优先）", "Remember frequently chosen candidates (most-used first)"),
                 AutoSize = true,
                 UseMnemonic = false
             };
@@ -2278,369 +2776,135 @@ namespace KeyKeyPreferences
             };
             AddRow(pinyinGrid, null, _chkPinyinShiftUppercase);
 
-            grpPinyin.Controls.Add(pinyinGrid);
-            stack.Controls.Add(grpPinyin, 0, 1);
+            _grpPhoneticPinyin.Controls.Add(pinyinGrid);
+            stack.Controls.Add(_grpPhoneticPinyin, 0, 2);
 
-            var grpLayout = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            // Sub-view 2: Smart Phonetic (好打注音)
+            _grpPhoneticSmartBpmf = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("注音鍵盤與選字", "注音键盘与选字", "Bopomofo Keyboard && Selection"),
+                Text = T("好打注音設定（智慧整句）", "好打注音设置（智能整句）", "Smart Phonetic Settings"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 10)
+                Margin = SPad(2, 0, 2, 6),
+                Visible = false
             });
-            var layoutGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
-            layoutGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            layoutGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            var smartGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
+            smartGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            smartGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-            _cmbBpmfLayout = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
+            _cmbBpmfLayout = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(260) };
             _cmbBpmfLayout.Items.AddRange(new object[]
             {
                 new KeyValuePair<string, string>("Standard", T("標準鍵盤 (Standard)", "标准键盘 (Standard)", "Standard")),
                 new KeyValuePair<string, string>("ETen", T("倚天鍵盤 (ETen)", "倚天键盘 (ETen)", "ETen")),
                 new KeyValuePair<string, string>("Hsu", T("許氏鍵盤 (Hsu)", "许氏键盘 (Hsu)", "Hsu")),
                 new KeyValuePair<string, string>("ETen26", T("倚天 26 鍵 (ETen26)", "倚天 26 键 (ETen26)", "ETen 26")),
-                new KeyValuePair<string, string>("HanyuPinyin", T("漢語拼音 (Hanyu Pinyin)", "汉语拼音 (Hanyu Pinyin)", "Hanyu Pinyin"))
+                new KeyValuePair<string, string>("HanyuPinyin", T("漢語拼音鍵位（注音輸出）", "汉语拼音键位（注音输出）", "Hanyu Pinyin Keys (Bopomofo)"))
             });
             _cmbBpmfLayout.DisplayMember = "Value";
-            AddRow(layoutGrid, T("好打注音鍵盤排列：", "好打注音键盘排列：", "Smart Phonetic Layout:"), _cmbBpmfLayout);
+            AddRow(smartGrid, T("注音鍵盤排列：", "注音键盘排列：", "Bopomofo Layout:"), _cmbBpmfLayout);
 
-            _cmbTradBpmfLayout = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
+            _cmbSelKeys = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
+            _cmbSelKeys.Items.AddRange(new object[] { "123456789", "1234567890", "12345678", "asdfghjkl;", "asdfghjkl", "asdfzxcvb" });
+            AddRow(smartGrid, T("選字按鍵：", "选字按键：", "Selection Keys:"), _cmbSelKeys);
+
+            var smartBufFlow = SuspendBox(new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            });
+            _numBufferSize = new NumericUpDown { Minimum = 4, Maximum = 40, Value = 15, Width = S(84), Margin = SPad(0, 0, 8, 0) };
+            smartBufFlow.Controls.Add(_numBufferSize);
+            smartBufFlow.Controls.Add(new Label
+            {
+                Text = T("（達上限自動送出前段）", "（达上限自动送出前段）", "(auto-commits front when full)"),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(0, 4, 0, 0)
+            });
+            AddRow(smartGrid, T("連續組字上限（字數）：", "连续组字上限（字数）：", "Max Sentence Buffer (chars):"), smartBufFlow);
+
+            _chkSpaceShowsCand = new CheckBox
+            {
+                Text = T("按空白鍵開啟候選字視窗（未勾選時空白鍵輸入第一聲）", "按空格键打开候选字窗口（未勾选时空格键输入第一声）", "Space opens candidate list (unchecked: Space enters 1st tone)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(smartGrid, null, _chkSpaceShowsCand);
+
+            _chkEscClears = new CheckBox { Text = T("按 Esc 清除整個組字區", "按 Esc 清除整个组字区", "Clear entire composing buffer with Esc."), AutoSize = true, UseMnemonic = false };
+            AddRow(smartGrid, null, _chkEscClears);
+
+            _chkShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true, UseMnemonic = false };
+            AddRow(smartGrid, null, _chkShiftUppercase);
+
+            _chkMoveCursor = new CheckBox
+            {
+                Text = T("修改句中字詞後，游標自動跳至下一個字", "修改句中字词后，光标自动跳至下一个字", "Move cursor to next word after editing mid-sentence"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(smartGrid, null, _chkMoveCursor);
+
+            _chkBopomofoCorrection = new CheckBox
+            {
+                Text = T("啟用注音偏誤自動修正（自動容錯相近聲韻鍵位）", "启用注音偏误自动修正（自动容错相近声韵键位）", "Enable Bopomofo typo auto-correction (near-key slips)"),
+                AutoSize = true,
+                UseMnemonic = false
+            };
+            AddRow(smartGrid, null, _chkBopomofoCorrection);
+
+            _grpPhoneticSmartBpmf.Controls.Add(smartGrid);
+            stack.Controls.Add(_grpPhoneticSmartBpmf, 0, 3);
+
+            // Sub-view 3: Traditional Phonetic (傳統注音 — strictly its own real controls!)
+            _grpPhoneticTradBpmf = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            {
+                Text = T("傳統注音設定（逐字選字）", "传统注音设置（逐字选字）", "Traditional Phonetic Settings"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Padding = SPad(10, 6, 10, 10),
+                Margin = SPad(2, 0, 2, 6),
+                Visible = false
+            });
+            var tradGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
+            tradGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tradGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            _cmbTradBpmfLayout = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(260) };
             _cmbTradBpmfLayout.Items.AddRange(new object[]
             {
                 new KeyValuePair<string, string>("Standard", T("標準鍵盤 (Standard)", "标准键盘 (Standard)", "Standard")),
                 new KeyValuePair<string, string>("ETen", T("倚天鍵盤 (ETen)", "倚天键盘 (ETen)", "ETen")),
                 new KeyValuePair<string, string>("Hsu", T("許氏鍵盤 (Hsu)", "许氏键盘 (Hsu)", "Hsu")),
                 new KeyValuePair<string, string>("ETen26", T("倚天 26 鍵 (ETen26)", "倚天 26 键 (ETen26)", "ETen 26")),
-                new KeyValuePair<string, string>("HanyuPinyin", T("漢語拼音 (Hanyu Pinyin)", "汉语拼音 (Hanyu Pinyin)", "Hanyu Pinyin"))
+                new KeyValuePair<string, string>("HanyuPinyin", T("漢語拼音鍵位（注音輸出）", "汉语拼音键位（注音输出）", "Hanyu Pinyin Keys (Bopomofo)"))
             });
             _cmbTradBpmfLayout.DisplayMember = "Value";
-            AddRow(layoutGrid, T("傳統注音鍵盤排列：", "传统注音键盘排列：", "Traditional Phonetic Layout:"), _cmbTradBpmfLayout);
+            AddRow(tradGrid, T("注音鍵盤排列：", "注音键盘排列：", "Bopomofo Layout:"), _cmbTradBpmfLayout);
 
-            _cmbSelKeys = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
-            _cmbSelKeys.Items.AddRange(new object[] { "123456789", "1234567890", "12345678", "asdfghjkl;", "asdfghjkl", "asdfzxcvb" });
-            AddRow(layoutGrid, T("選字按鍵：", "选字按键：", "Selection Keys:"), _cmbSelKeys);
+            _cmbTradSelKeys = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(220) };
+            _cmbTradSelKeys.Items.AddRange(new object[] { "123456789", "1234567890", "12345678", "asdfghjkl;", "asdfghjkl", "asdfzxcvb" });
+            AddRow(tradGrid, T("選字按鍵：", "选字按键：", "Selection Keys:"), _cmbTradSelKeys);
 
-            _numBufferSize = new NumericUpDown { Minimum = 4, Maximum = 40, Value = 15, Width = S(92) };
-            AddRow(layoutGrid, T("緩衝區字數：", "缓冲区字数：", "Buffer Length:"), _numBufferSize);
-
-            grpLayout.Controls.Add(layoutGrid);
-            stack.Controls.Add(grpLayout, 0, 2);
-
-            var grpTyping = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            _chkTradAllowNonBig5 = new CheckBox
             {
-                Text = T("注音輸入行為", "注音输入行为", "Bopomofo Typing"),
-                Dock = DockStyle.Top,
+                Text = T("允許輸出非 Big5 字集文字（全部 Unicode，預設開啟）", "允许输出非 Big5 字符集文字（全部 Unicode，默认开启）", "Allow non-Big5 characters (All Unicode, default ON)"),
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 6)
-            });
-            var typingGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
-            typingGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            typingGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-
-            _chkSpaceShowsCand = new CheckBox { Text = T("按空白鍵顯示候選字", "按空格键显示候选字", "Use Space to open candidate list."), AutoSize = true };
-            AddRow(typingGrid, null, _chkSpaceShowsCand);
-
-            _chkEscClears = new CheckBox { Text = T("按 Esc 清除整個組字區", "按 Esc 清除整个组字区", "Clear entire composing buffer with Esc."), AutoSize = true };
-            AddRow(typingGrid, null, _chkEscClears);
-
-            _chkShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true };
-            AddRow(typingGrid, null, _chkShiftUppercase);
-
-            _chkMoveCursor = new CheckBox { Text = T("選字後自動將游標移至下一個字", "选字后自动将光标移至下一个字", "Move cursor forward after selecting a candidate."), AutoSize = true };
-            AddRow(typingGrid, null, _chkMoveCursor);
-
-            _chkBopomofoCorrection = new CheckBox { Text = T("啟用注音偏誤自動修正", "启用注音偏误自动修正", "Enable Bopomofo typo auto-correction."), AutoSize = true };
-            AddRow(typingGrid, null, _chkBopomofoCorrection);
-
-            _chkTradAllowNonBig5 = new CheckBox { Text = T("傳統注音允許輸出非 Big5 字集文字", "传统注音允许输出非 Big5 字符集文字", "Traditional Phonetic allows non-Big5 characters."), AutoSize = true };
-            AddRow(typingGrid, null, _chkTradAllowNonBig5);
-
-            grpTyping.Controls.Add(typingGrid);
-            stack.Controls.Add(grpTyping, 0, 3);
-
-            page.Controls.Add(stack);
-            return page;
-        }
-
-        private Panel BuildCangjieSimplexTab()
-        {
-            var page = SuspendBox(new Panel { AutoScroll = true, Padding = SPad(8, 4, 8, 8) });
-            var stack = SuspendBox(new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                ColumnCount = 1,
-                RowCount = 7
-            });
-            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-            stack.Controls.Add(new Label
-            {
-                Text = T("倉頡與速成設定", "仓颉与速成设置", "Cangjie & Quick Settings"),
-                Font = F(11.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59),
-                AutoSize = true,
-                UseMnemonic = false,
-                Margin = SPad(4, 2, 4, 8)
-            }, 0, 0);
-
-            var genBar = SuspendBox(new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                ColumnCount = 2,
-                RowCount = 1,
-                Margin = SPad(4, 0, 4, 8)
-            });
-            genBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            genBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            genBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _cmbCjGeneration = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(320) };
-            _cmbCjGeneration.Items.AddRange(new object[]
-            {
-                new KeyValuePair<string, string>("3", T("經典三代（倉頡三代／速成三代）", "经典三代（仓颉三代／速成三代）", "Classic Gen 3 (Cangjie 3 / Quick 3)")),
-                new KeyValuePair<string, string>("5", T("香港五代（倉頡五代／速成五代）", "香港五代（仓颉五代／速成五代）", "Hong Kong Gen 5 (Cangjie 5 / Quick 5)"))
-            });
-            _cmbCjGeneration.DisplayMember = "Value";
-            _cmbCjGeneration.SelectedIndexChanged += (s, e) =>
-            {
-                if (_suppressDirty || _loadingCjSimplex) return;
-                RebindCangjieSimplexGeneration(SelectedComboKey(_cmbCjGeneration, "3"));
+                UseMnemonic = false
             };
-            AddRow(genBar, T("設定目標版本：", "设置目标版本：", "Configure Generation:"), _cmbCjGeneration);
-            stack.Controls.Add(genBar, 0, 1);
+            AddRow(tradGrid, null, _chkTradAllowNonBig5);
 
-            _grpCj = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
-            {
-                Text = T("倉頡三代（經典 KeyKey）", "仓颉三代（经典 KeyKey）", "Cangjie 3 (Classic KeyKey)"),
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 10)
-            });
-            var cjGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
-            cjGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            cjGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            _grpPhoneticTradBpmf.Controls.Add(tradGrid);
+            stack.Controls.Add(_grpPhoneticTradBpmf, 0, 4);
 
-            _chkCjCommitAtMax = new CheckBox { Text = T("打到字根最大長度時立刻組字", "打到字根最大长度时立刻组字", "Commit at maximum radical length."), AutoSize = true };
-            _chkCjCommitAtMax.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorCangjieBoolOption("ShouldCommitAtMaximumRadicalLength", _chkCjCommitAtMax.Checked);
-            };
-            AddRow(cjGrid, null, _chkCjCommitAtMax);
-
-            _chkCjDynamicFreq = new CheckBox { Text = T("常用候選字置頂", "常用候选字置顶", "Put recently chosen candidates in front."), AutoSize = true };
-            _chkCjDynamicFreq.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorCangjieBoolOption("UseDynamicFrequency", _chkCjDynamicFreq.Checked);
-            };
-            AddRow(cjGrid, null, _chkCjDynamicFreq);
-
-            _chkCjClearOnError = new CheckBox { Text = T("組字錯誤時清除字根", "组字错误时清除字根", "Clear reading buffer on composition error."), AutoSize = true };
-            _chkCjClearOnError.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                if (_chkCjClearOnError.Checked && _chkCjAutoCompose.Checked) _chkCjAutoCompose.Checked = false;
-                MirrorCangjieBoolOption("ClearReadingBufferAtCompositionError", _chkCjClearOnError.Checked);
-            };
-            AddRow(cjGrid, null, _chkCjClearOnError);
-
-            _chkCjAutoCompose = new CheckBox { Text = T("打字時同時組字", "打字时同时组字", "Auto compose on typing."), AutoSize = true };
-            _chkCjAutoCompose.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                if (_chkCjAutoCompose.Checked && _chkCjClearOnError.Checked) _chkCjClearOnError.Checked = false;
-                MirrorCangjieBoolOption("ComposeWhileTyping", _chkCjAutoCompose.Checked);
-            };
-            AddRow(cjGrid, null, _chkCjAutoCompose);
-
-            AddRow(cjGrid, null, new Label
-            {
-                Text = T("註：「組字錯誤時清除字根」與「打字時同時組字」不可同時勾選。", "注：“组字错误时清除字根”与“打字时同时组字”不可同时勾选。", "Note: \"Clear reading buffer on error\" and \"Auto compose\" cannot be enabled together."),
-                ForeColor = SystemColors.GrayText,
-                AutoSize = true,
-                UseMnemonic = false,
-                Dock = DockStyle.Fill
-            });
-
-            _chkCjWildcard = new CheckBox { Text = T("啟用萬用字元 (* / ?)", "启用通配符 (* / ?)", "Match wildcard (* / ?)"), AutoSize = true };
-            _chkCjWildcard.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorCangjieStringOption("MatchOneChar", _chkCjWildcard.Checked ? "?" : string.Empty);
-                MirrorCangjieStringOption("MatchZeroOrMoreChar", _chkCjWildcard.Checked ? "*" : string.Empty);
-            };
-            AddRow(cjGrid, null, _chkCjWildcard);
-
-            _chkCjShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true };
-            _chkCjShiftUppercase.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorCangjieBoolOption("ShiftKeyAlwaysCommitUppercaseCharacters", _chkCjShiftUppercase.Checked);
-            };
-            AddRow(cjGrid, null, _chkCjShiftUppercase);
-
-            _cmbCjPunctStyle = CreatePunctuationStyleCombo(280);
-            _cmbCjPunctStyle.SelectedIndexChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorCangjieStringOption("UseOverrideTable", EffectivePunctuationStyleKey(_cmbCjPunctStyle));
-            };
-            AddRow(cjGrid, T("標點符號樣式：", "标点符号样式：", "Punctuation Style:"), _cmbCjPunctStyle);
-
-            _cmbCjCharSet = CreateCharacterSetCombo(300);
-            _cmbCjCharSet.SelectedIndexChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorCangjieStringOption("UseCharactersSupportedByEncoding", EffectiveCharacterSetKey(_cmbCjCharSet));
-            };
-            AddRow(cjGrid, T("輸出字元集範圍：", "输出字符集范围：", "Character Set:"), _cmbCjCharSet);
-
-            _grpCj.Controls.Add(cjGrid);
-            stack.Controls.Add(_grpCj, 0, 2);
-
-            _grpSimplex = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
-            {
-                Text = T("速成三代（經典 KeyKey）", "速成三代（经典 KeyKey）", "Quick 3 (Classic KeyKey)"),
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 10)
-            });
-            var simGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
-            simGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            simGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-
-            _chkSimplexDynamicFreq = new CheckBox { Text = T("常用候選字置頂", "常用候选字置顶", "Put recently chosen candidates in front."), AutoSize = true };
-            _chkSimplexDynamicFreq.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorSimplexBoolOption("UseDynamicFrequency", _chkSimplexDynamicFreq.Checked);
-            };
-            AddRow(simGrid, null, _chkSimplexDynamicFreq);
-
-            _chkSimplexSpaceFirst = new CheckBox { Text = T("空白鍵選第一字，第一選字鍵選第二字", "空白键选第一字，第一选字键选第二字", "Use Space as first candidate selection key."), AutoSize = true };
-            _chkSimplexSpaceFirst.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorSimplexBoolOption("UseSpaceAsFirstCandidateSelectionKey", _chkSimplexSpaceFirst.Checked);
-            };
-            AddRow(simGrid, null, _chkSimplexSpaceFirst);
-
-            _chkSimplexClearOnError = new CheckBox { Text = T("組字錯誤時清除字根", "组字错误时清除字根", "Clear reading buffer on composition error."), AutoSize = true };
-            _chkSimplexClearOnError.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                if (_chkSimplexClearOnError.Checked && _chkSimplexAutoCompose.Checked) _chkSimplexAutoCompose.Checked = false;
-                MirrorSimplexBoolOption("ClearReadingBufferAtCompositionError", _chkSimplexClearOnError.Checked);
-            };
-            AddRow(simGrid, null, _chkSimplexClearOnError);
-
-            _chkSimplexAutoCompose = new CheckBox { Text = T("打字時同時組字", "打字时同时组字", "Auto compose on typing."), AutoSize = true };
-            _chkSimplexAutoCompose.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                if (_chkSimplexAutoCompose.Checked && _chkSimplexClearOnError.Checked) _chkSimplexClearOnError.Checked = false;
-                MirrorSimplexBoolOption("ComposeWhileTyping", _chkSimplexAutoCompose.Checked);
-            };
-            AddRow(simGrid, null, _chkSimplexAutoCompose);
-
-            AddRow(simGrid, null, new Label
-            {
-                Text = T("註：「組字錯誤時清除字根」與「打字時同時組字」不可同時勾選。", "注：“组字错误时清除字根”与“打字时同时组字”不可同时勾选。", "Note: \"Clear reading buffer on error\" and \"Auto compose\" cannot be enabled together."),
-                ForeColor = SystemColors.GrayText,
-                AutoSize = true,
-                UseMnemonic = false,
-                Dock = DockStyle.Fill
-            });
-
-            _chkSimplexShiftUppercase = new CheckBox { Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."), AutoSize = true };
-            _chkSimplexShiftUppercase.CheckedChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorSimplexBoolOption("ShiftKeyAlwaysCommitUppercaseCharacters", _chkSimplexShiftUppercase.Checked);
-            };
-            AddRow(simGrid, null, _chkSimplexShiftUppercase);
-
-            _cmbSimplexPunctStyle = CreatePunctuationStyleCombo(280);
-            _cmbSimplexPunctStyle.SelectedIndexChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorSimplexStringOption("UseOverrideTable", EffectivePunctuationStyleKey(_cmbSimplexPunctStyle));
-            };
-            AddRow(simGrid, T("標點符號樣式：", "标点符号样式：", "Punctuation Style:"), _cmbSimplexPunctStyle);
-
-            _cmbSimplexCharSet = CreateCharacterSetCombo(300);
-            _cmbSimplexCharSet.SelectedIndexChanged += (s, e) =>
-            {
-                if (_loadingCjSimplex) return;
-                MirrorSimplexStringOption("UseCharactersSupportedByEncoding", EffectiveCharacterSetKey(_cmbSimplexCharSet));
-            };
-            AddRow(simGrid, T("輸出字元集範圍：", "输出字符集范围：", "Character Set:"), _cmbSimplexCharSet);
-
-            _grpSimplex.Controls.Add(simGrid);
-            stack.Controls.Add(_grpSimplex, 0, 3);
-
-            var grpBlended = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
-            {
-                Text = T("混合輸入（倉頡＋粵語＋英譯）", "混合输入（仓颉＋粤语＋英译）", "Mixed Input (Cangjie + Cantonese + EN)"),
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(2, 0, 2, 10)
-            });
-            var blendedGrid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
-            blendedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            blendedGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-
-            _cmbBlendedCjGen = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(260) };
-            _cmbBlendedCjGen.Items.AddRange(new object[]
-            {
-                new KeyValuePair<string, string>("3", T("三代優先（預設，同時支援三代＋五代字碼）", "三代优先（默认，同时支持三代＋五代字码）", "Cangjie 3 Priority (Default, CJ3 + CJ5 Dual-Code)")),
-                new KeyValuePair<string, string>("5", T("五代優先（香港字形，同時支援五代＋三代字碼）", "五代优先（香港字形，同时支持五代＋三代字码）", "Cangjie 5 Priority (HK, CJ5 + CJ3 Dual-Code)"))
-            });
-            _cmbBlendedCjGen.DisplayMember = "Value";
-            AddRow(blendedGrid, T("混合輸入倉頡字碼：", "混合输入仓颉字码：", "Mixed Cangjie Table:"), _cmbBlendedCjGen);
-
-            _cmbBlendedSpaceMode = CreateSpaceKeyModeCombo(false);
-            AddRow(blendedGrid, T("空白鍵功能：", "空格键功能：", "Space Key:"), _cmbBlendedSpaceMode);
-
-            grpBlended.Controls.Add(blendedGrid);
-            stack.Controls.Add(grpBlended, 0, 4);
-
-            _lnkGeneralAssocEn = new LinkLabel
-            {
-                Text = T("在「一般」分頁設定聯想詞與英譯選項 →", "在“常规”分页设置联想词与英译选项 →", "Configure Associated Phrases & English Translation in General →"),
-                AutoSize = true,
-                UseMnemonic = false,
-                Dock = DockStyle.Fill,
-                Margin = SPad(4, 2, 4, 2)
-            };
-            _lnkGeneralAssocEn.LinkClicked += (s, e) => SelectPage(_tabGeneral);
-            stack.Controls.Add(_lnkGeneralAssocEn, 0, 5);
-
-            var lnkGeneric = new LinkLabel
-            {
-                Text = T("在「通用」分頁管理五筆畫與自訂 .cin 表格 →", "在“通用”分页管理五笔画与自定义 .cin 码表 →", "Configure 5-Stroke & custom .cin tables in Generic →"),
-                AutoSize = true,
-                UseMnemonic = false,
-                Dock = DockStyle.Fill,
-                Margin = SPad(4, 2, 4, 4)
-            };
-            lnkGeneric.LinkClicked += (s, e) => SelectPage(_tabGeneric);
-            stack.Controls.Add(lnkGeneric, 0, 6);
-
+            SelectPhoneticSubView(_activePhoneticSubView);
             page.Controls.Add(stack);
             return page;
         }
@@ -2898,11 +3162,12 @@ namespace KeyKeyPreferences
 
         private void RefreshCustomEnglishTranslationControlsState()
         {
+            bool enOn = _chkEnableEnglishTranslation != null && _chkEnableEnglishTranslation.Checked;
             bool hasCustom = _pendingCustomEnglishWordCount > 0 && !string.IsNullOrEmpty(_pendingCustomEnglishText);
             bool canClear = hasCustom || _customEnglishHasFileOnDisk;
 
-            if (_btnImportCustomEnglish != null) _btnImportCustomEnglish.Enabled = true;
-            if (_btnClearCustomEnglish != null) _btnClearCustomEnglish.Enabled = canClear;
+            if (_btnImportCustomEnglish != null) _btnImportCustomEnglish.Enabled = enOn;
+            if (_btnClearCustomEnglish != null) _btnClearCustomEnglish.Enabled = enOn && canClear;
 
             string statusText;
             if (hasCustom)
@@ -3025,7 +3290,7 @@ namespace KeyKeyPreferences
             cmb.DisplayMember = "Value";
             cmb.SelectedIndexChanged += (s, e) =>
             {
-                if (_suppressDirty || _loadingCjSimplex || _loadingGenericPane || cmb.SelectedIndex < 0) return;
+                if (_suppressDirty || _loadingGenericPane || cmb.SelectedIndex < 0) return;
                 cmb.Tag = null;
             };
             cmb.SizeChanged += (s, e) =>
@@ -3039,19 +3304,19 @@ namespace KeyKeyPreferences
             return cmb;
         }
 
-        private ComboBox CreateCharacterSetCombo(int initialWidthBase = 300)
+        private ComboBox CreateCharacterSetCombo(int initialWidthBase = 280)
         {
             var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(initialWidthBase) };
             cmb.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("BIG5-HKSCS", T("常用字集（Big5 + 香港 HKSCS，隱藏生僻字，預設）", "常用字符集（Big5 + 香港 HKSCS，隐藏生僻字，默认）", "Big5 + Hong Kong HKSCS (Hide Rare Ext-A/B+, Default)")),
+                new KeyValuePair<string, string>("BIG5-HKSCS", T("常用字集（Big5 + 香港 HKSCS，預設）", "常用字符集（Big5 + 香港 HKSCS，默认）", "Big5 + HK HKSCS (Hide Rare, Default)")),
                 new KeyValuePair<string, string>("", T("全部 Unicode 字元", "全部 Unicode 字符", "All Unicode Characters")),
                 new KeyValuePair<string, string>("BIG-5", T("僅傳統 Big5 字集", "仅传统 Big5 字符集", "Traditional Big5 Only"))
             });
             cmb.DisplayMember = "Value";
             cmb.SelectedIndexChanged += (s, e) =>
             {
-                if (_suppressDirty || _loadingCjSimplex || cmb.SelectedIndex < 0) return;
+                if (_suppressDirty || _loadingGenericPane || cmb.SelectedIndex < 0) return;
                 cmb.Tag = null;
             };
             cmb.SizeChanged += (s, e) =>
@@ -3065,7 +3330,25 @@ namespace KeyKeyPreferences
             return cmb;
         }
 
-        private Panel BuildGenericTab()
+        private static TableModuleKind GetTableModuleKind(string moduleId)
+        {
+            if (string.Equals(moduleId, "BlendedMixed", StringComparison.OrdinalIgnoreCase))
+                return TableModuleKind.BlendedMixed;
+            if (string.Equals(moduleId, "Generic-cj-cin", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(moduleId, "Generic-cj5-hk-cin", StringComparison.OrdinalIgnoreCase))
+                return TableModuleKind.Cangjie;
+            if (string.Equals(moduleId, "Generic-simplex-cin", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(moduleId, "Generic-simplex5-hk-cin", StringComparison.OrdinalIgnoreCase))
+                return TableModuleKind.Quick;
+            if (string.Equals(moduleId, "Generic-NewYale-cin", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(moduleId, "Generic-Relaxhk-cin", StringComparison.OrdinalIgnoreCase))
+                return TableModuleKind.CantoneseCin;
+            if (string.Equals(moduleId, "Generic-stroke5-cin", StringComparison.OrdinalIgnoreCase))
+                return TableModuleKind.Stroke5;
+            return TableModuleKind.CustomCin;
+        }
+
+        private Panel BuildMixedAndTablesTab()
         {
             var page = SuspendBox(new Panel());
 
@@ -3074,26 +3357,26 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
                 RowCount = 2,
-                Padding = SPad(12)
+                Padding = SPad(10, 4, 10, 6)
             });
-            outer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, WinFormsDpiHelper.ScaleF(248f, _dpiScale)));
+            outer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, WinFormsDpiHelper.ScaleF(228f, _dpiScale)));
             outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
             var header = new Label
             {
-                Text = T("通用輸入法設定", "通用输入法设置", "Generic Input Methods' Settings"),
+                Text = T("混合輸入與碼表設定", "混合输入与码表设置", "Mixed Input & Table Settings"),
                 Font = F(11.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
                 UseMnemonic = false,
-                Margin = SPad(0, 0, 0, 10)
+                Margin = SPad(0, 0, 0, 6)
             };
             outer.SetColumnSpan(header, 2);
             outer.Controls.Add(header, 0, 0);
 
-            // Left pane: module list + Import / Remove buttons
+            // Left pane: canonical v1.2.1 ordered Mixed + built-in .cin + custom .cin list + Import / Remove
             var leftPanel = SuspendBox(new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -3124,18 +3407,22 @@ namespace KeyKeyPreferences
             _btnGenericImport = new Button
             {
                 Text = T("匯入 .cin...", "导入 .cin...", "Import .cin..."),
+                UseMnemonic = false,
                 AutoSize = true,
-                MinimumSize = SSize(102, 30),
-                Padding = SPad(6, 2, 6, 2)
+                MinimumSize = SSize(98, 28),
+                Padding = SPad(6, 2, 6, 2),
+                Margin = SPad(0, 0, 6, 0)
             };
             _btnGenericImport.Click += (s, e) => InstallCinDialog();
 
             _btnGenericRemove = new Button
             {
                 Text = T("移除", "移除", "Remove"),
+                UseMnemonic = false,
                 AutoSize = true,
-                MinimumSize = SSize(76, 30),
-                Padding = SPad(6, 2, 6, 2)
+                MinimumSize = SSize(72, 28),
+                Padding = SPad(6, 2, 6, 2),
+                Margin = new Padding(0)
             };
             _btnGenericRemove.Click += (s, e) => RemoveSelectedGenericCinDialog();
 
@@ -3144,7 +3431,7 @@ namespace KeyKeyPreferences
             leftPanel.Controls.Add(leftButtons, 0, 1);
             outer.Controls.Add(leftPanel, 0, 1);
 
-            // Right pane: per-module Generic settings matching Screenshot 2
+            // Right pane: contextual detail pane driven by TableModuleKind
             var rightScroll = SuspendBox(new Panel
             {
                 Dock = DockStyle.Fill,
@@ -3156,15 +3443,13 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 6
+                RowCount = 7
             });
             rightPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int r = 0; r < 7; ++r)
+            {
+                rightPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            }
 
             _lblGenericTitle = new Label
             {
@@ -3188,13 +3473,88 @@ namespace KeyKeyPreferences
             };
             rightPanel.Controls.Add(_lblGenericSubtitle, 0, 1);
 
-            // Contextual Group (visible only for Generic-stroke5-cin): Right-hand UIOJKL & G6 One-Handed Numpad Mode
+            // Contextual Group A (BlendedMixed only)
+            _grpBlended = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            {
+                Text = T("混合輸入設定", "混合输入设置", "Mixed Input Settings"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Padding = SPad(10, 6, 10, 10),
+                Margin = SPad(0, 0, 0, 8),
+                Visible = false
+            });
+            var blendedLayout = SuspendBox(new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 6
+            });
+            blendedLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 6; ++r) blendedLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            blendedLayout.Controls.Add(new Label
+            {
+                Text = T("混合輸入倉頡字碼：", "混合输入仓颉字码：", "Mixed Cangjie Table:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            }, 0, 0);
+            _cmbBlendedCjGen = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(320), Margin = SPad(2, 2, 2, 6) };
+            _cmbBlendedCjGen.Items.AddRange(new object[]
+            {
+                new KeyValuePair<string, string>("3", T("三代優先（預設，支援三代＋五代字碼）", "三代优先（默认，支持三代＋五代字码）", "Cangjie 3 Priority (Default, CJ3 + CJ5)")),
+                new KeyValuePair<string, string>("5", T("五代優先（香港字形，支援五代＋三代字碼）", "五代优先（香港字形，支持五代＋三代字码）", "Cangjie 5 Priority (HK, CJ5 + CJ3)"))
+            });
+            _cmbBlendedCjGen.DisplayMember = "Value";
+            _cmbBlendedCjGen.SelectedIndexChanged += OnGenericOptionChanged;
+            blendedLayout.Controls.Add(_cmbBlendedCjGen, 0, 1);
+
+            blendedLayout.Controls.Add(new Label
+            {
+                Text = T("空白鍵功能：", "空格键功能：", "Space Key:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            }, 0, 2);
+            _cmbBlendedSpaceMode = CreateSpaceKeyModeCombo(false);
+            _cmbBlendedSpaceMode.Margin = SPad(2, 2, 2, 8);
+            _cmbBlendedSpaceMode.SelectedIndexChanged += OnGenericOptionChanged;
+            blendedLayout.Controls.Add(_cmbBlendedSpaceMode, 0, 3);
+
+            _lblBlendedGlobalStatus = new Label
+            {
+                Text = string.Empty,
+                ForeColor = Color.FromArgb(71, 85, 105),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(2, 2, 2, 4)
+            };
+            blendedLayout.Controls.Add(_lblBlendedGlobalStatus, 0, 4);
+
+            _lnkGeneralAssocEn = new LinkLabel
+            {
+                Text = T("在「一般」分頁調整聯想詞與英譯設定 →", "在“常规”分页调整联想词与英译设置 →", "Configure Associated Phrases & English Translation in General →"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(2, 2, 2, 2)
+            };
+            _lnkGeneralAssocEn.LinkClicked += (s, e) => SelectPage(_tabGeneral);
+            blendedLayout.Controls.Add(_lnkGeneralAssocEn, 0, 5);
+
+            _grpBlended.Controls.Add(blendedLayout);
+            rightPanel.Controls.Add(_grpBlended, 0, 2);
+
+            // Contextual Group B (visible only for Generic-stroke5-cin): Right-hand UIOJKL & G6 One-Handed Numpad Mode
             _grpGenStroke5Numpad = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
                 Text = T("五筆畫鍵位與小鍵盤模式", "五笔画键位与小键盘模式", "5-Stroke Keymap && Numpad Options"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
+                Padding = SPad(10, 6, 10, 8),
                 Margin = SPad(0, 0, 0, 8),
                 Visible = false
             });
@@ -3207,14 +3567,13 @@ namespace KeyKeyPreferences
                 RowCount = 4
             });
             stroke5NumpadLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int r = 0; r < 4; ++r) stroke5NumpadLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
             _chkGenStroke5Uiojkl = new CheckBox
             {
-                Text = T("右側字母鍵改用 UIOJKL 模式（六碼／T5 筆畫）", "右侧字母键改用 UIOJKL 模式（六码／T5 笔画）", "Use UIOJKL right-hand layout (G6 / T5 style)"),
+                Text = T("右側字母鍵改用 UIOJKL 模式（六碼／T5）", "右侧字母键改用 UIOJKL 模式（六码／T5）", "Use UIOJKL right-hand layout (G6 / T5)"),
                 AutoSize = true,
+                UseMnemonic = false,
                 Margin = SPad(2, 3, 2, 2)
             };
             _chkGenStroke5Uiojkl.CheckedChanged += OnGenericOptionChanged;
@@ -3232,8 +3591,9 @@ namespace KeyKeyPreferences
             };
             _chkGenStroke5Numpad = new CheckBox
             {
-                Text = T("啟用數字小鍵盤單手筆畫（需開啟 NumLock）", "启用数字小键盘单手笔画（需开启 NumLock）", "Enable one-handed Numpad strokes (NumLock on)"),
+                Text = T("啟用數字小鍵盤單手筆畫（需開啟 NumLock）", "启用数字小键盘单手笔画（需开启 NumLock）", "One-handed Numpad strokes (NumLock on)"),
                 AutoSize = true,
+                UseMnemonic = false,
                 Margin = SPad(2, 3, 2, 3)
             };
             _chkGenStroke5Numpad.CheckedChanged += OnGenericOptionChanged;
@@ -3254,50 +3614,77 @@ namespace KeyKeyPreferences
             stroke5NumpadLayout.Controls.Add(_chkGenStroke5Numpad, 0, 2);
             stroke5NumpadLayout.Controls.Add(_lblGenStroke5NumpadHint, 0, 3);
             _grpGenStroke5Numpad.Controls.Add(stroke5NumpadLayout);
-            rightPanel.Controls.Add(_grpGenStroke5Numpad, 0, 2);
+            rightPanel.Controls.Add(_grpGenStroke5Numpad, 0, 3);
 
-            // Group 1: Basic
+            // Contextual Group C: Table & Character Set (all .cin modules)
             _grpGenBasic = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("一般設定", "基本设置", "Basic"),
+                Text = T("碼表與字元集", "码表与字符集", "Table && Character Set"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
+                Padding = SPad(10, 6, 10, 8),
                 Margin = SPad(0, 0, 0, 8)
             });
             var basicLayout = SuspendBox(new TableLayoutPanel
             {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1,
-                RowCount = 3
-            });
-            basicLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            basicLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            basicLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            basicLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-            var maxLenRow = SuspendBox(new TableLayoutPanel
-            {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 2,
-                Margin = new Padding(0)
+                ColumnCount = 1,
+                RowCount = 8
             });
-            maxLenRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            maxLenRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            basicLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 8; ++r) basicLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _lblGenCharSet = new Label
+            {
+                Text = T("輸出字元集範圍：", "输出字符集范围：", "Character Set:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Anchor = AnchorStyles.Left | AnchorStyles.Top,
+                Margin = SPad(2, 2, 2, 2)
+            };
+            basicLayout.Controls.Add(_lblGenCharSet, 0, 0);
+            _cmbGenCharSet = CreateCharacterSetCombo(280);
+            _cmbGenCharSet.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            _cmbGenCharSet.Margin = SPad(2, 2, 2, 4);
+            _cmbGenCharSet.SelectedIndexChanged += OnGenericOptionChanged;
+            basicLayout.Controls.Add(_cmbGenCharSet, 0, 1);
+
+            _lblGenMaxLen = new Label
+            {
+                Text = T("最大字碼長度：", "最大字码长度：", "Maximum code length:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Anchor = AnchorStyles.Left | AnchorStyles.Top,
+                Margin = SPad(2, 4, 2, 2)
+            };
+            basicLayout.Controls.Add(_lblGenMaxLen, 0, 2);
             _numGenMaxLen = new NumericUpDown
             {
                 Minimum = 1,
                 Maximum = 100,
                 Value = 20,
-                Width = S(80)
+                Width = S(80),
+                Anchor = AnchorStyles.Left | AnchorStyles.Top,
+                Margin = SPad(2, 2, 2, 4)
             };
             _numGenMaxLen.ValueChanged += OnGenericOptionChanged;
-            AddRow(maxLenRow, T("字根組合最大長度：", "字根组合最大长度：", "Maximum radical length:"), _numGenMaxLen);
-            basicLayout.Controls.Add(maxLenRow, 0, 0);
+            basicLayout.Controls.Add(_numGenMaxLen, 0, 3);
+
+            basicLayout.Controls.Add(new Label
+            {
+                Text = T("空白鍵功能：", "空格键功能：", "Space Key:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Anchor = AnchorStyles.Left | AnchorStyles.Top,
+                Margin = SPad(2, 4, 2, 2)
+            }, 0, 4);
+            _cmbGenSpaceMode = CreateSpaceKeyModeCombo(false);
+            _cmbGenSpaceMode.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            _cmbGenSpaceMode.Margin = SPad(2, 2, 2, 4);
+            _cmbGenSpaceMode.SelectedIndexChanged += OnGenericOptionChanged;
+            basicLayout.Controls.Add(_cmbGenSpaceMode, 0, 5);
 
             basicLayout.Controls.Add(new Label
             {
@@ -3305,25 +3692,24 @@ namespace KeyKeyPreferences
                 AutoSize = true,
                 UseMnemonic = false,
                 Anchor = AnchorStyles.Left | AnchorStyles.Top,
-                Margin = SPad(4, 6, 4, 2)
-            }, 0, 1);
-
+                Margin = SPad(2, 4, 2, 2)
+            }, 0, 6);
             _cmbGenPunctStyle = CreatePunctuationStyleCombo(260);
             _cmbGenPunctStyle.Anchor = AnchorStyles.Left | AnchorStyles.Top;
-            _cmbGenPunctStyle.Margin = SPad(4, 2, 4, 5);
+            _cmbGenPunctStyle.Margin = SPad(2, 2, 2, 4);
             _cmbGenPunctStyle.SelectedIndexChanged += OnGenericOptionChanged;
-            basicLayout.Controls.Add(_cmbGenPunctStyle, 0, 2);
+            basicLayout.Controls.Add(_cmbGenPunctStyle, 0, 7);
 
             _grpGenBasic.Controls.Add(basicLayout);
-            rightPanel.Controls.Add(_grpGenBasic, 0, 3);
+            rightPanel.Controls.Add(_grpGenBasic, 0, 4);
 
-            // Group 2: When Typing
+            // Contextual Group D: Typing & Composing (plain-language 2-way radio choice; zero apology prose)
             _grpGenTyping = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("打字功能", "打字功能", "When Typing"),
+                Text = T("打字與組字方式", "打字与组字方式", "Typing && Composing"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
+                Padding = SPad(10, 6, 10, 8),
                 Margin = SPad(0, 0, 0, 8)
             });
             var typingLayout = SuspendBox(new TableLayoutPanel
@@ -3331,101 +3717,109 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 7
+                RowCount = 8
             });
             typingLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _chkGenCommitAtMax = new CheckBox
+            for (int r = 0; r < 8; ++r) typingLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            typingLayout.Controls.Add(new Label
             {
-                Text = T("打到字根最大長度時立刻組字", "打到字根最大长度时立刻组字", "Should commit at maximum radical length."),
+                Text = T("組字顯示方式：", "组字显示方式：", "Compose Display Mode:"),
                 AutoSize = true,
-                Margin = SPad(2, 3, 2, 3)
+                UseMnemonic = false,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Margin = SPad(2, 2, 2, 2)
+            }, 0, 0);
+
+            _rbGenComposeLive = new RadioButton
+            {
+                Text = T("邊打邊即時預覽候選字（免按空白鍵）", "边打边实时预览候选字（免按空格键）", "Show candidates live while typing"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(8, 2, 2, 2)
             };
-            _chkGenDynamicFreq = new CheckBox
+            _rbGenComposeManual = new RadioButton
             {
-                Text = T("使用動態字頻調整（最近選擇的候選字置頂）", "使用动态字频调整（最近选择的候选字置顶）", "Put recently chosen candidates in front."),
+                Text = T("打完碼後按空白鍵組字（傳統碼表）", "打完码后按空格键组字（传统码表）", "Compose on Space (classic table style)"),
                 AutoSize = true,
-                Margin = SPad(2, 3, 2, 3)
+                UseMnemonic = false,
+                Margin = SPad(8, 2, 2, 2)
             };
             _chkGenClearOnError = new CheckBox
             {
-                Text = T("組字錯誤時清除字根", "组字错误时清除字根", "Clear reading buffer at composition error."),
+                Text = T("查無字碼時自動清除字根", "查无字码时自动清除字根", "Clear code automatically when no match"),
                 AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(26, 0, 2, 4)
+            };
+            _rbGenComposeLive.CheckedChanged += (s, e) =>
+            {
+                if (_loadingGenericPane || !_rbGenComposeLive.Checked) return;
+                UpdateGenericComposeDependentState();
+                CommitActiveGenericControlsToDoc();
+                MarkDirty();
+            };
+            _rbGenComposeManual.CheckedChanged += (s, e) =>
+            {
+                if (_loadingGenericPane || !_rbGenComposeManual.Checked) return;
+                UpdateGenericComposeDependentState();
+                CommitActiveGenericControlsToDoc();
+                MarkDirty();
+            };
+            _chkGenClearOnError.CheckedChanged += OnGenericOptionChanged;
+
+            _chkGenDynamicFreq = new CheckBox
+            {
+                Text = T("記憶常用候選字順序（常用優先）", "记忆常用候选字顺序（常用优先）", "Remember frequently chosen candidates"),
+                AutoSize = true,
+                UseMnemonic = false,
                 Margin = SPad(2, 3, 2, 3)
             };
-            _chkGenAutoCompose = new CheckBox
+            _chkGenCommitAtMax = new CheckBox
             {
-                Text = T("打字時同時組字", "打字时同时组字", "Auto compose on typing."),
+                Text = T("打滿 5 碼自動送出唯一候選字", "打满 5 码自动送出唯一候选字", "Auto-commit at maximum code length"),
                 AutoSize = true,
+                UseMnemonic = false,
                 Margin = SPad(2, 3, 2, 3)
             };
-            _chkGenSpaceFirst = new CheckBox
+            _chkGenWildcard = new CheckBox
             {
-                Text = T("空白鍵選第一字，第一選字鍵選第二字", "空白键选第一字，第一选字键选第二字", "Use space as first candidate selection key."),
+                Text = T("啟用萬用字元 (* / ?，如 a*c)", "启用通配符 (* / ?，如 a*c)", "Enable wildcards (* / ?, e.g. a*c)"),
                 AutoSize = true,
+                UseMnemonic = false,
                 Margin = SPad(2, 3, 2, 3)
             };
             _chkGenShiftUppercase = new CheckBox
             {
-                Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English."),
-                AutoSize = true,
-                Margin = SPad(2, 3, 2, 3)
-            };
-
-            _chkGenCommitAtMax.CheckedChanged += OnGenericOptionChanged;
-            _chkGenDynamicFreq.CheckedChanged += OnGenericOptionChanged;
-            _chkGenClearOnError.CheckedChanged += (s, e) =>
-            {
-                if (_loadingGenericPane) return;
-                if (_chkGenClearOnError.Checked && _chkGenAutoCompose.Checked)
-                {
-                    _chkGenAutoCompose.Checked = false;
-                }
-                CommitActiveGenericControlsToDoc();
-            };
-            _chkGenAutoCompose.CheckedChanged += (s, e) =>
-            {
-                if (_loadingGenericPane) return;
-                if (_chkGenAutoCompose.Checked && _chkGenClearOnError.Checked)
-                {
-                    _chkGenClearOnError.Checked = false;
-                }
-                CommitActiveGenericControlsToDoc();
-            };
-            _chkGenSpaceFirst.CheckedChanged += OnGenericOptionChanged;
-            _chkGenShiftUppercase.CheckedChanged += OnGenericOptionChanged;
-
-            typingLayout.Controls.Add(_chkGenCommitAtMax, 0, 0);
-            typingLayout.Controls.Add(_chkGenDynamicFreq, 0, 1);
-            typingLayout.Controls.Add(_chkGenClearOnError, 0, 2);
-            typingLayout.Controls.Add(_chkGenAutoCompose, 0, 3);
-            typingLayout.Controls.Add(_chkGenSpaceFirst, 0, 4);
-            typingLayout.Controls.Add(_chkGenShiftUppercase, 0, 5);
-            typingLayout.Controls.Add(new Label
-            {
-                Text = T("註：「組字錯誤時清除字根」與「打字時同時組字」不可同時勾選。", "注：“组字错误时清除字根”与“打字时同时组字”不可同时勾选。", "Note: \"Clear on error\" and \"Auto compose\" cannot be enabled together."),
-                ForeColor = SystemColors.GrayText,
+                Text = T("按 Shift + 字母輸出大寫英文", "按 Shift + 字母输出大写英文", "Shift + Letter outputs uppercase English"),
                 AutoSize = true,
                 UseMnemonic = false,
-                Dock = DockStyle.Fill,
-                Margin = SPad(2, 2, 2, 2)
-            }, 0, 6);
-            _grpGenTyping.Controls.Add(typingLayout);
-            rightPanel.Controls.Add(_grpGenTyping, 0, 4);
+                Margin = SPad(2, 3, 2, 2)
+            };
 
-            // Group 3: Wildcard
+            _chkGenDynamicFreq.CheckedChanged += OnGenericOptionChanged;
+            _chkGenCommitAtMax.CheckedChanged += OnGenericOptionChanged;
+            _chkGenWildcard.CheckedChanged += OnGenericOptionChanged;
+            _chkGenShiftUppercase.CheckedChanged += OnGenericOptionChanged;
+
+            typingLayout.Controls.Add(_rbGenComposeLive, 0, 1);
+            typingLayout.Controls.Add(_rbGenComposeManual, 0, 2);
+            typingLayout.Controls.Add(_chkGenClearOnError, 0, 3);
+            typingLayout.Controls.Add(_chkGenDynamicFreq, 0, 4);
+            typingLayout.Controls.Add(_chkGenCommitAtMax, 0, 5);
+            typingLayout.Controls.Add(_chkGenWildcard, 0, 6);
+            typingLayout.Controls.Add(_chkGenShiftUppercase, 0, 7);
+            _grpGenTyping.Controls.Add(typingLayout);
+            rightPanel.Controls.Add(_grpGenTyping, 0, 5);
+
+            // Contextual Group E: Custom .cin Wildcard characters (visible ONLY for CustomCin)
             _grpGenWildcard = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("萬用字元", "万用字元", "Wildcard"),
+                Text = T("自訂萬用字元", "自定义通配符", "Custom Wildcards"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 10)
+                Padding = SPad(10, 6, 10, 8),
+                Visible = false
             });
             var wcGrid = SuspendBox(new TableLayoutPanel
             {
@@ -3439,7 +3833,7 @@ namespace KeyKeyPreferences
 
             wcGrid.Controls.Add(new Label
             {
-                Text = T("單一長度萬用字元：", "单一长度万用字元：", "Match one char:"),
+                Text = T("單一長度萬用字元：", "单一长度通配符：", "Match one char:"),
                 AutoSize = true,
                 UseMnemonic = false,
                 Anchor = AnchorStyles.Left,
@@ -3452,7 +3846,7 @@ namespace KeyKeyPreferences
 
             wcGrid.Controls.Add(new Label
             {
-                Text = T("不限長度萬用字元：", "不限长度万用字元：", "Match zero or more:"),
+                Text = T("不限長度萬用字元：", "不限长度通配符：", "Match zero or more:"),
                 AutoSize = true,
                 UseMnemonic = false,
                 Anchor = AnchorStyles.Left,
@@ -3464,12 +3858,20 @@ namespace KeyKeyPreferences
             wcGrid.Controls.Add(_txtGenMatchMore, 1, 1);
 
             _grpGenWildcard.Controls.Add(wcGrid);
-            rightPanel.Controls.Add(_grpGenWildcard, 0, 5);
+            rightPanel.Controls.Add(_grpGenWildcard, 0, 6);
 
             rightScroll.Controls.Add(rightPanel);
             outer.Controls.Add(rightScroll, 1, 1);
             page.Controls.Add(outer);
             return page;
+        }
+
+        private void UpdateGenericComposeDependentState()
+        {
+            if (_chkGenClearOnError != null && _rbGenComposeManual != null)
+            {
+                _chkGenClearOnError.Enabled = _rbGenComposeManual.Checked;
+            }
         }
 
         internal static bool TryParseCandidateColorValue(string raw, out Color color)
@@ -3556,7 +3958,7 @@ namespace KeyKeyPreferences
 
         private ComboBox CreateCandidateColorCombo()
         {
-            var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(160) };
+            var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(150) };
             cmb.Items.AddRange(new object[]
             {
                 new KeyValuePair<string, string>("", T("跟隨主題預設", "跟随主题默认", "Theme Default")),
@@ -3569,8 +3971,7 @@ namespace KeyKeyPreferences
                 new KeyValuePair<string, string>("Black", T("黑色 (Black)", "黑色 (Black)", "Black")),
                 new KeyValuePair<string, string>("DarkGray", T("深灰 (DarkGray)", "深灰 (DarkGray)", "Dark Gray")),
                 new KeyValuePair<string, string>("LightGray", T("淺灰 (LightGray)", "浅灰 (LightGray)", "Light Gray")),
-                new KeyValuePair<string, string>("White", T("白色 (White)", "白色 (White)", "White")),
-                new KeyValuePair<string, string>("__custom__", T("自訂色彩...", "自定义色彩...", "Custom Color..."))
+                new KeyValuePair<string, string>("White", T("白色 (White)", "白色 (White)", "White"))
             });
             cmb.DisplayMember = "Value";
             cmb.SizeChanged += (s, e) =>
@@ -3586,8 +3987,7 @@ namespace KeyKeyPreferences
 
         private FlowLayoutPanel CreateCandidateColorPickerRow(
             ComboBox cmb,
-            out Panel swatch,
-            out Button pickBtn,
+            out ColorSwatchButton swatch,
             Func<string> getPrev,
             Action<string> setPrev)
         {
@@ -3604,54 +4004,15 @@ namespace KeyKeyPreferences
             cmb.Anchor = AnchorStyles.Left;
             cmb.Margin = SPad(0, 1, 6, 1);
 
-            var localSwatch = new Panel
+            var localSwatch = new ColorSwatchButton(
+                () => EffectiveCandidateColorKey(cmb),
+                () => T("自動", "自动", "Auto"),
+                () => _dpiScale)
             {
-                Size = SSize(22, 22),
-                Cursor = Cursors.Hand,
+                Size = SSize(52, 24),
                 Anchor = AnchorStyles.Left,
-                Margin = SPad(0, 2, 6, 1)
-            };
-            localSwatch.Paint += (s, e) =>
-            {
-                Rectangle rect = new Rectangle(0, 0, Math.Max(1, localSwatch.Width - 1), Math.Max(1, localSwatch.Height - 1));
-                Color parsed;
-                if (TryParseCandidateColorValue(EffectiveCandidateColorKey(cmb), out parsed))
-                {
-                    using (var br = new SolidBrush(parsed))
-                    {
-                        e.Graphics.FillRectangle(br, rect);
-                    }
-                }
-                else
-                {
-                    using (var brLight = new SolidBrush(Color.FromArgb(248, 250, 252)))
-                    using (var brDark = new SolidBrush(Color.FromArgb(71, 85, 105)))
-                    {
-                        e.Graphics.FillRectangle(brLight, rect);
-                        e.Graphics.FillPolygon(brDark, new[]
-                        {
-                            new Point(rect.Right, rect.Top),
-                            new Point(rect.Right, rect.Bottom),
-                            new Point(rect.Left, rect.Bottom)
-                        });
-                    }
-                }
-                using (var pen = new Pen(Color.FromArgb(148, 163, 184)))
-                {
-                    e.Graphics.DrawRectangle(pen, rect);
-                }
-            };
-
-            var localPickBtn = new Button
-            {
-                Text = T("調色盤...", "调色盘...", "Pick..."),
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                MinimumSize = SSize(72, 26),
-                Padding = SPad(6, 1, 6, 1),
-                UseMnemonic = false,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(0)
+                Margin = SPad(0, 1, 0, 1),
+                AccessibleName = T("自訂色彩調色盤", "自定义色彩调色盘", "Custom Color Picker")
             };
 
             cmb.SelectedIndexChanged += (s, e) =>
@@ -3662,35 +4023,26 @@ namespace KeyKeyPreferences
                     if (_previewPanel != null) _previewPanel.Invalidate();
                     return;
                 }
+                if (cmb.SelectedIndex < 0) return;
                 string key = SelectedComboKey(cmb, string.Empty);
-                if (string.Equals(key, "__custom__", StringComparison.Ordinal))
-                {
-                    OpenCustomCandidateColorDialog(cmb, localSwatch, getPrev, setPrev);
-                }
-                else
-                {
-                    bool changed = !string.Equals(getPrev(), key, StringComparison.OrdinalIgnoreCase);
-                    cmb.Tag = null;
-                    setPrev(key);
-                    localSwatch.Invalidate();
-                    if (_previewPanel != null) _previewPanel.Invalidate();
-                    if (changed) MarkDirty();
-                }
+                bool changed = !string.Equals(getPrev(), key, StringComparison.OrdinalIgnoreCase);
+                cmb.Tag = null;
+                setPrev(key);
+                localSwatch.Invalidate();
+                if (_previewPanel != null) _previewPanel.Invalidate();
+                if (changed) MarkDirty();
             };
             localSwatch.Click += (s, e) => OpenCustomCandidateColorDialog(cmb, localSwatch, getPrev, setPrev);
-            localPickBtn.Click += (s, e) => OpenCustomCandidateColorDialog(cmb, localSwatch, getPrev, setPrev);
 
             row.Controls.Add(cmb);
             row.Controls.Add(localSwatch);
-            row.Controls.Add(localPickBtn);
             swatch = localSwatch;
-            pickBtn = localPickBtn;
             return row;
         }
 
         private void OpenCustomCandidateColorDialog(
             ComboBox cmb,
-            Panel swatch,
+            ColorSwatchButton swatch,
             Func<string> getPrev,
             Action<string> setPrev)
         {
@@ -3724,7 +4076,7 @@ namespace KeyKeyPreferences
             }
         }
 
-        private void SelectCandidateColorCombo(ComboBox cmb, Panel swatch, string raw, Action<string> setPrev)
+        private void SelectCandidateColorCombo(ComboBox cmb, ColorSwatchButton swatch, string raw, Action<string> setPrev)
         {
             if (cmb == null) return;
             bool prevSuppress = _suppressColorDialog;
@@ -3748,8 +4100,7 @@ namespace KeyKeyPreferences
                     if (cmb.Items[i] is KeyValuePair<string, string>)
                     {
                         var kv = (KeyValuePair<string, string>)cmb.Items[i];
-                        if (!string.Equals(kv.Key, "__custom__", StringComparison.Ordinal) &&
-                            string.Equals(kv.Key, trimmed, StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(kv.Key, trimmed, StringComparison.OrdinalIgnoreCase))
                         {
                             cmb.Tag = null;
                             cmb.SelectedIndex = i;
@@ -3764,7 +4115,7 @@ namespace KeyKeyPreferences
                 {
                     string hex = FormatHexColor(parsed);
                     cmb.Tag = hex;
-                    SelectComboByKey(cmb, "__custom__");
+                    cmb.SelectedIndex = -1;
                     if (setPrev != null) setPrev(hex);
                     return;
                 }
@@ -3783,12 +4134,20 @@ namespace KeyKeyPreferences
         private static string EffectiveCandidateColorKey(ComboBox cmb)
         {
             if (cmb == null) return string.Empty;
-            string key = SelectedComboKey(cmb, string.Empty);
-            if (string.Equals(key, "__custom__", StringComparison.Ordinal))
+            string custom = cmb.Tag as string;
+            if (!string.IsNullOrEmpty(custom))
             {
-                return (cmb.Tag as string) ?? string.Empty;
+                return custom;
             }
-            return key;
+            return SelectedComboKey(cmb, string.Empty);
+        }
+
+        private void RefreshFloatingBarDependentState()
+        {
+            if (_chkTransparentBar != null && _chkShowFloatingBar != null)
+            {
+                _chkTransparentBar.Enabled = _chkShowFloatingBar.Checked;
+            }
         }
 
         private Panel BuildAppearanceTab()
@@ -3808,131 +4167,116 @@ namespace KeyKeyPreferences
 
             stack.Controls.Add(new Label
             {
-                Text = T("外觀與音效設定", "外观与音效设置", "Appearance & Feedback"),
+                Text = T("外觀與提示回饋", "外观与提示反馈", "Appearance & Feedback"),
                 Font = F(11.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
                 UseMnemonic = false,
-                Margin = SPad(4, 1, 4, 4)
+                Margin = SPad(4, 1, 4, 6)
             }, 0, 0);
+
+            // Top band: side-by-side 2-column Candidate Window Style (left) | Sticky Live Preview (right)
+            var topBand = SuspendBox(new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = SPad(0, 0, 0, 8),
+                Padding = new Padding(0)
+            });
+            topBand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+            topBand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+            topBand.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var grpStyle = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("候選字視窗與提示音", "候选字窗口与提示音", "Candidate Window && Alert Sound"),
-                Dock = DockStyle.Top,
+                Text = T("候選字視窗樣式", "候选字窗口样式", "Candidate Window Style"),
+                Dock = DockStyle.Fill,
                 AutoSize = true,
-                Padding = SPad(10, 4, 10, 6),
-                Margin = SPad(2, 0, 2, 6)
+                Padding = SPad(10, 4, 10, 8),
+                Margin = SPad(2, 0, 8, 0)
             });
             var grid = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 });
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-            _cmbCandOrientation = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(240) };
+            _cmbCandOrientation = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
             _cmbCandOrientation.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("vertical", T("直式候選窗 (經典 KeyKey)", "竖式候选窗 (经典 KeyKey)", "Vertical (Classic KeyKey)")),
-                new KeyValuePair<string, string>("horizontal", T("橫式候選窗 (Windows 11)", "横式候选窗 (Windows 11)", "Horizontal (Modern Win11)"))
+                new KeyValuePair<string, string>("vertical", T("直式候選窗（經典）", "竖式候选窗（经典）", "Vertical (Classic KeyKey)")),
+                new KeyValuePair<string, string>("horizontal", T("橫式候選窗（Win11）", "横式候选窗（Win11）", "Horizontal (Win11)"))
             });
             _cmbCandOrientation.DisplayMember = "Value";
-            AddRow(grid, T("候選字排列方向：", "候选字排列方向：", "Candidate Layout:"), _cmbCandOrientation);
+            AddRow(grid, T("排列方向：", "排列方向：", "Layout:"), _cmbCandOrientation);
 
-            _cmbTheme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(240) };
+            _cmbTheme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
             _cmbTheme.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("Auto", T("跟隨 Windows 11 系統主題", "跟随 Windows 11 系统主题", "Follow Windows 11 System Theme")),
+                new KeyValuePair<string, string>("Auto", T("跟隨 Windows 主題", "跟随 Windows 主题", "Follow Windows Theme")),
                 new KeyValuePair<string, string>("Dark", T("深色 Fluent 主題", "深色 Fluent 主题", "Dark Fluent")),
                 new KeyValuePair<string, string>("Light", T("淺色 Fluent 主題", "浅色 Fluent 主题", "Light Fluent")),
-                new KeyValuePair<string, string>("Classic", T("經典 KeyKey 紫黑主題", "经典 KeyKey 紫黑主题", "Classic KeyKey Purple Dark"))
+                new KeyValuePair<string, string>("Classic", T("經典 KeyKey 紫黑", "经典 KeyKey 紫黑", "Classic Purple Dark"))
             });
             _cmbTheme.DisplayMember = "Value";
-            AddRow(grid, T("候選窗配色主題：", "候选窗配色主题：", "Candidate Theme:"), _cmbTheme);
+            AddRow(grid, T("配色主題：", "配色主题：", "Theme:"), _cmbTheme);
 
-            _numFontSize = new NumericUpDown { Minimum = 11, Maximum = 28, Value = 14, Width = S(92) };
-            AddRow(grid, T("候選字體大小 (pt)：", "候选字体大小 (pt)：", "Candidate Font Size (pt):"), _numFontSize);
+            _numFontSize = new NumericUpDown { Minimum = 11, Maximum = 28, Value = 14, Width = S(84) };
+            AddRow(grid, T("字體大小 (pt)：", "字体大小 (pt)：", "Font Size (pt):"), _numFontSize);
 
             _cmbHighlightColor = CreateCandidateColorCombo();
             AddRow(
                 grid,
-                T("選取反白色彩：", "选中高亮色彩：", "Text Highlight:"),
+                T("選取反白：", "选中高亮：", "Highlight:"),
                 CreateCandidateColorPickerRow(
                     _cmbHighlightColor,
                     out _swatchHighlightColor,
-                    out _btnHighlightCustomColor,
                     () => _prevHighlightColorKey,
                     v => _prevHighlightColorKey = v));
 
             _cmbCandBgColor = CreateCandidateColorCombo();
             AddRow(
                 grid,
-                T("候選窗背景色彩：", "候选窗背景色彩：", "Background:"),
+                T("視窗背景：", "窗口背景：", "Background:"),
                 CreateCandidateColorPickerRow(
                     _cmbCandBgColor,
                     out _swatchCandBgColor,
-                    out _btnCandBgCustomColor,
                     () => _prevCandBgColorKey,
                     v => _prevCandBgColorKey = v));
 
             _cmbCandTextColor = CreateCandidateColorCombo();
             AddRow(
                 grid,
-                T("候選字文字色彩：", "候选字文字色彩：", "Text Color:"),
+                T("候選文字：", "候选文字：", "Text Color:"),
                 CreateCandidateColorPickerRow(
                     _cmbCandTextColor,
                     out _swatchCandTextColor,
-                    out _btnCandTextCustomColor,
                     () => _prevCandTextColorKey,
                     v => _prevCandTextColorKey = v));
 
-            _chkShowFloatingBar = new CheckBox
+            AddRow(grid, null, new Label
             {
-                Text = T("顯示桌面浮動語言列（切換輸入法、中／英、全／半形與設定）", "显示桌面浮动语言栏（切换输入法、中／英、全／半角与设置）", "Show desktop floating language bar (IM, width, settings)."),
-                AutoSize = true
-            };
-            AddRow(grid, null, _chkShowFloatingBar);
-
-            _chkTransparentBar = new CheckBox
-            {
-                Text = T("使用半透明浮動語言列（游標移上時恢復不透明）", "使用半透明浮动语言栏（鼠标悬停时恢复不透明）", "Use transparent status bar (opaque on hover)."),
-                AutoSize = true
-            };
-            AddRow(grid, null, _chkTransparentBar);
-
-            _chkFloatingInputBuffer = new CheckBox
-            {
-                Text = T("一律使用浮動組字視窗（不支援內嵌組字時會自動啟用）", "始终使用浮动组字窗口（不支持内嵌组字时会自动启用）", "Always use floating reading buffer (auto-fallback when unsupported)."),
-                AutoSize = true
-            };
-            AddRow(grid, null, _chkFloatingInputBuffer);
-
-            _chkKeyboardFollowCursor = new CheckBox
-            {
-                Text = T("螢幕標點符號鍵盤跟隨游標位置 (Ctrl + Alt + ,)", "屏幕标点符号键盘跟随光标位置 (Ctrl + Alt + ,)", "Screen punctuation keyboard follows cursor position (Ctrl + Alt + ,)."),
-                AutoSize = true
-            };
-            AddRow(grid, null, _chkKeyboardFollowCursor);
-
-            _chkPlayErrorSound = new CheckBox
-            {
-                Text = T("打字錯誤或組字無效時發出提示音", "打字错误或组字无效时发出提示音", "Play alert sound on typing error."),
-                AutoSize = true
-            };
-            AddRow(grid, null, _chkPlayErrorSound);
+                Text = T("點選右側色塊可開啟調色盤自訂色彩。", "点击右侧色块可打开调色盘自定义色彩。", "Click a swatch on the right to pick any custom color."),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill
+            });
 
             grpStyle.Controls.Add(grid);
-            stack.Controls.Add(grpStyle, 0, 1);
+            topBand.Controls.Add(grpStyle, 0, 0);
 
             var grpPreview = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
-                Text = T("即時候選字視窗預覽", "实时候选字窗口预览", "Live Candidate Window Preview"),
-                Dock = DockStyle.Top,
-                Height = S(162),
-                Padding = SPad(10, 4, 10, 6),
-                Margin = SPad(2, 0, 2, 4)
+                Text = T("即時候選字預覽", "实时候选字预览", "Live Preview"),
+                Dock = DockStyle.Fill,
+                Padding = SPad(8, 6, 8, 8),
+                Margin = SPad(0, 0, 2, 0)
             });
             _previewPanel = new CandidatePreviewPanel
             {
                 Dock = DockStyle.Fill,
+                MinimumSize = SSize(190, 165),
                 GetThemeMode = () => SelectedComboKey(_cmbTheme, "Auto"),
                 GetHorizontal = () => string.Equals(SelectedComboKey(_cmbCandOrientation, "vertical"), "horizontal", StringComparison.Ordinal),
                 GetFontSize = () => (int)_numFontSize.Value,
@@ -3945,10 +4289,96 @@ namespace KeyKeyPreferences
             _cmbTheme.SelectedIndexChanged += (s, e) => _previewPanel.Invalidate();
             _numFontSize.ValueChanged += (s, e) => _previewPanel.Invalidate();
             grpPreview.Controls.Add(_previewPanel);
-            stack.Controls.Add(grpPreview, 0, 2);
+            topBand.Controls.Add(grpPreview, 1, 0);
+
+            stack.Controls.Add(topBand, 0, 1);
+
+            // Bottom full-width band: Floating Bar, On-Screen Notifications, Punctuation Keyboard & Alert Sound
+            var grpFeedback = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
+            {
+                Text = T("浮動列與提示回饋", "浮动栏与提示反馈", "Floating Bar && Feedback"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Padding = SPad(10, 4, 10, 8),
+                Margin = SPad(2, 0, 2, 4)
+            });
+            var fbGrid = SuspendBox(new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                ColumnCount = 1,
+                RowCount = 6
+            });
+            fbGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 6; ++r) fbGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _chkShowFloatingBar = new CheckBox
+            {
+                Text = T("顯示桌面浮動語言列（切換輸入法、中／英、全／半形與設定）", "显示桌面浮动语言栏（切换输入法、中／英、全／半角与设置）", "Show desktop floating language bar (IM, width, settings)."),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            };
+            _chkShowFloatingBar.CheckedChanged += (s, e) => RefreshFloatingBarDependentState();
+
+            _chkTransparentBar = new CheckBox
+            {
+                Text = T("使用半透明浮動語言列（游標移上時恢復不透明）", "使用半透明浮动语言栏（鼠标悬停时恢复不透明）", "Use transparent floating bar (opaque on hover)."),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(22, 0, 2, 4)
+            };
+
+            _chkShowNotify = new CheckBox
+            {
+                Text = T("切換輸入法或中／英模式時顯示畫面提示視窗", "切换输入法或中／英模式时显示画面提示窗口", "Show on-screen toast when switching input method or mode."),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            };
+
+            _chkFloatingInputBuffer = new CheckBox
+            {
+                Text = T("在游標旁獨立小視窗顯示組字區（不支援內嵌組字的程式會自動啟用）", "在光标旁独立小窗口显示组字区（不支持内嵌组字的程序会自动启用）", "Show composing text in a floating box near cursor (auto-enabled when needed)."),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            };
+
+            _chkKeyboardFollowCursor = new CheckBox
+            {
+                Text = T("螢幕標點符號鍵盤跟隨游標位置 (Ctrl + Alt + ,)", "屏幕标点符号键盘跟随光标位置 (Ctrl + Alt + ,)", "Screen punctuation keyboard follows cursor position (Ctrl + Alt + ,)."),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            };
+
+            _chkPlayErrorSound = new CheckBox
+            {
+                Text = T("打字錯誤或組字無效時發出提示音", "打字错误或组字无效时发出提示音", "Play alert sound on typing error."),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(2, 2, 2, 2)
+            };
+
+            fbGrid.Controls.Add(_chkShowFloatingBar, 0, 0);
+            fbGrid.Controls.Add(_chkTransparentBar, 0, 1);
+            fbGrid.Controls.Add(_chkShowNotify, 0, 2);
+            fbGrid.Controls.Add(_chkFloatingInputBuffer, 0, 3);
+            fbGrid.Controls.Add(_chkKeyboardFollowCursor, 0, 4);
+            fbGrid.Controls.Add(_chkPlayErrorSound, 0, 5);
+            grpFeedback.Controls.Add(fbGrid);
+            stack.Controls.Add(grpFeedback, 0, 2);
 
             page.Controls.Add(stack);
             return page;
+        }
+
+        private void UpdatePhraseSelectionButtons()
+        {
+            bool hasSel = _phraseGrid != null && _phraseGrid.SelectedRows.Count > 0;
+            if (_btnPhraseEdit != null) _btnPhraseEdit.Enabled = hasSel;
+            if (_btnPhraseDelete != null) _btnPhraseDelete.Enabled = hasSel;
         }
 
         private Panel BuildPhrasesTab()
@@ -3982,9 +4412,9 @@ namespace KeyKeyPreferences
             _lblPhraseScopeNote = new Label
             {
                 Text = T(
-                    "適用於「智慧粵語」、「漢語拼音」及「好打注音」整句詞庫（單字碼表如新耶魯、鬆馳耶魯、倉頡、速成及五筆畫於開啟常用度排序時會自動記憶字序）。",
-                    "适用于“智慧粤语”、“汉语拼音”及“好打注音”整句词库（单字码表如新耶鲁、松驰耶鲁、仓颉、速成及五笔画于开启常用度排序时会自动记忆字序）。",
-                    "Applies to Smart Cantonese, Hanyu Pinyin & Smart Phonetic phrase decoding (.cin tables such as NewYale, RelaxHK, Cangjie, Quick & 5-Stroke learn character order when dynamic frequency is enabled)."),
+                    "適用於「智慧粵語」、「漢語拼音」及「好打注音」整句詞庫；此頁變更會即時儲存至本機詞庫，無需按「套用」。",
+                    "适用于“智慧粤语”、“汉语拼音”及“好打注音”整句词库；此页更改会实时保存至本地词库，无需按“应用”。",
+                    "Applies to Smart Cantonese, Hanyu Pinyin & Smart Phonetic. Changes here save immediately to the local database without clicking Apply."),
                 ForeColor = SystemColors.GrayText,
                 AutoSize = true,
                 UseMnemonic = false,
@@ -3993,40 +4423,41 @@ namespace KeyKeyPreferences
             };
             layout.Controls.Add(_lblPhraseScopeNote, 0, 1);
 
-            var topBar = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 2, Margin = SPad(0, 0, 0, 6) });
+            var topBar = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 2, Margin = SPad(0, 0, 0, 6) });
             topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             topBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             topBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var searchRow = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, RowCount = 1, Margin = SPad(0, 0, 0, 4) });
+            var searchRow = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 3, RowCount = 1, Margin = SPad(0, 0, 0, 4) });
             searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             searchRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             searchRow.Controls.Add(new Label { Text = T("搜尋：", "搜索：", "Filter:"), AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left, Margin = SPad(2, 4, 6, 2) }, 0, 0);
             _txtPhraseFilter = new TextBox { Dock = DockStyle.Fill, Margin = SPad(0, 2, 8, 2) };
+            WinFormsDpiHelper.SetCueBanner(_txtPhraseFilter, T("輸入詞彙或讀音篩選...", "输入词汇或读音筛选...", "Filter by phrase or reading..."));
             _txtPhraseFilter.TextChanged += (s, e) => { if (_activeLayoutBatch != null) return; RefreshPhraseGrid(); };
             searchRow.Controls.Add(_txtPhraseFilter, 1, 0);
             _lblPhraseCount = new Label { AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left, ForeColor = Color.FromArgb(100, 116, 139), Margin = SPad(2, 4, 4, 2) };
             searchRow.Controls.Add(_lblPhraseCount, 2, 0);
             topBar.Controls.Add(searchRow, 0, 0);
 
-            var toolsFlow = SuspendBox(new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0) });
-            var btnEdit = new Button { Text = T("編輯...", "编辑...", "Edit..."), AutoSize = true, MinimumSize = SSize(66, 28), Padding = SPad(5, 2, 5, 2) };
-            var btnImport = new Button { Text = T("匯入...", "导入...", "Import..."), AutoSize = true, MinimumSize = SSize(68, 28), Padding = SPad(5, 2, 5, 2) };
-            var btnExport = new Button { Text = T("匯出...", "导出...", "Export..."), AutoSize = true, MinimumSize = SSize(68, 28), Padding = SPad(5, 2, 5, 2) };
-            var btnExclusions = new Button { Text = T("排斥詞...", "排斥词...", "Excluded..."), AutoSize = true, MinimumSize = SSize(82, 28), Padding = SPad(5, 2, 5, 2) };
-            var btnCanned = new Button { Text = T("常用文字...", "常用文字...", "Snippets..."), AutoSize = true, MinimumSize = SSize(82, 28), Padding = SPad(5, 2, 5, 2) };
-            btnEdit.Click += (s, e) => ShowEditPhraseDialog();
+            var toolsFlow = SuspendBox(new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0) });
+            _btnPhraseEdit = new Button { Text = T("編輯...", "编辑...", "Edit..."), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(66, 28), Padding = SPad(6, 2, 6, 2), Enabled = false };
+            _btnPhraseDelete = new Button { Text = T("刪除選取", "删除选中", "Delete"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(80, 28), Padding = SPad(6, 2, 6, 2), Enabled = false };
+            var btnImport = new Button { Text = T("匯入...", "导入...", "Import..."), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(68, 28), Padding = SPad(6, 2, 6, 2) };
+            var btnExport = new Button { Text = T("匯出...", "导出...", "Export..."), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(68, 28), Padding = SPad(6, 2, 6, 2) };
+            var btnExclusions = new Button { Text = T("排斥詞...", "排斥词...", "Excluded..."), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(82, 28), Padding = SPad(6, 2, 6, 2) };
+            _btnPhraseEdit.Click += (s, e) => ShowEditPhraseDialog();
+            _btnPhraseDelete.Click += (s, e) => DeleteSelectedPhrase();
             btnImport.Click += (s, e) => ImportPhrases();
             btnExport.Click += (s, e) => ExportPhrases();
             btnExclusions.Click += (s, e) => ShowExcludedPhrasesDialog();
-            btnCanned.Click += (s, e) => SelectPage(_tabSnippets);
-            toolsFlow.Controls.Add(btnEdit);
+            toolsFlow.Controls.Add(_btnPhraseEdit);
+            toolsFlow.Controls.Add(_btnPhraseDelete);
             toolsFlow.Controls.Add(btnImport);
             toolsFlow.Controls.Add(btnExport);
             toolsFlow.Controls.Add(btnExclusions);
-            toolsFlow.Controls.Add(btnCanned);
             topBar.Controls.Add(toolsFlow, 0, 1);
             layout.Controls.Add(topBar, 0, 2);
 
@@ -4074,6 +4505,7 @@ namespace KeyKeyPreferences
             _phraseGrid.RowTemplate.Height = Math.Max(24, S(28));
             _phraseGrid.Columns.Add("Phrase", T("詞彙", "词汇", "Phrase"));
             _phraseGrid.Columns.Add("Reading", T("讀音", "读音", "Reading"));
+            _phraseGrid.SelectionChanged += (s, e) => UpdatePhraseSelectionButtons();
             _phraseGrid.CellDoubleClick += (s, e) =>
             {
                 if (e.RowIndex >= 0)
@@ -4120,21 +4552,22 @@ namespace KeyKeyPreferences
             {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
-                ColumnCount = 7,
+                ColumnCount = 6,
                 RowCount = 1,
                 Margin = new Padding(0)
             });
             addBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            addBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+            addBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
             addBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            addBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
-            addBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            addBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60f));
             addBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             addBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             addBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _txtNewPhrase = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = SPad(0, 3, 8, 3) };
+            WinFormsDpiHelper.SetCueBanner(_txtNewPhrase, T("例如：唔該晒", "例如：唔该晒", "e.g. 唔該晒"));
             _txtNewReading = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = SPad(0, 3, 8, 3) };
+            WinFormsDpiHelper.SetCueBanner(_txtNewReading, T("自動帶入（可手動修改）", "自动带入（可手动修改）", "Auto-filled (editable)"));
             _cmbPhraseReadingMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(104), Anchor = AnchorStyles.Left, Margin = SPad(0, 3, 8, 3) };
             _cmbPhraseReadingMode.Items.AddRange(new object[]
             {
@@ -4183,10 +4616,8 @@ namespace KeyKeyPreferences
                 }
             };
 
-            var btnAdd = new Button { Text = T("新增", "新增", "Add"), AutoSize = true, MinimumSize = SSize(72, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 2, 6, 2), Anchor = AnchorStyles.Left };
-            var btnDelete = new Button { Text = T("刪除選取", "删除选中", "Delete"), AutoSize = true, MinimumSize = SSize(86, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 2, 0, 2), Anchor = AnchorStyles.Left };
+            var btnAdd = new Button { Text = T("新增", "新增", "Add"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(72, 28), Padding = SPad(8, 2, 8, 2), Margin = SPad(0, 2, 0, 2), Anchor = AnchorStyles.Left };
             btnAdd.Click += (s, e) => AddUserPhrase();
-            btnDelete.Click += (s, e) => DeleteSelectedPhrase();
 
             addBar.Controls.Add(new Label { Text = T("詞彙：", "词汇：", "Phrase:"), AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left, Margin = SPad(2, 0, 4, 0) }, 0, 0);
             addBar.Controls.Add(_txtNewPhrase, 1, 0);
@@ -4194,7 +4625,6 @@ namespace KeyKeyPreferences
             addBar.Controls.Add(_txtNewReading, 3, 0);
             addBar.Controls.Add(_cmbPhraseReadingMode, 4, 0);
             addBar.Controls.Add(btnAdd, 5, 0);
-            addBar.Controls.Add(btnDelete, 6, 0);
             grpAdd.Controls.Add(addBar);
             layout.Controls.Add(grpAdd, 0, 5);
 
@@ -4209,11 +4639,13 @@ namespace KeyKeyPreferences
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
-                RowCount = 2,
+                RowCount = 4,
                 Padding = SPad(4)
             });
             outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
             outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+            outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
@@ -4224,10 +4656,47 @@ namespace KeyKeyPreferences
                 ForeColor = Color.FromArgb(30, 41, 59),
                 AutoSize = true,
                 UseMnemonic = false,
-                Margin = SPad(2, 2, 2, 8)
+                Margin = SPad(2, 2, 2, 6)
             };
             outer.SetColumnSpan(header, 2);
             outer.Controls.Add(header, 0, 0);
+
+            // Explicit K-LAW-06 warning banner when built-in lexicon failed to load
+            _lblSnippetLexiconWarning = new Label
+            {
+                Text = string.Empty,
+                BackColor = Color.FromArgb(254, 243, 199),
+                ForeColor = Color.FromArgb(146, 64, 14),
+                BorderStyle = BorderStyle.FixedSingle,
+                Padding = SPad(8, 5, 8, 5),
+                Margin = SPad(2, 0, 2, 6),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Visible = false
+            };
+            outer.SetColumnSpan(_lblSnippetLexiconWarning, 2);
+            outer.Controls.Add(_lblSnippetLexiconWarning, 0, 1);
+
+            // Explicit guidance banner when a built-in read-only category is selected
+            _lblSnippetReadOnlyInfo = new Label
+            {
+                Text = T(
+                    "此為內建符號分類（唯讀）。請在左下角輸入個人分類名稱並按「新增」，即可自由新增、刪除與排序常用文字。",
+                    "此为内置符号分类（只读）。请在左下角输入个人分类名称并按“新增”，即可自由新增、删除与排序常用文字。",
+                    "Built-in category (read-only). Enter a personal category name at bottom-left and click Add to create, edit, and reorder your own snippets."),
+                BackColor = Color.FromArgb(239, 246, 255),
+                ForeColor = Color.FromArgb(30, 64, 175),
+                BorderStyle = BorderStyle.FixedSingle,
+                Padding = SPad(8, 5, 8, 5),
+                Margin = SPad(2, 0, 2, 6),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Visible = false
+            };
+            outer.SetColumnSpan(_lblSnippetReadOnlyInfo, 2);
+            outer.Controls.Add(_lblSnippetReadOnlyInfo, 0, 2);
 
             var grpCat = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
@@ -4236,9 +4705,10 @@ namespace KeyKeyPreferences
                 Padding = SPad(8, 6, 8, 8),
                 Margin = SPad(2, 0, 6, 2)
             });
-            var left = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 });
+            var left = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 });
             left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             left.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -4248,9 +4718,10 @@ namespace KeyKeyPreferences
 
             _chkSnippetButtonGrid = new CheckBox
             {
-                Text = T("以符號格排列", "以符号格排列", "Show as symbol grid"),
+                Text = T("以符號方格排列", "以符号方格排列", "Show as symbol grid"),
                 AutoSize = true,
-                Margin = SPad(2, 4, 2, 4)
+                UseMnemonic = false,
+                Margin = SPad(2, 4, 2, 1)
             };
             _chkSnippetButtonGrid.CheckedChanged += (s, e) =>
             {
@@ -4264,30 +4735,49 @@ namespace KeyKeyPreferences
             };
             left.Controls.Add(_chkSnippetButtonGrid, 0, 1);
 
+            left.Controls.Add(new Label
+            {
+                Text = T("適合單一符號；取消勾選則以長句清單顯示", "适合单一符号；取消勾选则以长句列表显示", "Best for single symbols; unchecked shows a text list"),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(20, 0, 2, 4)
+            }, 0, 2);
+
             var catBar = SuspendBox(new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 2,
+                RowCount = 3,
                 Margin = new Padding(0)
             });
             catBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             catBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             catBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _txtNewSnippetCategory = new TextBox { Dock = DockStyle.Fill, Margin = SPad(0, 2, 0, 4) };
+            catBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            catBar.Controls.Add(new Label
+            {
+                Text = T("新增個人分類名稱：", "新增个人分类名称：", "New personal category:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(0, 2, 0, 2)
+            }, 0, 0);
+            _txtNewSnippetCategory = new TextBox { Dock = DockStyle.Fill, Margin = SPad(0, 0, 0, 4) };
+            WinFormsDpiHelper.SetCueBanner(_txtNewSnippetCategory, T("例如：常用電郵、地址...", "例如：常用邮箱、地址...", "e.g. Emails, Addresses..."));
             var catBtns = SuspendBox(new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0) });
-            var btnAddCat = new Button { Text = T("新增", "新增", "Add"), AutoSize = true, MinimumSize = SSize(60, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
-            _btnSnippetRemCat = new Button { Text = T("刪除", "删除", "Remove"), AutoSize = true, MinimumSize = SSize(68, 28), Padding = SPad(6, 2, 6, 2), Margin = new Padding(0) };
+            var btnAddCat = new Button { Text = T("新增", "新增", "Add"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(60, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
+            _btnSnippetRemCat = new Button { Text = T("刪除", "删除", "Remove"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(68, 28), Padding = SPad(6, 2, 6, 2), Margin = new Padding(0) };
             btnAddCat.Click += (s, e) => AddSnippetCategory();
             _btnSnippetRemCat.Click += (s, e) => RemoveSelectedSnippetCategory();
             catBtns.Controls.Add(btnAddCat);
             catBtns.Controls.Add(_btnSnippetRemCat);
-            catBar.Controls.Add(_txtNewSnippetCategory, 0, 0);
-            catBar.Controls.Add(catBtns, 0, 1);
-            left.Controls.Add(catBar, 0, 2);
+            catBar.Controls.Add(_txtNewSnippetCategory, 0, 1);
+            catBar.Controls.Add(catBtns, 0, 2);
+            left.Controls.Add(catBar, 0, 3);
             grpCat.Controls.Add(left);
-            outer.Controls.Add(grpCat, 0, 1);
+            outer.Controls.Add(grpCat, 0, 3);
 
             var grpItems = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
             {
@@ -4302,6 +4792,7 @@ namespace KeyKeyPreferences
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _lstSnippetItems = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
+            _lstSnippetItems.SelectedIndexChanged += (s, e) => UpdateSnippetItemActionButtons();
             right.Controls.Add(_lstSnippetItems, 0, 0);
 
             var itemBar = SuspendBox(new TableLayoutPanel
@@ -4309,18 +4800,27 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 2,
+                RowCount = 3,
                 Margin = new Padding(0)
             });
             itemBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             itemBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             itemBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _txtNewSnippetItem = new TextBox { Dock = DockStyle.Fill, Margin = SPad(0, 2, 0, 4) };
+            itemBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            itemBar.Controls.Add(new Label
+            {
+                Text = T("新增符號或常用文字：", "新增符号或常用文字：", "New symbol or snippet:"),
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = SPad(0, 2, 0, 2)
+            }, 0, 0);
+            _txtNewSnippetItem = new TextBox { Dock = DockStyle.Fill, Margin = SPad(0, 0, 0, 4) };
+            WinFormsDpiHelper.SetCueBanner(_txtNewSnippetItem, T("輸入要新增的符號或常用文字...", "输入要新增的符号或常用文字...", "Enter a symbol or snippet..."));
             var itemBtns = SuspendBox(new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0) });
-            _btnSnippetAddItem = new Button { Text = T("新增", "新增", "Add"), AutoSize = true, MinimumSize = SSize(60, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
-            _btnSnippetDelItem = new Button { Text = T("刪除", "删除", "Delete"), AutoSize = true, MinimumSize = SSize(64, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
-            _btnSnippetUpItem = new Button { Text = T("上移", "上移", "Up"), AutoSize = true, MinimumSize = SSize(56, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
-            _btnSnippetDnItem = new Button { Text = T("下移", "下移", "Down"), AutoSize = true, MinimumSize = SSize(60, 28), Padding = SPad(6, 2, 6, 2), Margin = new Padding(0) };
+            _btnSnippetAddItem = new Button { Text = T("新增", "新增", "Add"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(60, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
+            _btnSnippetDelItem = new Button { Text = T("刪除", "删除", "Delete"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(64, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
+            _btnSnippetUpItem = new Button { Text = T("上移", "上移", "Up"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(56, 28), Padding = SPad(6, 2, 6, 2), Margin = SPad(0, 0, 6, 0) };
+            _btnSnippetDnItem = new Button { Text = T("下移", "下移", "Down"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(60, 28), Padding = SPad(6, 2, 6, 2), Margin = new Padding(0) };
             _btnSnippetAddItem.Click += (s, e) => AddSnippetItem();
             _btnSnippetDelItem.Click += (s, e) => RemoveSelectedSnippetItem();
             _btnSnippetUpItem.Click += (s, e) => MoveSelectedSnippetItem(-1);
@@ -4329,11 +4829,11 @@ namespace KeyKeyPreferences
             itemBtns.Controls.Add(_btnSnippetDelItem);
             itemBtns.Controls.Add(_btnSnippetUpItem);
             itemBtns.Controls.Add(_btnSnippetDnItem);
-            itemBar.Controls.Add(_txtNewSnippetItem, 0, 0);
-            itemBar.Controls.Add(itemBtns, 0, 1);
+            itemBar.Controls.Add(_txtNewSnippetItem, 0, 1);
+            itemBar.Controls.Add(itemBtns, 0, 2);
             right.Controls.Add(itemBar, 0, 1);
             grpItems.Controls.Add(right);
-            outer.Controls.Add(grpItems, 1, 1);
+            outer.Controls.Add(grpItems, 1, 3);
 
             page.Controls.Add(outer);
             return page;
@@ -4464,6 +4964,44 @@ namespace KeyKeyPreferences
             RefreshSelectedSnippetCategory();
         }
 
+        private void RefreshSnippetDiagnosticBanners(CannedCategoryEntry selectedCat)
+        {
+            bool lexiconMissing = _builtInSnippetsLoaded && _builtInCannedCategories.Count == 0;
+            _snippetLexiconWarningVisible = lexiconMissing;
+            if (_lblSnippetLexiconWarning != null && !_lblSnippetLexiconWarning.IsDisposed)
+            {
+                if (lexiconMissing)
+                {
+                    string displayPath = string.IsNullOrEmpty(_systemDbPath)
+                        ? T("(未設定)", "(未设置)", "(not set)")
+                        : _systemDbPath;
+                    _lblSnippetLexiconWarning.Text = T(
+                        "無法載入內建符號詞庫（找不到系統詞庫或無內建分類：" + displayPath + "）。您仍可於下方建立並使用個人分類與常用文字。",
+                        "无法加载内置符号词库（找不到系统词库或无内置分类：" + displayPath + "）。您仍可在下方建立并使用个人分类与常用文字。",
+                        "Built-in symbol lexicon could not be loaded (" + displayPath + "). You can still create and use personal categories below.");
+                }
+                _lblSnippetLexiconWarning.Visible = lexiconMissing;
+            }
+
+            bool isBuiltInSel = selectedCat != null && selectedCat.IsBuiltIn;
+            _snippetReadOnlyInfoVisible = isBuiltInSel;
+            if (_lblSnippetReadOnlyInfo != null && !_lblSnippetReadOnlyInfo.IsDisposed)
+            {
+                _lblSnippetReadOnlyInfo.Visible = isBuiltInSel;
+            }
+        }
+
+        private void UpdateSnippetItemActionButtons()
+        {
+            var cat = _lstSnippetCategories != null ? (_lstSnippetCategories.SelectedItem as CannedCategoryEntry) : null;
+            bool editable = (cat != null && !cat.IsBuiltIn);
+            int idx = _lstSnippetItems != null ? _lstSnippetItems.SelectedIndex : -1;
+            int cnt = _lstSnippetItems != null ? _lstSnippetItems.Items.Count : 0;
+            if (_btnSnippetDelItem != null) _btnSnippetDelItem.Enabled = editable && idx >= 0 && idx < cnt;
+            if (_btnSnippetUpItem != null) _btnSnippetUpItem.Enabled = editable && idx > 0 && idx < cnt;
+            if (_btnSnippetDnItem != null) _btnSnippetDnItem.Enabled = editable && idx >= 0 && idx < cnt - 1;
+        }
+
         private void RefreshSelectedSnippetCategory()
         {
             _loadingSnippetPane = true;
@@ -4489,9 +5027,8 @@ namespace KeyKeyPreferences
                 if (_btnSnippetRemCat != null) _btnSnippetRemCat.Enabled = editable;
                 if (_txtNewSnippetItem != null) _txtNewSnippetItem.Enabled = editable;
                 if (_btnSnippetAddItem != null) _btnSnippetAddItem.Enabled = editable;
-                if (_btnSnippetDelItem != null) _btnSnippetDelItem.Enabled = editable;
-                if (_btnSnippetUpItem != null) _btnSnippetUpItem.Enabled = editable;
-                if (_btnSnippetDnItem != null) _btnSnippetDnItem.Enabled = editable;
+                RefreshSnippetDiagnosticBanners(cat);
+                UpdateSnippetItemActionButtons();
             }
             finally
             {
@@ -4504,7 +5041,7 @@ namespace KeyKeyPreferences
             EnsureSnippetsPopulated();
             string name = (_txtNewSnippetCategory.Text ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(name))
-                name = T("自訂罐頭訊息", "自定义罐头讯息", "Custom Snippets");
+                name = T("自訂常用文字", "自定义常用文字", "Custom Snippets");
             for (int i = 0; i < _userCannedCategories.Count; ++i)
             {
                 if (string.Equals(_userCannedCategories[i].Name, name, StringComparison.Ordinal))
@@ -4542,7 +5079,7 @@ namespace KeyKeyPreferences
             if (cat != null && cat.IsBuiltIn) return;
             if (cat == null)
             {
-                string defaultName = T("自訂罐頭訊息", "自定义罐头讯息", "Custom Snippets");
+                string defaultName = T("自訂常用文字", "自定义常用文字", "Custom Snippets");
                 cat = new CannedCategoryEntry(defaultName, false);
                 _userCannedCategories.Add(cat);
                 PopulateSnippetsList(defaultName);
@@ -4685,9 +5222,19 @@ namespace KeyKeyPreferences
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+            string schemeDisplay = GetCantoneseSchemeDisplayName(activeScheme);
+            string editPromptText = isCanto
+                ? T(
+                    "為每個字選擇或輸入正確讀音（目前粵語方案：" + schemeDisplay + "；破音字可由下拉選單點選）：",
+                    "为每个字选择或输入正确读音（当前粤语方案：" + schemeDisplay + "；多音字可由下拉菜单点选）：",
+                    "Choose or type the reading for each character (active Cantonese scheme: " + schemeDisplay + "; pick polyphones from dropdown):")
+                : T(
+                    "為每個字選擇或輸入正確讀音（破音字可由下拉選單點選）：",
+                    "为每个字选择或输入正确读音（多音字可由下拉菜单点选）：",
+                    "Choose or type the reading for each character (select polyphones from the dropdown):");
             layout.Controls.Add(new Label
             {
-                Text = T("為每個字選擇或輸入正確讀音（破音字可由下拉選單點選）：", "为每个字选择或输入正确读音（多音字可由下拉菜单点选）：", "Choose or type the reading for each character (select polyphones from the dropdown):"),
+                Text = editPromptText,
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
@@ -4935,8 +5482,9 @@ namespace KeyKeyPreferences
                 dlgFonts.Dispose();
             };
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = SPad(12) };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = SPad(12) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -4950,8 +5498,26 @@ namespace KeyKeyPreferences
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
-                Margin = SPad(0, 0, 0, 8)
+                Margin = SPad(0, 0, 0, 6)
             }, 0, 0);
+
+            var lblEmpty = new Label
+            {
+                Text = T(
+                    "目前沒有已排斥的詞彙。輸入時若曾按 Delete 或 Ctrl+Backspace 隱藏候選詞，將會顯示於此處。",
+                    "当前没有已排斥的词汇。输入时若曾按 Delete 或 Ctrl+Backspace 隐藏候选词，将会显示于此处。",
+                    "No excluded phrases yet. Any candidate you hide with Delete or Ctrl+Backspace while typing will appear here."),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                BackColor = Color.FromArgb(241, 245, 249),
+                BorderStyle = BorderStyle.FixedSingle,
+                Padding = SPad(8, 6, 8, 6),
+                Margin = SPad(0, 0, 0, 6),
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Visible = false
+            };
+            layout.Controls.Add(lblEmpty, 0, 1);
 
             var grid = new DataGridView
             {
@@ -4985,9 +5551,24 @@ namespace KeyKeyPreferences
             };
             grid.RowTemplate.Height = Math.Max(24, S(28));
             grid.Columns.Add("Phrase", T("已排斥詞彙", "已排斥词汇", "Excluded Phrase"));
-            grid.Columns.Add("Reading", T("讀音（粵語／拼音／注音）", "读音（粤语／拼音／注音）", "Reading (Cantonese / Pinyin / Bopomofo)"));
+            grid.Columns.Add("Reading", T("讀音（粵語／拼音／注音）", "读音（粤语／拼音／注音）", "Reading (Canto / Pinyin / Bopomofo)"));
+            grid.Columns[0].FillWeight = 35f;
+            grid.Columns[1].FillWeight = 65f;
             EnableDoubleBuffering(grid);
-            layout.Controls.Add(grid, 0, 1);
+            layout.Controls.Add(grid, 0, 2);
+
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, WrapContents = false, Padding = SPad(0, 8, 0, 0) };
+            var btnClose = new Button { Text = T("關閉", "关闭", "Close"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(92, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0), DialogResult = DialogResult.OK };
+            var btnRestoreAll = new Button { Text = T("全部還原", "全部还原", "Restore All"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(96, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0) };
+            var btnRestore = new Button { Text = T("還原選取", "还原选中", "Restore Selected"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(112, 30), Padding = SPad(8, 2, 8, 2), Margin = new Padding(0) };
+
+            Action updateExclButtons = () =>
+            {
+                bool hasRows = grid.Rows.Count > 0;
+                lblEmpty.Visible = !hasRows;
+                btnRestoreAll.Enabled = hasRows;
+                btnRestore.Enabled = hasRows && grid.SelectedRows.Count > 0;
+            };
 
             Action reloadExclusions = () =>
             {
@@ -5007,13 +5588,10 @@ namespace KeyKeyPreferences
                         grid.Rows[idx].Tag = new PhraseRowKey(p, r);
                     }
                 }
+                updateExclButtons();
             };
+            grid.SelectionChanged += (s, e) => updateExclButtons();
             reloadExclusions();
-
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, WrapContents = false, Padding = SPad(0, 8, 0, 0) };
-            var btnClose = new Button { Text = T("關閉", "关闭", "Close"), AutoSize = true, MinimumSize = SSize(92, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0), DialogResult = DialogResult.OK };
-            var btnRestoreAll = new Button { Text = T("全部還原", "全部还原", "Restore All"), AutoSize = true, MinimumSize = SSize(96, 30), Padding = SPad(8, 2, 8, 2), Margin = SPad(6, 0, 0, 0) };
-            var btnRestore = new Button { Text = T("還原選取", "还原选中", "Restore Selected"), AutoSize = true, MinimumSize = SSize(112, 30), Padding = SPad(8, 2, 8, 2), Margin = new Padding(0) };
 
             btnRestore.Click += (s, e) =>
             {
@@ -5044,7 +5622,7 @@ namespace KeyKeyPreferences
             bar.Controls.Add(btnClose);
             bar.Controls.Add(btnRestoreAll);
             bar.Controls.Add(btnRestore);
-            layout.Controls.Add(bar, 0, 2);
+            layout.Controls.Add(bar, 0, 3);
             dlg.Controls.Add(layout);
             dlg.CancelButton = btnClose;
             return dlg;
@@ -5052,13 +5630,13 @@ namespace KeyKeyPreferences
 
         private Panel BuildAboutTab()
         {
-            var page = SuspendBox(new Panel { AutoScroll = true, Padding = SPad(12, 8, 12, 12) });
+            var page = SuspendBox(new Panel { AutoScroll = true, Padding = SPad(12, 6, 12, 8) });
             var stack = SuspendBox(new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 1,
-                RowCount = 6
+                RowCount = 5
             });
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -5066,9 +5644,8 @@ namespace KeyKeyPreferences
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var hero = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = SPad(0, 0, 0, 10) });
+            var hero = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = SPad(0, 0, 0, 8) });
             hero.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             hero.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             hero.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -5087,7 +5664,7 @@ namespace KeyKeyPreferences
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
-                Margin = SPad(0, 4, 0, 2)
+                Margin = SPad(0, 2, 0, 2)
             }, 0, 0);
             heroText.Controls.Add(new Label
             {
@@ -5144,8 +5721,8 @@ namespace KeyKeyPreferences
                 Text = T("版本更新", "版本更新", "Software Update"),
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                Padding = SPad(10, 6, 10, 8),
-                Margin = SPad(0, 0, 0, 10)
+                Padding = SPad(10, 4, 10, 8),
+                Margin = SPad(0, 0, 0, 8)
             });
             var updLayout = SuspendBox(new TableLayoutPanel
             {
@@ -5241,50 +5818,29 @@ namespace KeyKeyPreferences
             stack.Controls.Add(new Label
             {
                 Text = T(
-                    "內建智慧粵語（新耶魯預設、耶魯、劉錫祥、教院、粵拼）、鬆馳耶魯 (RelaxHK，Keith Li 基於耶魯個人修訂的 .cin，具備寬鬆廣東話懶音拼法容錯)、" +
-                    "新耶魯 (NewYale，跨習慣單字香港粵語 .cin)、混合輸入（倉頡＋粵語＋英譯）、倉頡五代（香港）、速成五代（香港）、倉頡三代、速成三代、五筆畫、漢語拼音與注音，並支援全域英譯開關、匯入自訂 .cin 表格、常用字置頂與繁簡轉換。\n\n" +
+                    "內建智慧粵語（新耶魯預設、耶魯、劉錫祥、教院、粵拼）、混合輸入（倉頡＋粵語＋英譯）、新耶魯（單字碼表）、鬆馳耶魯 (RelaxHK，Keith Li 個人修訂耶魯 .cin)、" +
+                    "速成三代、倉頡三代、速成五代（香港）、倉頡五代（香港）、五筆畫、漢語拼音、好打注音與傳統注音，並支援全域英譯、自訂 .cin 表格與繁簡轉換。\n\n" +
                     "開放原始碼詞庫致謝（MIT License，詳見 THIRD_PARTY_NOTICES.md）：\n" +
-                    "• RelaxHK 鬆馳耶魯 (Keith Li, MIT)  • NewYale 新耶魯 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
-                    "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
-                    "• Unicode 16.0.0 Unihan (Unicode-3.0)  • McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
-                    "内置智慧粤语（新耶鲁默认、耶鲁、刘锡祥、教院、粤拼）、松驰耶鲁 (RelaxHK，Keith Li 基于耶鲁个人修订的 .cin，具备宽松广东话懒音拼法容错)、" +
-                    "新耶鲁 (NewYale，跨习惯单字香港粤语 .cin)、混合输入（仓颉＋粤语＋英译）、仓颉五代（香港）、速成五代（香港）、仓颉三代、速成三代、五笔画、汉语拼音与注音，并支持全局英译开关、导入自定义 .cin 码表、常用字置顶与繁简转换。\n\n" +
+                    "• RelaxHK / NewYale (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)  • Rime Cantonese / CanCLID (CC-BY-4.0)\n" +
+                    "• YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)  • Unicode 16.0.0 Unihan (Unicode-3.0)\n" +
+                    "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
+                    "内置智慧粤语（新耶鲁默认、耶鲁、刘锡祥、教院、粤拼）、混合输入（仓颉＋粤语＋英译）、新耶鲁（单字码表）、松驰耶鲁 (RelaxHK，Keith Li 个人修订耶鲁 .cin)、" +
+                    "速成三代、仓颉三代、速成五代（香港）、仓颉五代（香港）、五笔画、汉语拼音、好打注音与传统注音，并支持全局英译、自定义 .cin 码表与繁简转换。\n\n" +
                     "开源词库致谢（MIT License，详见 THIRD_PARTY_NOTICES.md）：\n" +
-                    "• RelaxHK 松驰耶鲁 (Keith Li, MIT)  • NewYale 新耶鲁 (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
-                    "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
-                    "• Unicode 16.0.0 Unihan (Unicode-3.0)  • McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
-                    "Includes Smart Cantonese (NewYale default, Yale, Sidney Lau, EduHK, Jyutping), RelaxHK Cantonese (Keith Li's personal Yale-derived Cantonese .cin " +
-                    "with relaxed lazy-sound tolerance), NewYale Cantonese (multi-habit HK Cantonese .cin), Mixed (Cangjie + Cantonese + EN), Cangjie 5 (HK), Quick 5 (HK), Cangjie 3, Quick 3, 5-Stroke, Hanyu Pinyin, and Phonetic, plus global English translation toggle and custom .cin support.\n\n" +
+                    "• RelaxHK / NewYale (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)  • Rime Cantonese / CanCLID (CC-BY-4.0)\n" +
+                    "• YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)  • Unicode 16.0.0 Unihan (Unicode-3.0)\n" +
+                    "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)",
+                    "Includes Smart Cantonese (NewYale default, Yale, Sidney Lau, EduHK, Jyutping), Mixed (Cangjie + Cantonese + EN), NewYale (Single-Char Table), RelaxHK Cantonese (Keith Li's Yale-derived .cin), " +
+                    "Quick 3, Cangjie 3, Quick 5 (HK), Cangjie 5 (HK), 5-Stroke, Hanyu Pinyin, Smart Phonetic & Traditional Phonetic, plus global English translation and custom .cin tables.\n\n" +
                     "Open-Source Lexicon Attributions (MIT License, see THIRD_PARTY_NOTICES.md):\n" +
-                    "• RelaxHK .cin (Keith Li, MIT)  • NewYale .cin (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)\n" +
-                    "• Rime Cantonese / CanCLID (CC-BY-4.0)  • YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)\n" +
-                    "• Unicode 16.0.0 Unihan (Unicode-3.0)  • McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)"),
+                    "• RelaxHK / NewYale (Keith Li, MIT / CC-BY-4.0)  • OpenVanilla (MIT)  • Rime Cantonese / CanCLID (CC-BY-4.0)\n" +
+                    "• YuetYam (CC0-1.0)  • Jackchows Cangjie5 HK (MIT)  • Unicode 16.0.0 Unihan (Unicode-3.0)\n" +
+                    "• McBopomofo (MIT)  • OpenFormosa / ChiaKey-Lexicon (CC0-1.0 / CC-BY-4.0)  • OpenCC (Apache-2.0)"),
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
-                Margin = SPad(0, 0, 0, 10)
+                Margin = SPad(0, 0, 0, 8)
             }, 0, 2);
-
-            var grpSandbox = SuspendBox(new WinFormsDpiHelper.WidthAwareGroupBox
-            {
-                Text = T("即時試打測試區（按 Win + Space 切換至 KeyKey）", "实时试打测试区（按 Win + Space 切换至 KeyKey）", "Live Typing Sandbox (Press Win + Space to switch to KeyKey)"),
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                Padding = SPad(10, 6, 10, 10),
-                Margin = SPad(0, 0, 0, 10)
-            });
-            _txtLiveSandbox = new TextBox
-            {
-                Dock = DockStyle.Top,
-                Multiline = true,
-                AcceptsReturn = true,
-                ScrollBars = ScrollBars.Vertical,
-                Height = S(56),
-                Font = F(11f),
-                Text = string.Empty
-            };
-            grpSandbox.Controls.Add(_txtLiveSandbox);
-            stack.Controls.Add(grpSandbox, 0, 3);
 
             var metaStack = SuspendBox(new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 3, Margin = SPad(0, 0, 0, 8) });
             metaStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -5315,7 +5871,7 @@ namespace KeyKeyPreferences
                 AutoSize = true,
                 UseMnemonic = false,
                 Dock = DockStyle.Fill,
-                Margin = SPad(0, 2, 0, 4)
+                Margin = SPad(0, 2, 0, 2)
             };
             lnkRelease.LinkClicked += (s, e) =>
             {
@@ -5323,10 +5879,10 @@ namespace KeyKeyPreferences
                 catch { }
             };
             metaStack.Controls.Add(lnkRelease, 0, 2);
-            stack.Controls.Add(metaStack, 0, 4);
+            stack.Controls.Add(metaStack, 0, 3);
 
             var actionRow = SuspendBox(new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false });
-            var btnOpenDir = new Button { Text = T("開啟設定資料夾", "打开设置文件夹", "Open User Data Folder"), AutoSize = true, MinimumSize = SSize(140, 32), Padding = SPad(8, 2, 8, 2) };
+            var btnOpenDir = new Button { Text = T("開啟設定資料夾", "打开设置文件夹", "Open User Data Folder"), UseMnemonic = false, AutoSize = true, MinimumSize = SSize(140, 30), Padding = SPad(8, 2, 8, 2) };
             btnOpenDir.Click += (s, e) =>
             {
                 try
@@ -5344,11 +5900,8 @@ namespace KeyKeyPreferences
                         MessageBoxIcon.Warning);
                 }
             };
-            var btnQuickCin = new Button { Text = T("匯入 .cin 表格...", "导入 .cin 码表...", "Import .cin Table..."), AutoSize = true, MinimumSize = SSize(140, 32), Padding = SPad(8, 2, 8, 2) };
-            btnQuickCin.Click += (s, e) => { SelectPage(_tabGeneric); InstallCinDialog(); };
             actionRow.Controls.Add(btnOpenDir);
-            actionRow.Controls.Add(btnQuickCin);
-            stack.Controls.Add(actionRow, 0, 5);
+            stack.Controls.Add(actionRow, 0, 4);
 
             page.Controls.Add(stack);
             return page;
@@ -5795,6 +6348,7 @@ namespace KeyKeyPreferences
                     WorkingDirectory = verified.StageDirectory,
                     UseShellExecute = true
                 });
+                _suppressUnsavedClosePrompt = true;
                 Close();
             }
             catch (Exception launchEx)
@@ -6117,8 +6671,11 @@ namespace KeyKeyPreferences
             try
             {
                 _lstGenericModules.Items.Clear();
+
+                // Canonical v1.2.1 order: #2 BlendedMixed first, then built-in .cin modules, then custom .cin tables.
+                _lstGenericModules.Items.Add(new ModuleListItem("BlendedMixed", GetBuiltInModuleDisplayName("BlendedMixed")));
+
                 List<CinTableInfo> allGeneric = GetAllConfigurableGenericModules();
-                int targetIdx = -1;
                 for (int i = 0; i < allGeneric.Count; ++i)
                 {
                     CinTableInfo cin = allGeneric[i];
@@ -6127,10 +6684,29 @@ namespace KeyKeyPreferences
                         _genericDocs[cin.ModuleId] = CinHelper.LoadOrCreateDefaultGenericPlist(_userDir, cin.ModuleId);
                     }
                     _lstGenericModules.Items.Add(new ModuleListItem(cin.ModuleId, cin.GetLocalizedName(_lang)));
-                    if (!string.IsNullOrEmpty(selectModuleId) &&
-                        string.Equals(cin.ModuleId, selectModuleId, StringComparison.OrdinalIgnoreCase))
+                }
+
+                string desiredId = selectModuleId;
+                if (string.IsNullOrEmpty(desiredId) && _generalDoc != null)
+                {
+                    string primaryId = _generalDoc.GetString("PrimaryInputMethod", PlistStore.DefaultPrimaryInputMethod);
+                    if (!string.IsNullOrEmpty(primaryId))
                     {
-                        targetIdx = i;
+                        desiredId = primaryId;
+                    }
+                }
+
+                int targetIdx = -1;
+                if (!string.IsNullOrEmpty(desiredId))
+                {
+                    for (int i = 0; i < _lstGenericModules.Items.Count; ++i)
+                    {
+                        var item = _lstGenericModules.Items[i] as ModuleListItem;
+                        if (item != null && string.Equals(item.Id, desiredId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            targetIdx = i;
+                            break;
+                        }
                     }
                 }
 
@@ -6163,33 +6739,85 @@ namespace KeyKeyPreferences
             CommitActiveGenericControlsToDoc();
         }
 
+        private void RefreshBlendedGlobalStatusLabel()
+        {
+            if (_lblBlendedGlobalStatus == null || _lblBlendedGlobalStatus.IsDisposed) return;
+            bool assocOn = _chkAssociatedPhrase != null && _chkAssociatedPhrase.Checked;
+            bool enOn = _chkEnableEnglishTranslation != null && _chkEnableEnglishTranslation.Checked;
+            string onTxt = T("已開啟", "已开启", "ON");
+            string offTxt = T("已關閉", "已关闭", "OFF");
+            _lblBlendedGlobalStatus.Text = T(
+                "目前全域設定：聯想詞（" + (assocOn ? onTxt : offTxt) + "） · 英譯中／粵候選（" + (enOn ? onTxt : offTxt) + "）",
+                "当前全局设置：联想词（" + (assocOn ? onTxt : offTxt) + "） · 英译中／粤候选（" + (enOn ? onTxt : offTxt) + "）",
+                "Global switches: Associated Phrases (" + (assocOn ? onTxt : offTxt) + ") · English Translation (" + (enOn ? onTxt : offTxt) + ")");
+        }
+
         private void CommitActiveGenericControlsToDoc()
         {
             if (string.IsNullOrEmpty(_activeGenericModuleId)) return;
+            TableModuleKind kind = GetTableModuleKind(_activeGenericModuleId);
+            if (kind == TableModuleKind.BlendedMixed)
+            {
+                if (_blendedMixedDoc != null)
+                {
+                    if (_cmbBlendedCjGen != null)
+                    {
+                        string blendedGen = string.Equals(SelectedComboKey(_cmbBlendedCjGen, "3"), "5", StringComparison.Ordinal) ? "5" : "3";
+                        _blendedMixedDoc.SetString("CangjieGeneration", blendedGen);
+                    }
+                    if (_cmbBlendedSpaceMode != null)
+                    {
+                        string defKey = PlistStore.DefaultUseSpaceAsFirstCandidate ? "SendCandidate" : "NextPage";
+                        _blendedMixedDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey",
+                            string.Equals(SelectedComboKey(_cmbBlendedSpaceMode, defKey), "SendCandidate", StringComparison.Ordinal));
+                    }
+                }
+                return;
+            }
+
             PlistDocument doc;
             if (!_genericDocs.TryGetValue(_activeGenericModuleId, out doc) || doc == null) return;
 
-            doc.SetString("MaximumRadicalLength", ((int)_numGenMaxLen.Value).ToString());
+            // Lossless write: only persist keys owned by the controls visible for this TableModuleKind.
             doc.SetString("UseOverrideTable", EffectivePunctuationStyleKey(_cmbGenPunctStyle));
-            doc.SetBool("ShouldCommitAtMaximumRadicalLength", _chkGenCommitAtMax.Checked);
+            if (_cmbGenSpaceMode != null)
+            {
+                string defSpaceKey = PlistStore.DefaultUseSpaceAsFirstCandidate ? "SendCandidate" : "NextPage";
+                doc.SetBool("UseSpaceAsFirstCandidateSelectionKey",
+                    string.Equals(SelectedComboKey(_cmbGenSpaceMode, defSpaceKey), "SendCandidate", StringComparison.Ordinal));
+            }
             doc.SetBool("UseDynamicFrequency", _chkGenDynamicFreq.Checked);
-            doc.SetBool("ClearReadingBufferAtCompositionError", _chkGenClearOnError.Checked);
-            doc.SetBool("ComposeWhileTyping", _chkGenAutoCompose.Checked);
-            doc.SetBool("UseSpaceAsFirstCandidateSelectionKey", _chkGenSpaceFirst.Checked);
+            bool liveCompose = _rbGenComposeLive != null && _rbGenComposeLive.Checked;
+            doc.SetBool("ComposeWhileTyping", liveCompose);
+            doc.SetBool("ClearReadingBufferAtCompositionError", !liveCompose && _chkGenClearOnError != null && _chkGenClearOnError.Checked);
             doc.SetBool("ShiftKeyAlwaysCommitUppercaseCharacters", _chkGenShiftUppercase != null && _chkGenShiftUppercase.Checked);
-            doc.SetString("MatchOneChar", _txtGenMatchOne.Text ?? string.Empty);
-            doc.SetString("MatchZeroOrMoreChar", _txtGenMatchMore.Text ?? string.Empty);
-            if (string.Equals(_activeGenericModuleId, "Generic-stroke5-cin", StringComparison.OrdinalIgnoreCase))
+
+            if (_genCharSetVisible && _cmbGenCharSet != null)
+            {
+                doc.SetString("UseCharactersSupportedByEncoding", EffectiveCharacterSetKey(_cmbGenCharSet));
+            }
+            if (_genMaxLenVisible && _numGenMaxLen != null)
+            {
+                doc.SetString("MaximumRadicalLength", ((int)_numGenMaxLen.Value).ToString());
+            }
+            if (_genCommitAtMaxVisible && _chkGenCommitAtMax != null)
+            {
+                doc.SetBool("ShouldCommitAtMaximumRadicalLength", _chkGenCommitAtMax.Checked);
+            }
+            if (_genWildcardCheckVisible && _chkGenWildcard != null)
+            {
+                doc.SetString("MatchOneChar", _chkGenWildcard.Checked ? "?" : string.Empty);
+                doc.SetString("MatchZeroOrMoreChar", _chkGenWildcard.Checked ? "*" : string.Empty);
+            }
+            else if (_genWildcardGroupVisible && _txtGenMatchOne != null && _txtGenMatchMore != null)
+            {
+                doc.SetString("MatchOneChar", _txtGenMatchOne.Text ?? string.Empty);
+                doc.SetString("MatchZeroOrMoreChar", _txtGenMatchMore.Text ?? string.Empty);
+            }
+            if (_stroke5NumpadVisible)
             {
                 doc.SetBool("UseNumpadStrokeKeys", _chkGenStroke5Numpad != null && _chkGenStroke5Numpad.Checked);
                 doc.SetBool("UseUiojklStrokeKeys", _chkGenStroke5Uiojkl != null && _chkGenStroke5Uiojkl.Checked);
-            }
-            if (string.Equals(_activeGenericModuleId, "Generic-cj5-hk-cin", StringComparison.Ordinal) ||
-                string.Equals(_activeGenericModuleId, "Generic-simplex5-hk-cin", StringComparison.Ordinal) ||
-                string.Equals(_activeGenericModuleId, "Generic-cj-cin", StringComparison.Ordinal) ||
-                string.Equals(_activeGenericModuleId, "Generic-simplex-cin", StringComparison.Ordinal))
-            {
-                LoadCangjieSimplexControlsFromDocs();
             }
         }
 
@@ -6203,46 +6831,104 @@ namespace KeyKeyPreferences
                 {
                     _activeGenericModuleId = null;
                     _btnGenericRemove.Enabled = false;
+                    _blendedGroupVisible = false;
                     _stroke5NumpadVisible = false;
-                    if (_grpGenStroke5Numpad != null)
-                    {
-                        _grpGenStroke5Numpad.Visible = false;
-                        _grpGenStroke5Numpad.Enabled = false;
-                    }
-                    if (_chkGenStroke5Uiojkl != null) _chkGenStroke5Uiojkl.Checked = false;
-                    if (_chkGenStroke5Numpad != null) _chkGenStroke5Numpad.Checked = false;
-                    _grpGenBasic.Enabled = false;
-                    _grpGenTyping.Enabled = false;
-                    _grpGenWildcard.Enabled = false;
-                    _lblGenericTitle.Text = T("尚未安裝自訂 .cin 表格", "尚未安装自定义 .cin 码表", "No custom .cin tables installed");
+                    _genCharSetVisible = false;
+                    _genMaxLenVisible = false;
+                    _genCommitAtMaxVisible = false;
+                    _genWildcardCheckVisible = false;
+                    _genWildcardGroupVisible = false;
+                    if (_grpBlended != null) _grpBlended.Visible = false;
+                    if (_grpGenStroke5Numpad != null) { _grpGenStroke5Numpad.Visible = false; _grpGenStroke5Numpad.Enabled = false; }
+                    if (_grpGenBasic != null) _grpGenBasic.Visible = false;
+                    if (_grpGenTyping != null) _grpGenTyping.Visible = false;
+                    if (_grpGenWildcard != null) _grpGenWildcard.Visible = false;
+                    _lblGenericTitle.Text = T("尚未選擇輸入法或碼表", "尚未选择输入法或码表", "No table selected");
                     _lblGenericSubtitle.Text = T(
-                        "點擊左側「匯入 .cin...」、拖曳 .cin 檔案到此視窗，或在檔案總管雙擊 .cin 檔案即可安裝。",
-                        "点击左侧“导入 .cin...”、拖曳 .cin 文件到此窗口，或在资源管理器双击 .cin 文件即可安装。",
-                        "Click \"Import .cin...\", drag & drop a .cin file here, or double-click any .cin file in Windows Explorer.");
-                    _numGenMaxLen.Value = 20;
-                    SelectPunctuationStyleCombo(_cmbGenPunctStyle, string.Empty);
-                    _chkGenCommitAtMax.Checked = false;
-                    _chkGenDynamicFreq.Checked = true;
-                    _chkGenClearOnError.Checked = false;
-                    _chkGenAutoCompose.Checked = false;
-                    _chkGenSpaceFirst.Checked = false;
-                    if (_chkGenShiftUppercase != null) _chkGenShiftUppercase.Checked = false;
-                    _txtGenMatchOne.Text = string.Empty;
-                    _txtGenMatchMore.Text = string.Empty;
+                        "從左側列表選擇輸入法，或點擊「匯入 .cin...」安裝自訂表格。",
+                        "从左侧列表选择输入法，或点击“导入 .cin...”安装自定义码表。",
+                        "Select an input method on the left, or click \"Import .cin...\" to add a custom table.");
                     return;
                 }
 
                 _activeGenericModuleId = selected.Id;
-                bool isStroke5 = string.Equals(selected.Id, "Generic-stroke5-cin", StringComparison.OrdinalIgnoreCase);
+                TableModuleKind kind = GetTableModuleKind(selected.Id);
+                bool isBlended = (kind == TableModuleKind.BlendedMixed);
+                bool isStroke5 = (kind == TableModuleKind.Stroke5);
+                bool isCangjie = (kind == TableModuleKind.Cangjie);
+                bool isQuick = (kind == TableModuleKind.Quick);
+                bool isCantoCin = (kind == TableModuleKind.CantoneseCin);
+                bool isCustomCin = (kind == TableModuleKind.CustomCin);
+
+                _blendedGroupVisible = isBlended;
                 _stroke5NumpadVisible = isStroke5;
+                _genCharSetVisible = isCangjie || isQuick;
+                _genMaxLenVisible = isCustomCin;
+                _genCommitAtMaxVisible = isCangjie || isStroke5 || isCustomCin;
+                _genWildcardCheckVisible = isCangjie;
+                _genWildcardGroupVisible = isCustomCin;
+
+                _lblGenericTitle.Text = selected.DisplayName;
+
+                if (isBlended)
+                {
+                    _btnGenericRemove.Enabled = false;
+                    _lblGenericSubtitle.Text = T(
+                        "單一輸入模式同時支援倉頡（三代／五代雙碼）、廣東話拼音及英文單字直出，無需手動切換中英文或碼表。",
+                        "单一输入模式同时支持仓颉（三代／五代双码）、广东话拼音及英文单词直出，无需手动切换中英文或码表。",
+                        "Single input mode blending Cangjie (CJ3 + CJ5 dual-code), Cantonese, and English translation without switching modes.");
+                    if (_grpBlended != null) _grpBlended.Visible = true;
+                    if (_grpGenStroke5Numpad != null) { _grpGenStroke5Numpad.Visible = false; _grpGenStroke5Numpad.Enabled = false; }
+                    if (_grpGenBasic != null) _grpGenBasic.Visible = false;
+                    if (_grpGenTyping != null) _grpGenTyping.Visible = false;
+                    if (_grpGenWildcard != null) _grpGenWildcard.Visible = false;
+
+                    if (_blendedMixedDoc != null)
+                    {
+                        string blendedGen = string.Equals(_blendedMixedDoc.GetString("CangjieGeneration", "3").Trim(), "5", StringComparison.Ordinal) ? "5" : "3";
+                        SelectComboByKey(_cmbBlendedCjGen, blendedGen);
+                        bool blendedSpaceSends = _blendedMixedDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", PlistStore.DefaultUseSpaceAsFirstCandidate);
+                        SelectComboByKey(_cmbBlendedSpaceMode, blendedSpaceSends ? "SendCandidate" : "NextPage");
+                    }
+                    RefreshBlendedGlobalStatusLabel();
+                    return;
+                }
+
+                if (_grpBlended != null) _grpBlended.Visible = false;
                 if (_grpGenStroke5Numpad != null)
                 {
                     _grpGenStroke5Numpad.Visible = isStroke5;
                     _grpGenStroke5Numpad.Enabled = isStroke5;
                 }
-                _grpGenBasic.Enabled = true;
-                _grpGenTyping.Enabled = true;
-                _grpGenWildcard.Enabled = true;
+                if (_lblGenCharSet != null) _lblGenCharSet.Visible = _genCharSetVisible;
+                if (_cmbGenCharSet != null) _cmbGenCharSet.Visible = _genCharSetVisible;
+                if (_lblGenMaxLen != null) _lblGenMaxLen.Visible = _genMaxLenVisible;
+                if (_numGenMaxLen != null) _numGenMaxLen.Visible = _genMaxLenVisible;
+                if (_grpGenBasic != null)
+                {
+                    _grpGenBasic.Visible = true;
+                    _grpGenBasic.Enabled = true;
+                    _grpGenBasic.Text = _genCharSetVisible
+                        ? T("碼表與字元集", "码表与字符集", "Table && Character Set")
+                        : (_genMaxLenVisible
+                            ? T("碼表設定", "码表设置", "Table Options")
+                            : T("空白鍵與標點符號", "空格键与标点符号", "Space Key && Punctuation"));
+                    if (_grpGenBasic.Controls.Count > 0)
+                    {
+                        _grpGenBasic.Controls[0].PerformLayout();
+                    }
+                    _grpGenBasic.PerformLayout();
+                }
+                if (_grpGenTyping != null) { _grpGenTyping.Visible = true; _grpGenTyping.Enabled = true; }
+                if (_chkGenCommitAtMax != null)
+                {
+                    _chkGenCommitAtMax.Visible = _genCommitAtMaxVisible;
+                    _chkGenCommitAtMax.Text = isCangjie
+                        ? T("打滿 5 碼自動送出唯一候選字", "打满 5 码自动送出唯一候选字", "Auto-commit when 5th radical is entered")
+                        : T("打到最大碼長時自動送出", "打到最大码长时自动送出", "Auto-commit at maximum code length");
+                }
+                if (_chkGenWildcard != null) _chkGenWildcard.Visible = _genWildcardCheckVisible;
+                if (_grpGenWildcard != null) { _grpGenWildcard.Visible = _genWildcardGroupVisible; _grpGenWildcard.Enabled = _genWildcardGroupVisible; }
 
                 CinTableInfo info = null;
                 List<CinTableInfo> allGeneric = GetAllConfigurableGenericModules();
@@ -6257,7 +6943,7 @@ namespace KeyKeyPreferences
                 bool isBuiltIn = (info != null && info.IsBuiltIn) || CinHelper.IsBuiltInGenericModule(selected.Id);
                 bool hasUserFile = CinHelper.HasUserInstalledCinFile(_userDir, selected.Id);
                 _btnGenericRemove.Enabled = hasUserFile;
-                _lblGenericTitle.Text = selected.DisplayName;
+
                 if (isBuiltIn && hasUserFile)
                 {
                     _lblGenericSubtitle.Text = T(
@@ -6288,6 +6974,13 @@ namespace KeyKeyPreferences
                             "内置香港五笔画码表，支持标准 hspnz、粤语顺手 wsadz，以及右侧字母键 macOS jklui（默认）或六码／T5 uiojkl 模式与数字小键盘单手模式。",
                             "Built-in Hong Kong 5-Stroke table supporting hspnz, Cantonese wsadz, right-hand macOS jklui (default) or G6/T5 uiojkl mode, plus G6 one-handed Numpad mode below.");
                     }
+                    else if (isCangjie || isQuick)
+                    {
+                        _lblGenericSubtitle.Text = T(
+                            "內建香港／經典字形碼表（可在「一般」分頁勾選啟用或停用）",
+                            "内置香港／经典字形码表（可在“常规”分页勾选启用或停用）",
+                            "Built-in shape-based table (enable or disable in the General tab)");
+                    }
                     else
                     {
                         _lblGenericSubtitle.Text = T(
@@ -6313,29 +7006,45 @@ namespace KeyKeyPreferences
                 int maxLen = doc.GetInt("MaximumRadicalLength", (info != null && info.MaxKeystroke.HasValue) ? info.MaxKeystroke.Value : 20);
                 bool defaultAuto = (!isBuiltIn)
                     ? ((info != null && info.AutoCompose.HasValue) ? info.AutoCompose.Value : false)
-                    : (string.Equals(selected.Id, "Generic-Relaxhk-cin", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(selected.Id, "Generic-NewYale-cin", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(selected.Id, "Generic-stroke5-cin", StringComparison.OrdinalIgnoreCase));
+                    : (isCantoCin || isStroke5);
                 bool autoComp = doc.GetBool("ComposeWhileTyping", defaultAuto);
-                bool clearErr = doc.GetBool("ClearReadingBufferAtCompositionError", false);
+                bool clearErr = doc.GetBool("ClearReadingBufferAtCompositionError", !defaultAuto && (isCangjie || isQuick));
                 if (autoComp && clearErr)
                 {
                     clearErr = false;
                     doc.SetBool("ClearReadingBufferAtCompositionError", false);
                 }
+
+                if (_genCharSetVisible && _cmbGenCharSet != null)
+                {
+                    string defEnc = CinHelper.IsBuiltInCangjieOrQuickModule(selected.Id) ? "BIG5-HKSCS" : string.Empty;
+                    SelectCharacterSetCombo(_cmbGenCharSet, doc.GetString("UseCharactersSupportedByEncoding", defEnc));
+                }
                 _numGenMaxLen.Value = Math.Max(_numGenMaxLen.Minimum, Math.Min(_numGenMaxLen.Maximum, maxLen));
                 SelectPunctuationStyleCombo(_cmbGenPunctStyle, doc.GetString("UseOverrideTable", string.Empty));
-                _chkGenCommitAtMax.Checked = doc.GetBool("ShouldCommitAtMaximumRadicalLength", false);
-                _chkGenDynamicFreq.Checked = doc.GetBool("UseDynamicFrequency", true);
+                bool genSpaceSends = doc.GetBool("UseSpaceAsFirstCandidateSelectionKey", PlistStore.DefaultUseSpaceAsFirstCandidate);
+                SelectComboByKey(_cmbGenSpaceMode, genSpaceSends ? "SendCandidate" : "NextPage");
+
+                if (_rbGenComposeLive != null) _rbGenComposeLive.Checked = autoComp;
+                if (_rbGenComposeManual != null) _rbGenComposeManual.Checked = !autoComp;
                 _chkGenClearOnError.Checked = clearErr;
-                _chkGenAutoCompose.Checked = autoComp;
-                _chkGenSpaceFirst.Checked = doc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false);
+                UpdateGenericComposeDependentState();
+
+                bool defaultDynFreq = !(isCangjie || string.Equals(selected.Id, "Generic-simplex-cin", StringComparison.OrdinalIgnoreCase));
+                _chkGenDynamicFreq.Checked = doc.GetBool("UseDynamicFrequency", defaultDynFreq);
+                _chkGenCommitAtMax.Checked = doc.GetBool("ShouldCommitAtMaximumRadicalLength", isQuick);
+                string matchOne = doc.GetString("MatchOneChar", isCangjie ? "?" : string.Empty);
+                string matchMore = doc.GetString("MatchZeroOrMoreChar", isCangjie ? "*" : string.Empty);
+                if (_chkGenWildcard != null)
+                {
+                    _chkGenWildcard.Checked = !string.IsNullOrEmpty(matchOne) || !string.IsNullOrEmpty(matchMore);
+                }
+                _txtGenMatchOne.Text = matchOne;
+                _txtGenMatchMore.Text = matchMore;
                 if (_chkGenShiftUppercase != null)
                 {
                     _chkGenShiftUppercase.Checked = doc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
                 }
-                _txtGenMatchOne.Text = doc.GetString("MatchOneChar", string.Empty);
-                _txtGenMatchMore.Text = doc.GetString("MatchZeroOrMoreChar", string.Empty);
                 if (_chkGenStroke5Uiojkl != null)
                 {
                     _chkGenStroke5Uiojkl.Checked = isStroke5 && doc.GetBool("UseUiojklStrokeKeys", false);
@@ -6348,147 +7057,6 @@ namespace KeyKeyPreferences
             finally
             {
                 _loadingGenericPane = false;
-            }
-        }
-
-        private static void ApplyMirroredGenericBool(PlistDocument doc, string key, bool value)
-        {
-            if (doc == null) return;
-            doc.SetBool(key, value);
-            if (value)
-            {
-                if (string.Equals(key, "ClearReadingBufferAtCompositionError", StringComparison.Ordinal))
-                {
-                    doc.SetBool("ComposeWhileTyping", false);
-                }
-                else if (string.Equals(key, "ComposeWhileTyping", StringComparison.Ordinal))
-                {
-                    doc.SetBool("ClearReadingBufferAtCompositionError", false);
-                }
-            }
-        }
-
-        private void RebindCangjieSimplexGeneration(string gen)
-        {
-            bool isGen3 = string.Equals(gen, "3", StringComparison.Ordinal);
-            _activeCjModuleId = isGen3 ? "Generic-cj-cin" : "Generic-cj5-hk-cin";
-            _activeSimplexModuleId = isGen3 ? "Generic-simplex-cin" : "Generic-simplex5-hk-cin";
-            PlistDocument cj;
-            if (_genericDocs.TryGetValue(_activeCjModuleId, out cj) && cj != null)
-            {
-                _cjDoc = cj;
-            }
-            PlistDocument sim;
-            if (_genericDocs.TryGetValue(_activeSimplexModuleId, out sim) && sim != null)
-            {
-                _simplexDoc = sim;
-            }
-            if (_grpCj != null)
-            {
-                _grpCj.Text = isGen3
-                    ? T("倉頡三代（經典 KeyKey）", "仓颉三代（经典 KeyKey）", "Cangjie 3 (Classic KeyKey)")
-                    : T("倉頡五代（香港）", "仓颉五代（香港）", "Cangjie 5 (HK)");
-            }
-            if (_grpSimplex != null)
-            {
-                _grpSimplex.Text = isGen3
-                    ? T("速成三代（經典 KeyKey）", "速成三代（经典 KeyKey）", "Quick 3 (Classic KeyKey)")
-                    : T("速成五代（香港）", "速成五代（香港）", "Quick 5 (HK)");
-            }
-            LoadCangjieSimplexControlsFromDocs();
-        }
-
-        private void MirrorCangjieBoolOption(string key, bool value)
-        {
-            ApplyMirroredGenericBool(_cjDoc, key, value);
-            if (string.Equals(_activeGenericModuleId, _activeCjModuleId, StringComparison.Ordinal))
-            {
-                LoadSelectedGenericPane();
-            }
-        }
-
-        private void MirrorCangjieStringOption(string key, string value)
-        {
-            if (_cjDoc != null) _cjDoc.SetString(key, value);
-            if (string.Equals(_activeGenericModuleId, _activeCjModuleId, StringComparison.Ordinal))
-            {
-                LoadSelectedGenericPane();
-            }
-        }
-
-        private void MirrorSimplexBoolOption(string key, bool value)
-        {
-            ApplyMirroredGenericBool(_simplexDoc, key, value);
-            if (string.Equals(_activeGenericModuleId, _activeSimplexModuleId, StringComparison.Ordinal))
-            {
-                LoadSelectedGenericPane();
-            }
-        }
-
-        private void MirrorSimplexStringOption(string key, string value)
-        {
-            if (_simplexDoc != null) _simplexDoc.SetString(key, value);
-            if (string.Equals(_activeGenericModuleId, _activeSimplexModuleId, StringComparison.Ordinal))
-            {
-                LoadSelectedGenericPane();
-            }
-        }
-
-        private void LoadCangjieSimplexControlsFromDocs()
-        {
-            _loadingCjSimplex = true;
-            try
-            {
-                if (_cjDoc != null)
-                {
-                    bool cjAuto = _cjDoc.GetBool("ComposeWhileTyping", false);
-                    bool cjClear = _cjDoc.GetBool("ClearReadingBufferAtCompositionError", true);
-                    if (cjAuto && cjClear)
-                    {
-                        cjClear = false;
-                        _cjDoc.SetBool("ClearReadingBufferAtCompositionError", false);
-                    }
-                    _chkCjCommitAtMax.Checked = _cjDoc.GetBool("ShouldCommitAtMaximumRadicalLength", false);
-                    _chkCjDynamicFreq.Checked = _cjDoc.GetBool("UseDynamicFrequency", false);
-                    _chkCjAutoCompose.Checked = cjAuto;
-                    _chkCjClearOnError.Checked = cjClear;
-                    string cjMatchZero = _cjDoc.GetString("MatchZeroOrMoreChar", "*");
-                    string cjMatchOne = _cjDoc.GetString("MatchOneChar", "?");
-                    _chkCjWildcard.Checked = !string.IsNullOrEmpty(cjMatchZero) || !string.IsNullOrEmpty(cjMatchOne);
-                    if (_chkCjShiftUppercase != null)
-                    {
-                        _chkCjShiftUppercase.Checked = _cjDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
-                    }
-                    SelectPunctuationStyleCombo(_cmbCjPunctStyle, _cjDoc.GetString("UseOverrideTable", string.Empty));
-                    string cjDefEnc = CinHelper.IsBuiltInCangjieOrQuickModule(_activeCjModuleId) ? "BIG5-HKSCS" : string.Empty;
-                    SelectCharacterSetCombo(_cmbCjCharSet, _cjDoc.GetString("UseCharactersSupportedByEncoding", cjDefEnc));
-                }
-                if (_simplexDoc != null)
-                {
-                    bool simAuto = _simplexDoc.GetBool("ComposeWhileTyping", false);
-                    bool simClear = _simplexDoc.GetBool("ClearReadingBufferAtCompositionError", true);
-                    if (simAuto && simClear)
-                    {
-                        simClear = false;
-                        _simplexDoc.SetBool("ClearReadingBufferAtCompositionError", false);
-                    }
-                    bool defSimDyn = !string.Equals(_activeSimplexModuleId, "Generic-simplex-cin", StringComparison.Ordinal);
-                    _chkSimplexDynamicFreq.Checked = _simplexDoc.GetBool("UseDynamicFrequency", defSimDyn);
-                    _chkSimplexSpaceFirst.Checked = _simplexDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false);
-                    _chkSimplexAutoCompose.Checked = simAuto;
-                    _chkSimplexClearOnError.Checked = simClear;
-                    if (_chkSimplexShiftUppercase != null)
-                    {
-                        _chkSimplexShiftUppercase.Checked = _simplexDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
-                    }
-                    SelectPunctuationStyleCombo(_cmbSimplexPunctStyle, _simplexDoc.GetString("UseOverrideTable", string.Empty));
-                    string simDefEnc = CinHelper.IsBuiltInCangjieOrQuickModule(_activeSimplexModuleId) ? "BIG5-HKSCS" : string.Empty;
-                    SelectCharacterSetCombo(_cmbSimplexCharSet, _simplexDoc.GetString("UseCharactersSupportedByEncoding", simDefEnc));
-                }
-            }
-            finally
-            {
-                _loadingCjSimplex = false;
             }
         }
 
@@ -6508,18 +7076,16 @@ namespace KeyKeyPreferences
             PopulateModuleManagementList();
             SelectComboByKey(_cmbPrimaryIm, _generalDoc.GetString("PrimaryInputMethod", PlistStore.DefaultPrimaryInputMethod));
             SelectComboByKey(_cmbInitialMode, _generalDoc.GetString("InitialInputMode", "Chinese"));
-            _chkShiftToggle.Checked = !_generalDoc.GetBool("IgnoreShiftAsAlphanumericModeToggleKey", true);
-            _chkCapsLockAlpha.Checked = _generalDoc.GetBool("EnablesCapsLockAsAlphanumericModeToggle", false);
-            if (_chkCapsLockAlpha.Checked && _chkShiftToggle.Checked)
-            {
-                _chkShiftToggle.Checked = false;
-            }
-            RefreshInitialModeControlState();
+            bool capsToggleOn = _generalDoc.GetBool("EnablesCapsLockAsAlphanumericModeToggle", false);
+            bool shiftToggleOn = !capsToggleOn && !_generalDoc.GetBool("IgnoreShiftAsAlphanumericModeToggleKey", true);
+            string alphaKey = capsToggleOn ? "CapsLock" : (shiftToggleOn ? "Shift" : "");
+            SelectComboByKey(_cmbAlphaToggleKey, alphaKey);
             if (_chkShiftCommitRawAscii != null)
             {
                 _chkShiftCommitRawAscii.Checked =
-                    _chkShiftToggle.Checked && _generalDoc.GetBool("CommitRawAsciiOnShiftToggle", false);
+                    shiftToggleOn && _generalDoc.GetBool("CommitRawAsciiOnShiftToggle", false);
             }
+            RefreshAlphaToggleDependentStates();
             if (_chkShiftSpaceFullWidth != null)
             {
                 _chkShiftSpaceFullWidth.Checked = _generalDoc.GetBool("ToggleFullWidthWithShiftSpace", false);
@@ -6535,6 +7101,7 @@ namespace KeyKeyPreferences
             string repKeyRaw = _generalDoc.GetString("RepeatLastCommitTextKey", "").Trim().ToLowerInvariant();
             if (string.Equals(repKeyRaw, "none", StringComparison.OrdinalIgnoreCase)) repKeyRaw = string.Empty;
             SelectComboByKey(_cmbRepeatCommitKey, repKeyRaw);
+            ShowHotkeyCollisionNotice(string.Empty, false);
 
             var aroundFilters = _generalDoc.GetArray("ActivatedAroundFilters");
             string activeRev = "";
@@ -6625,6 +7192,7 @@ namespace KeyKeyPreferences
             SelectPunctuationStyleCombo(_cmbCantoPunctStyle, _cantoneseDoc.GetString("UseOverrideTable", string.Empty));
             _chkCantoDynamicFreq.Checked = _cantoneseDoc.GetBool("UseDynamicFrequency", true);
             _chkCantoNumericTones.Checked = _cantoneseDoc.GetBool("AllowNumericToneInput", false);
+            RefreshCantoneseToneHint();
             _chkCantoShowPronunciation.Checked = _cantoneseDoc.GetBool("ShowCantonesePronunciation", false);
             _chkCantoEscClears.Checked = _cantoneseDoc.GetBool("ClearComposingTextWithEsc", true);
             _chkCantoShiftUppercase.Checked = _cantoneseDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
@@ -6651,7 +7219,7 @@ namespace KeyKeyPreferences
             _chkPinyinEscClears.Checked = _pinyinDoc.GetBool("ClearComposingTextWithEsc", true);
             _chkPinyinShiftUppercase.Checked = _pinyinDoc.GetBool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
 
-            // Phonetic
+            // Phonetic (Smart Phonetic + independent Traditional Phonetic)
             SelectComboByKey(_cmbBpmfLayout, _smartDoc.GetString("KeyboardLayout", "Standard"));
             SelectComboByKey(_cmbTradBpmfLayout, _tradDoc.GetString("KeyboardLayout", "Standard"));
             string selKeys = _smartDoc.GetString("CandidateSelectionKeys", "123456789");
@@ -6661,6 +7229,13 @@ namespace KeyKeyPreferences
             }
             int skIdx = _cmbSelKeys.Items.IndexOf(selKeys);
             _cmbSelKeys.SelectedIndex = skIdx >= 0 ? skIdx : 0;
+            string tradSelKeys = _tradDoc.GetString("CandidateSelectionKeys", "123456789");
+            if (!string.IsNullOrEmpty(tradSelKeys) && _cmbTradSelKeys.Items.IndexOf(tradSelKeys) < 0)
+            {
+                _cmbTradSelKeys.Items.Add(tradSelKeys);
+            }
+            int tradSkIdx = _cmbTradSelKeys.Items.IndexOf(tradSelKeys);
+            _cmbTradSelKeys.SelectedIndex = tradSkIdx >= 0 ? tradSkIdx : 0;
             int bufSize = _smartDoc.GetInt("ComposingTextBufferSize", 15);
             _numBufferSize.Value = Math.Max(_numBufferSize.Minimum, Math.Min(_numBufferSize.Maximum, bufSize));
             _chkSpaceShowsCand.Checked = _smartDoc.GetBool("ShowCandidateListWithSpace", false);
@@ -6672,16 +7247,15 @@ namespace KeyKeyPreferences
             string tradEnc = _tradDoc.GetString("UseCharactersSupportedByEncoding", string.Empty);
             _chkTradAllowNonBig5.Checked = !string.Equals(tradEnc, "BIG-5", StringComparison.OrdinalIgnoreCase);
 
-            // Cangjie & Quick (independent Classic Gen 3 vs Gen 5 HK selector; default Gen 3 unless Primary IM is Gen 5)
-            string primaryImForGen = _generalDoc.GetString("PrimaryInputMethod", PlistStore.DefaultPrimaryInputMethod);
-            string initCjGen = (string.Equals(primaryImForGen, "Generic-cj5-hk-cin", StringComparison.Ordinal) ||
-                                string.Equals(primaryImForGen, "Generic-simplex5-hk-cin", StringComparison.Ordinal))
-                ? "5"
-                : "3";
-            SelectComboByKey(_cmbCjGeneration, initCjGen);
-            RebindCangjieSimplexGeneration(initCjGen);
+            string primaryForPhonetic = _generalDoc.GetString("PrimaryInputMethod", PlistStore.DefaultPrimaryInputMethod);
+            if (string.Equals(primaryForPhonetic, "SmartMandarin", StringComparison.Ordinal))
+                SelectPhoneticSubView("SmartBpmf");
+            else if (string.Equals(primaryForPhonetic, "TraditionalMandarin", StringComparison.Ordinal))
+                SelectPhoneticSubView("TradBpmf");
+            else
+                SelectPhoneticSubView(_activePhoneticSubView);
 
-            // Generic tab
+            // Unified Tab 2: Mixed & Tables
             PopulateGenericTabList(_activeGenericModuleId);
 
             // Appearance
@@ -6704,6 +7278,7 @@ namespace KeyKeyPreferences
                 : !_generalDoc.GetBool("ShouldUseSystemTray", false);
             _chkShowFloatingBar.Checked = defaultFloatBar;
             _chkTransparentBar.Checked = _generalDoc.GetBool("ShouldUseTransparentStatusBar", false);
+            RefreshFloatingBarDependentState();
             _chkFloatingInputBuffer.Checked = _generalDoc.GetBool("ShouldUseFloatingInputBuffer", false);
             _chkKeyboardFollowCursor.Checked = _generalDoc.GetBool("KeyboardFormShouldFollowCursor", true);
             _chkPlayErrorSound.Checked = _generalDoc.GetBool("ShouldPlaySoundOnTypingError", true);
@@ -6741,7 +7316,7 @@ namespace KeyKeyPreferences
 
         private void SaveSettings(bool allowLiveLanguageRebuild)
         {
-            if (_activePage == _tabGeneric)
+            if (_activePage == _tabMixedAndTables)
             {
                 CommitActiveGenericControlsToDoc();
             }
@@ -6775,13 +7350,17 @@ namespace KeyKeyPreferences
                 chosenPrimary = firstEnabledId;
             }
             string newLang = NormalizeUiLanguage(SelectedComboKey(_cmbUiLang, _lang));
+            string alphaToggleKey = _cmbAlphaToggleKey != null ? SelectedComboKey(_cmbAlphaToggleKey, "") : "";
+            bool shiftToggleOn = string.Equals(alphaToggleKey, "Shift", StringComparison.Ordinal);
+            bool capsToggleOn = string.Equals(alphaToggleKey, "CapsLock", StringComparison.Ordinal);
+
             _generalDoc.SetString("PrimaryInputMethod", chosenPrimary);
             _generalDoc.SetString("InitialInputMode", SelectedComboKey(_cmbInitialMode, "Chinese"));
-            _generalDoc.SetBool("IgnoreShiftAsAlphanumericModeToggleKey", !_chkShiftToggle.Checked);
+            _generalDoc.SetBool("IgnoreShiftAsAlphanumericModeToggleKey", !shiftToggleOn);
             _generalDoc.SetBool(
                 "CommitRawAsciiOnShiftToggle",
-                _chkShiftToggle.Checked && _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked);
-            _generalDoc.SetBool("EnablesCapsLockAsAlphanumericModeToggle", _chkCapsLockAlpha.Checked);
+                shiftToggleOn && _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked);
+            _generalDoc.SetBool("EnablesCapsLockAsAlphanumericModeToggle", capsToggleOn);
             _generalDoc.SetBool(
                 "ToggleFullWidthWithShiftSpace",
                 _chkShiftSpaceFullWidth != null && _chkShiftSpaceFullWidth.Checked);
@@ -6877,6 +7456,9 @@ namespace KeyKeyPreferences
             string layout = SelectedComboKey(_cmbBpmfLayout, "Standard");
             string tradLayout = SelectedComboKey(_cmbTradBpmfLayout, "Standard");
             string selKeys = _cmbSelKeys.SelectedItem != null ? _cmbSelKeys.SelectedItem.ToString() : "123456789";
+            string tradSelKeys = (_cmbTradSelKeys != null && _cmbTradSelKeys.SelectedItem != null)
+                ? _cmbTradSelKeys.SelectedItem.ToString()
+                : "123456789";
             _smartDoc.SetString("KeyboardLayout", layout);
             _smartDoc.SetString("CandidateSelectionKeys", selKeys);
             _smartDoc.SetString("ComposingTextBufferSize", ((int)_numBufferSize.Value).ToString());
@@ -6886,7 +7468,7 @@ namespace KeyKeyPreferences
             _smartDoc.SetBool("MoveCursorAfterSelection", _chkMoveCursor.Checked);
 
             _tradDoc.SetString("KeyboardLayout", tradLayout);
-            _tradDoc.SetString("CandidateSelectionKeys", selKeys);
+            _tradDoc.SetString("CandidateSelectionKeys", tradSelKeys);
             _tradDoc.SetString("UseCharactersSupportedByEncoding", _chkTradAllowNonBig5.Checked ? string.Empty : "BIG-5");
 
             PlistStore.SaveAtomic(PlistStore.PathForModule(_userDir), _generalDoc);
@@ -6930,7 +7512,8 @@ namespace KeyKeyPreferences
             PlistStore.SignalConfigReload(_userDir);
             ClearDirty();
 
-            if (allowLiveLanguageRebuild && !string.Equals(newLang, _lang, StringComparison.Ordinal))
+            bool languageChanged = !string.Equals(newLang, _lang, StringComparison.Ordinal);
+            if (allowLiveLanguageRebuild && languageChanged)
             {
                 if (IsHandleCreated && Visible)
                 {
@@ -6939,6 +7522,7 @@ namespace KeyKeyPreferences
                         if (!IsDisposed && !Disposing)
                         {
                             RebuildUiForLanguageChange(newLang);
+                            ShowApplyFeedbackPulse();
                         }
                     }));
                 }
@@ -6947,6 +7531,82 @@ namespace KeyKeyPreferences
                     RebuildUiForLanguageChange(newLang);
                 }
             }
+            else if (allowLiveLanguageRebuild && Visible && !_testDpiScale.HasValue && !WinFormsDpiHelper.IsOffScreenLayoutTestActive)
+            {
+                ShowApplyFeedbackPulse();
+            }
+        }
+
+        private void ConfirmAndRestoreDefaults()
+        {
+            DialogResult choice = MessageBox.Show(
+                this,
+                T(
+                    "確定要將所有輸入法設定、快捷鍵與外觀還原為原廠預設值嗎？\n\n您的介面語言、個人詞庫、常用文字、自訂聯想詞／英譯表與已匯入的 .cin 表格都會完整保留。\n還原後可按「套用」／「確定」生效，或按「取消」放棄。",
+                    "确定要将所有输入法设置、快捷键与外观还原为出厂默认值吗？\n\n您的界面语言、个人词库、常用文字、自定义联想词／英译表与已导入的 .cin 码表都会完整保留。\n还原后可按“应用”／“确定”生效，或按“取消”放弃。",
+                    "Reset all input method settings, shortcuts, and appearance back to factory defaults?\n\nYour interface language, personal phrases, snippets, custom tables, and imported .cin files will be preserved.\nClick Apply or OK to save, or Cancel to discard."),
+                T("還原預設值", "还原默认值", "Restore Defaults"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (choice != DialogResult.Yes)
+            {
+                return;
+            }
+            ResetSettingsToDefaultsInMemory();
+        }
+
+        internal void ResetSettingsToDefaultsInMemory()
+        {
+            string keepLang = NormalizeUiLanguage(SelectedComboKey(_cmbUiLang, _lang));
+            // Preserve any unsaved custom table staging alongside disk files (non-destructive reset).
+            string savedAssocText = _pendingCustomAssocText;
+            int savedAssocHeads = _pendingCustomAssocHeadCount;
+            int savedAssocTails = _pendingCustomAssocTailCount;
+            bool savedAssocDisk = _customAssocHasFileOnDisk;
+            bool savedAssocDirty = _customAssocDirty;
+            string savedEnText = _pendingCustomEnglishText;
+            int savedEnWords = _pendingCustomEnglishWordCount;
+            int savedEnCands = _pendingCustomEnglishCandCount;
+            bool savedEnDisk = _customEnglishHasFileOnDisk;
+            bool savedEnDirty = _customEnglishDirty;
+
+            _generalDoc = new PlistDocument();
+            _generalDoc.SetString("UiLanguage", keepLang);
+            _cantoneseDoc = new PlistDocument();
+            _blendedMixedDoc = new PlistDocument();
+            _pinyinDoc = new PlistDocument();
+            _smartDoc = new PlistDocument();
+            _tradDoc = new PlistDocument();
+
+            _genericDocs.Clear();
+            List<CinTableInfo> allGeneric = GetAllConfigurableGenericModules();
+            for (int i = 0; i < allGeneric.Count; ++i)
+            {
+                CinTableInfo info = allGeneric[i];
+                _genericDocs[info.ModuleId] = CinHelper.CreateDefaultGenericPlist(_userDir, info.ModuleId, info);
+            }
+
+            PopulateControls();
+
+            if (savedAssocDirty)
+            {
+                _pendingCustomAssocText = savedAssocText;
+                _pendingCustomAssocHeadCount = savedAssocHeads;
+                _pendingCustomAssocTailCount = savedAssocTails;
+                _customAssocHasFileOnDisk = savedAssocDisk;
+                _customAssocDirty = true;
+                RefreshAssociatedPhraseControlsState();
+            }
+            if (savedEnDirty)
+            {
+                _pendingCustomEnglishText = savedEnText;
+                _pendingCustomEnglishWordCount = savedEnWords;
+                _pendingCustomEnglishCandCount = savedEnCands;
+                _customEnglishHasFileOnDisk = savedEnDisk;
+                _customEnglishDirty = true;
+                RefreshCustomEnglishTranslationControlsState();
+            }
+            MarkDirty();
         }
 
         private void RebuildUiForLanguageChange(string newLang)
@@ -6956,7 +7616,8 @@ namespace KeyKeyPreferences
             if (activeIndex < 0) activeIndex = 0;
             string savedFilter = _txtPhraseFilter != null ? _txtPhraseFilter.Text : string.Empty;
             string savedGenericId = _activeGenericModuleId;
-            string savedCjGen = _cmbCjGeneration != null ? SelectedComboKey(_cmbCjGeneration, "3") : "3";
+            string savedPhoneticView = _activePhoneticSubView;
+            string savedSandboxText = _txtLiveSandbox != null ? _txtLiveSandbox.Text : string.Empty;
             string savedNewPhrase = _txtNewPhrase != null ? _txtNewPhrase.Text : string.Empty;
             string savedNewReading = _txtNewReading != null ? _txtNewReading.Text : string.Empty;
             string savedReadingMode = _cmbPhraseReadingMode != null ? SelectedComboKey(_cmbPhraseReadingMode, "Cantonese") : "Cantonese";
@@ -6967,6 +7628,12 @@ namespace KeyKeyPreferences
                 ? _pendingUpdate
                 : null;
             AbortAndDetachUpdateOperation();
+            if (_applyFeedbackTimer != null)
+            {
+                _applyFeedbackTimer.Stop();
+                _applyFeedbackTimer.Dispose();
+                _applyFeedbackTimer = null;
+            }
 
             List<Control> prevBatch = _activeLayoutBatch;
             _activeLayoutBatch = new List<Control>();
@@ -7009,27 +7676,20 @@ namespace KeyKeyPreferences
                 ResetFont();
                 WinFormsDpiHelper.DisposeFontList(retiredFonts);
                 _lang = newLang;
+                _activePhoneticSubView = savedPhoneticView;
                 _phraseGridLoaded = false;
                 _builtInSnippetsLoaded = false;
                 _snippetsListPopulated = false;
                 _builtInCannedCategories.Clear();
                 InitializeUi(true);
                 PopulateControls();
-                if (_cmbCjGeneration != null && !string.IsNullOrEmpty(savedCjGen))
-                {
-                    _suppressDirty = true;
-                    try
-                    {
-                        SelectComboByKey(_cmbCjGeneration, savedCjGen);
-                        RebindCangjieSimplexGeneration(savedCjGen);
-                    }
-                    finally
-                    {
-                        _suppressDirty = false;
-                    }
-                }
+                SelectPhoneticSubView(savedPhoneticView);
                 WireDirtyHandlers();
                 ClearDirty();
+                if (_txtLiveSandbox != null && !string.IsNullOrEmpty(savedSandboxText))
+                {
+                    _txtLiveSandbox.Text = savedSandboxText;
+                }
                 if (_txtPhraseFilter != null && !string.IsNullOrEmpty(savedFilter))
                 {
                     _txtPhraseFilter.Text = savedFilter;
@@ -7106,14 +7766,6 @@ namespace KeyKeyPreferences
                     _genericDocs[id] = CinHelper.LoadOrCreateDefaultGenericPlist(_userDir, id);
                 }
             }
-            string cjKey = (!string.IsNullOrEmpty(_activeCjModuleId) && _genericDocs.ContainsKey(_activeCjModuleId))
-                ? _activeCjModuleId
-                : "Generic-cj-cin";
-            string simKey = (!string.IsNullOrEmpty(_activeSimplexModuleId) && _genericDocs.ContainsKey(_activeSimplexModuleId))
-                ? _activeSimplexModuleId
-                : "Generic-simplex-cin";
-            _cjDoc = _genericDocs[cjKey];
-            _simplexDoc = _genericDocs[simKey];
             var staleKeys = new List<string>();
             foreach (string k in _genericDocs.Keys)
             {
@@ -7175,7 +7827,7 @@ namespace KeyKeyPreferences
             RefreshAfterCinInventoryChanged(focusGenericModuleId, newlyImportedIds);
             if (selectGenericTab)
             {
-                SelectPage(_tabGeneric);
+                SelectPage(_tabMixedAndTables);
             }
             if (!wasDirtyBeforeCin)
             {
@@ -7320,10 +7972,12 @@ namespace KeyKeyPreferences
                 }
                 if (_lblPhraseCount != null)
                 {
+                    string enTotal = total == 1 ? "1 phrase" : (total + " phrases");
                     _lblPhraseCount.Text = string.IsNullOrEmpty(filter)
-                        ? T("共 " + total + " 筆", "共 " + total + " 条", total + " phrases")
+                        ? T("共 " + total + " 筆", "共 " + total + " 条", enTotal)
                         : T(shown + " / " + total + " 筆", shown + " / " + total + " 条", shown + " / " + total);
                 }
+                UpdatePhraseSelectionButtons();
             }
             finally
             {
@@ -7334,6 +7988,18 @@ namespace KeyKeyPreferences
                     _phraseGrid.PerformLayout();
                     _phraseGrid.Invalidate();
                 }
+            }
+        }
+
+        private string GetCantoneseSchemeDisplayName(string scheme)
+        {
+            switch (scheme)
+            {
+                case "Yale": return T("耶魯粵語 (Yale)", "耶鲁粤语 (Yale)", "Yale Cantonese");
+                case "SidneyLau": return T("劉錫祥拼音 (Sidney Lau)", "刘锡祥拼音 (Sidney Lau)", "Sidney Lau");
+                case "EduHK": return T("教育學院拼音 (EduHK)", "教育学院拼音 (EduHK)", "EduHK / ILE");
+                case "Jyutping": return T("香港粵拼 (Jyutping)", "香港粤拼 (Jyutping)", "LSHK Jyutping");
+                default: return T("新耶魯 (NewYale)", "新耶鲁 (NewYale)", "NewYale");
             }
         }
 
@@ -7583,7 +8249,8 @@ namespace KeyKeyPreferences
 
         private void RefreshInitialModeControlState()
         {
-            bool capsOn = _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
+            bool capsOn = _cmbAlphaToggleKey != null &&
+                          string.Equals(SelectedComboKey(_cmbAlphaToggleKey, ""), "CapsLock", StringComparison.Ordinal);
             _initialModeCapsHintVisible = capsOn;
             if (_cmbInitialMode != null)
             {

@@ -517,6 +517,38 @@ namespace KeyKeyPreferences
         [DllImport("user32.dll")]
         private static extern uint GetDpiForSystem();
 
+        private const int EM_SETCUEBANNER = 0x1501;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        public static void SetCueBanner(TextBox textBox, string placeholder, bool showWhenFocused = false)
+        {
+            if (textBox == null || textBox.IsDisposed || textBox.Multiline)
+            {
+                return;
+            }
+            string cue = placeholder ?? string.Empty;
+            Action apply = () =>
+            {
+                if (!textBox.IsDisposed && textBox.IsHandleCreated)
+                {
+                    try
+                    {
+                        SendMessageW(textBox.Handle, EM_SETCUEBANNER, showWhenFocused ? new IntPtr(1) : IntPtr.Zero, cue);
+                    }
+                    catch
+                    {
+                    }
+                }
+            };
+            textBox.HandleCreated += (s, e) => apply();
+            if (textBox.IsHandleCreated)
+            {
+                apply();
+            }
+        }
+
         internal sealed class WidthAwareGroupBox : GroupBox
         {
             public WidthAwareGroupBox()

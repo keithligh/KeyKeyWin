@@ -713,10 +713,24 @@ namespace KeyKeyPreferences
             return false;
         }
 
+        public static PlistDocument CreateDefaultGenericPlist(string userDir, string moduleId, CinTableInfo parsedInfo = null)
+        {
+            var doc = new PlistDocument();
+            SeedMissingGenericDefaults(doc, userDir, moduleId, parsedInfo);
+            return doc;
+        }
+
         public static PlistDocument LoadOrCreateDefaultGenericPlist(string userDir, string moduleId, CinTableInfo parsedInfo = null)
         {
             string path = PlistStore.PathForModule(userDir, moduleId);
             PlistDocument doc = PlistStore.Load(path);
+            SeedMissingGenericDefaults(doc, userDir, moduleId, parsedInfo);
+            return doc;
+        }
+
+        private static void SeedMissingGenericDefaults(PlistDocument doc, string userDir, string moduleId, CinTableInfo parsedInfo)
+        {
+            if (doc == null) return;
             string lower = (moduleId ?? string.Empty).ToLowerInvariant();
 
             string defMaxLen = "20";
@@ -857,7 +871,6 @@ namespace KeyKeyPreferences
                     doc.SetBool("UseUiojklStrokeKeys", false);
                 }
             }
-            return doc;
         }
 
         private static bool CommitInstalledCin(string userDir, CinTableInfo info, string normalizedUtf8, out string error)
