@@ -51,8 +51,6 @@ $requiredFiles = @(
     $genVerCs,
     $genInstManifest,
     (Join-Path $DataDir  "Databases\KeyKeyLexicon.klm"),
-    (Join-Path $RepoRoot "DataTables\Relaxhk.cin"),
-    (Join-Path $RepoRoot "DataTables\NewYale.cin"),
     (Join-Path $scriptDir "Install-KeyKeyWin.cmd"),
     (Join-Path $scriptDir "Install-KeyKeyWin.ps1"),
     (Join-Path $scriptDir "Uninstall-KeyKeyWin.ps1"),
@@ -76,7 +74,7 @@ $verChecks = @(
     @{ Path = "CMakeLists.txt";                               Pattern = "project\(KeyKeyWin VERSION $verEsc " },
     @{ Path = "EngineRust\Cargo.toml";                        Pattern = "(?m)^version\s*=\s*""$verEsc""" },
     @{ Path = "EngineRust\Cargo.lock";                        Pattern = "name\s*=\s*""keykey_engine""\r?\nversion\s*=\s*""$verEsc""" },
-    @{ Path = "Packaging\Windows\ReleaseNotes.md";            Pattern = "(?m)^## KeyKey for Windows 11 v$verEsc\r?$[\s\S]*^### \u7E41\u9AD4\u4E2D\u6587\r?$[\s\S]*^### English\r?$[\s\S]*KeyKeyWin-Setup-$verEsc\.exe[\s\S]*KeyKeyWin-Portable-$verEsc-win11\.zip" },
+    @{ Path = "Packaging\Windows\ReleaseNotes.md";            Pattern = "(?m)^## KeyKey for Windows 11 v$verEsc(?: \([^)\r\n]+\))?\r?$[\s\S]*^### \u7E41\u9AD4\u4E2D\u6587\r?$[\s\S]*^### English\r?$[\s\S]*KeyKeyWin-Setup-$verEsc\.exe[\s\S]*KeyKeyWin-Portable-$verEsc-win11\.zip" },
     @{ Path = "docs\CROSS_PLATFORM_SYNC.md";                  Pattern = "(?m)^## v$verEsc \(\d{4}-\d{2}-\d{2}\)\r?$" },
     @{ Path = "docs\assets\badge-release.svg";                Pattern = "aria-label=""Release: v$verEsc""[\s\S]*<title>Release: v$verEsc</title>[\s\S]*>v$verEsc</text>" }
 )
@@ -141,10 +139,10 @@ if (Test-Path $OutDir) {
 }
 
 New-Item -ItemType Directory -Path (Join-Path $OutDir "Databases") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $OutDir "DataTables") -Force | Out-Null
 
-# Stage strictly the 11 script-free runtime & attribution files first so KeyKeyPayload.tar.gz inside
+# Stage strictly the 9 script-free runtime & attribution files first so KeyKeyPayload.tar.gz inside
 # KeyKeyWin-Setup-*.exe contains ZERO .cmd/.ps1/.cs files (portable scripts are added to $OutDir after packing).
+# Built-in Relaxhk.cin and NewYale.cin are already embedded inside Databases\KeyKeyLexicon.klm (SEC_AUX_BLOB).
 Copy-Item (Join-Path $BuildX64 "KeyKeyTSF64.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX86 "KeyKeyTSF32.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX64 "KeyKeyPhraseHelper.dll") -Destination $OutDir -Force
@@ -152,8 +150,6 @@ Copy-Item (Join-Path $BuildX64 "KeyKeyPreferences.exe") -Destination $OutDir -Fo
 Copy-Item (Join-Path $BuildX64 "KeyKeyUIHost.exe") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX64 "KeyKeyUninstall.exe") -Destination $OutDir -Force
 Copy-Item (Join-Path $DataDir  "Databases\KeyKeyLexicon.klm") -Destination (Join-Path $OutDir "Databases\KeyKeyLexicon.klm") -Force
-Copy-Item (Join-Path $RepoRoot "DataTables\Relaxhk.cin") -Destination (Join-Path $OutDir "DataTables\Relaxhk.cin") -Force
-Copy-Item (Join-Path $RepoRoot "DataTables\NewYale.cin") -Destination (Join-Path $OutDir "DataTables\NewYale.cin") -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE.txt") -Destination $OutDir -Force
 Copy-Item (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination $OutDir -Force
 
@@ -425,7 +421,7 @@ try {
     $freshDir = Join-Path $psSeedTestRoot "fresh"
     Ensure-SmartCantonesePlistDefaults -UserDataDir $freshDir
     $freshMap = & $readPlistMap (Join-Path $freshDir "com.keykeywin.KeyKey.SmartCantonese.plist")
-    if ($freshMap["RomanizationScheme"] -ne "NewYale" -or $freshMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "true" -or $freshMap["FuzzyLazySounds"] -ne "false" -or $freshMap["EnablePhonologicalAbbreviations"] -ne "false" -or $freshMap["EnableMixedPhonologicalAbbreviations"] -ne "false" -or $freshMap.ContainsKey("EnableInitialAbbreviations")) {
+    if ($freshMap["RomanizationScheme"] -ne "NewYale" -or $freshMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $freshMap["FuzzyLazySounds"] -ne "false" -or $freshMap["EnablePhonologicalAbbreviations"] -ne "false" -or $freshMap["EnableMixedPhonologicalAbbreviations"] -ne "false" -or $freshMap.ContainsKey("EnableInitialAbbreviations")) {
         throw "Install-KeyKeyWin.ps1 fresh seed mismatch: $($freshMap | ConvertTo-Json -Compress)"
     }
     $legacyDir = Join-Path $psSeedTestRoot "legacy"
@@ -434,16 +430,16 @@ try {
     [System.IO.File]::WriteAllText($legacyPlist, '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ShowCandidateListWithSpace</key><string>true</string><key>EnableInitialAbbreviations</key><string>true</string></dict></plist>', (New-Object System.Text.UTF8Encoding($false)))
     Ensure-SmartCantonesePlistDefaults -UserDataDir $legacyDir
     $legacyMap = & $readPlistMap $legacyPlist
-    if ($legacyMap.ContainsKey("ShowCandidateListWithSpace") -or $legacyMap.ContainsKey("EnableInitialAbbreviations") -or $legacyMap["RomanizationScheme"] -ne "NewYale" -or $legacyMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "true" -or $legacyMap["FuzzyLazySounds"] -ne "false" -or $legacyMap["EnablePhonologicalAbbreviations"] -ne "false" -or $legacyMap["EnableMixedPhonologicalAbbreviations"] -ne "false") {
+    if ($legacyMap.ContainsKey("ShowCandidateListWithSpace") -or $legacyMap.ContainsKey("EnableInitialAbbreviations") -or $legacyMap["RomanizationScheme"] -ne "NewYale" -or $legacyMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $legacyMap["FuzzyLazySounds"] -ne "false" -or $legacyMap["EnablePhonologicalAbbreviations"] -ne "false" -or $legacyMap["EnableMixedPhonologicalAbbreviations"] -ne "false") {
         throw "Install-KeyKeyWin.ps1 legacy seed mismatch: $($legacyMap | ConvertTo-Json -Compress)"
     }
     $explicitDir = Join-Path $psSeedTestRoot "explicit_true"
     New-Item -ItemType Directory -Path $explicitDir -Force | Out-Null
     $explicitPlist = Join-Path $explicitDir "com.keykeywin.KeyKey.SmartCantonese.plist"
-    [System.IO.File]::WriteAllText($explicitPlist, '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>RomanizationScheme</key><string>Yale</string><key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string><key>FuzzyLazySounds</key><string>true</string><key>EnablePhonologicalAbbreviations</key><string>true</string><key>EnableMixedPhonologicalAbbreviations</key><string>true</string></dict></plist>', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($explicitPlist, '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>RomanizationScheme</key><string>Yale</string><key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string><key>FuzzyLazySounds</key><string>true</string><key>EnablePhonologicalAbbreviations</key><string>true</string><key>EnableMixedPhonologicalAbbreviations</key><string>true</string></dict></plist>', (New-Object System.Text.UTF8Encoding($false)))
     Ensure-SmartCantonesePlistDefaults -UserDataDir $explicitDir
     $explicitMap = & $readPlistMap $explicitPlist
-    if ($explicitMap["RomanizationScheme"] -ne "Yale" -or $explicitMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "false" -or $explicitMap["FuzzyLazySounds"] -ne "true" -or $explicitMap["EnablePhonologicalAbbreviations"] -ne "true" -or $explicitMap["EnableMixedPhonologicalAbbreviations"] -ne "true" -or $explicitMap.ContainsKey("EnableInitialAbbreviations")) {
+    if ($explicitMap["RomanizationScheme"] -ne "Yale" -or $explicitMap["UseSpaceAsFirstCandidateSelectionKey"] -ne "true" -or $explicitMap["FuzzyLazySounds"] -ne "true" -or $explicitMap["EnablePhonologicalAbbreviations"] -ne "true" -or $explicitMap["EnableMixedPhonologicalAbbreviations"] -ne "true" -or $explicitMap.ContainsKey("EnableInitialAbbreviations")) {
         throw "Install-KeyKeyWin.ps1 overwrote explicit user-saved SmartCantonese defaults: $($explicitMap | ConvertTo-Json -Compress)"
     }
 } finally {

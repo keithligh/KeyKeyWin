@@ -2002,31 +2002,13 @@ int main(int argc, char* argv[]) {
                 Expect(sReload.candidateVisible && sReload.candidates.size() >= 2 &&
                        sReload.candidates[0] == target3 && sReload.candidates[1] == target2,
                        "Section 23a: Cantonese usage-frequency ranking persists across runtime restarts (3x > 2x)");
-                // Default Space behavior (`UseSpaceAsFirstCandidateSelectionKey = true`, Google Cantonese / Rime):
-                // Space commits highlighted #1 candidate (`target3`) immediately at end of buffer.
-                KeyKeyStepResult spDefaultCommit = fs->handleOVKey(OVKeyCode::Space, 0);
-                Expect(spDefaultCommit.committedText == target3 && !spDefaultCommit.candidateVisible,
-                       "Section 23a: Default SmartCantonese Space commits highlighted #1 candidate");
-
-                // Explicit next-page mode (`UseSpaceAsFirstCandidateSelectionKey = false`):
+                // Default Space behavior (`UseSpaceAsFirstCandidateSelectionKey = false`, Cantonese multi-page):
                 // Space advances pages (0 -> 1 -> ... -> 0) without committing; Enter commits #1 (`target3`).
-                {
-                    std::ofstream spfs(cantoUser / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
-                    spfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                         << "<plist version=\"1.0\"><dict>\n"
-                         << "  <key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string>\n"
-                         << "</dict></plist>\n";
-                }
-                freqReloadRt.checkAndReloadConfigIfNeeded(true);
-                KeyKeyStepResult sPageReload;
-                for (char ch : std::string("sik")) sPageReload = fs->handleOVKey(static_cast<uint32_t>(ch), 0);
-                Expect(sPageReload.candidateVisible && !sPageReload.candidates.empty() && sPageReload.candidates[0] == target3,
-                       "Section 23a: Explicit next-page mode still highlights top candidate");
                 KeyKeyStepResult spNext = fs->handleOVKey(OVKeyCode::Space, 0);
                 Expect(spNext.candidateVisible && spNext.currentPage == 1 && spNext.committedText.empty(),
-                       "Section 23a: Explicit UseSpaceAsFirstCandidateSelectionKey=false flips to page 2 without committing");
+                       "Section 23a: Default SmartCantonese Space flips to page 2 without committing");
                 KeyKeyStepResult spWrap = spNext;
-                for (size_t step = 1; step < sPageReload.pageCount; ++step) {
+                for (size_t step = 1; step < sReload.pageCount; ++step) {
                     spWrap = fs->handleOVKey(OVKeyCode::Space, 0);
                 }
                 Expect(spWrap.candidateVisible && spWrap.currentPage == 0 && !spWrap.candidates.empty() &&
@@ -2035,6 +2017,24 @@ int main(int argc, char* argv[]) {
                 KeyKeyStepResult entCommit = fs->handleOVKey(OVKeyCode::Return, 0);
                 Expect(entCommit.committedText == target3 && !entCommit.candidateVisible,
                        "Section 23a: Enter commits highlighted #1 Cantonese candidate after Space paging");
+
+                // Opt-in SendCandidate mode (`UseSpaceAsFirstCandidateSelectionKey = true`):
+                // Space commits highlighted #1 candidate (`target3`) immediately at end of buffer.
+                {
+                    std::ofstream spfs(cantoUser / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
+                    spfs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                         << "<plist version=\"1.0\"><dict>\n"
+                         << "  <key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string>\n"
+                         << "</dict></plist>\n";
+                }
+                freqReloadRt.checkAndReloadConfigIfNeeded(true);
+                KeyKeyStepResult sSendReload;
+                for (char ch : std::string("sik")) sSendReload = fs->handleOVKey(static_cast<uint32_t>(ch), 0);
+                Expect(sSendReload.candidateVisible && !sSendReload.candidates.empty() && sSendReload.candidates[0] == target3,
+                       "Section 23a: Opt-in SendCandidate mode still highlights top candidate");
+                KeyKeyStepResult spOptCommit = fs->handleOVKey(OVKeyCode::Space, 0);
+                Expect(spOptCommit.committedText == target3 && !spOptCommit.candidateVisible,
+                       "Section 23a: Opt-in UseSpaceAsFirstCandidateSelectionKey=true commits highlighted #1 candidate");
                 std::filesystem::remove(cantoUser / "com.keykeywin.KeyKey.SmartCantonese.plist", ec);
                 freqReloadRt.checkAndReloadConfigIfNeeded(true);
 
@@ -4671,8 +4671,11 @@ int main(int argc, char* argv[]) {
         KeyKeyStepResult rMo = typeKeys("mo");
         Expect(rMo.candidateHeader == L"mo", "Section 32: `mo` candidateHeader is `mo`");
         KeyKeyStepResult rSpace = s32->handleOVKey(OVKeyCode::Space, 0);
-        Expect(!rSpace.committedText.empty() && rSpace.candidateHeader.empty(),
-               "Section 32: Default Space commits #1 candidate and clears candidateHeader");
+        Expect(rSpace.committedText.empty() && rSpace.candidateVisible && rSpace.currentPage == 1 && rSpace.candidateHeader == L"mo",
+               "Section 32: Default Space flips multi-page `mo` to page 2 while keeping candidateHeader");
+        KeyKeyStepResult rRetMo = s32->handleOVKey(OVKeyCode::Return, 0);
+        Expect(!rRetMo.committedText.empty() && rRetMo.candidateHeader.empty(),
+               "Section 32: Return commits highlighted candidate and clears candidateHeader");
 
         // Personal Relaxhk.cin remains untouched (`mo` lacks `麼`, `moh` contains `麼`)
         Expect(grRt.setPrimaryInputMethod("Generic-Relaxhk-cin"), "Section 32: select Generic-Relaxhk-cin");
@@ -6263,7 +6266,12 @@ int main(int argc, char* argv[]) {
                    hasCantoOi,
                    "Section 44a: BlendedMixed 'oi' locks CJ3 伐 #1 with annotations and surfaces Cantonese 愛");
             KeyKeyStepResult sp = sMix->handleOVKey(OVKeyCode::Space, 0);
-            Expect(sp.committedText == L"\u4F10", "Section 44a: Space commits #1 Cangjie 伐 blindly");
+            Expect(sp.candidateVisible && sp.currentPage == 1 && sp.committedText.empty(),
+                   "Section 44a: Default Space on multi-page BlendedMixed 'oi' flips to page 2");
+            sMix->clearComposition();
+            TypeKeys(*sMix, "oi", committed, res);
+            KeyKeyStepResult sel1 = sMix->handleOVKey('1', 0);
+            Expect(sel1.committedText == L"\u4F10", "Section 44a: Key '1' commits #1 Cangjie 伐");
 
             sMix->clearComposition();
             KeyKeyStepResult tlwRes;
@@ -6475,8 +6483,14 @@ int main(int argc, char* argv[]) {
             committed.clear();
             TypeKeys(*sMix, "rrr", committed, res);
             KeyKeyStepResult spRrr = sMix->handleOVKey(OVKeyCode::Space, 0);
-            Expect(spRrr.committedText == L"\u54C1",
-                   "Section 44f: BlendedMixed 'rrr' + Space commits locked #1 品");
+            Expect(spRrr.candidateVisible && spRrr.currentPage == 1 && spRrr.committedText.empty(),
+                   "Section 44f: Default BlendedMixed 'rrr' + Space flips 2-page list to Page 2");
+            sMix->clearComposition();
+            committed.clear();
+            TypeKeys(*sMix, "rrr", committed, res);
+            KeyKeyStepResult selRrr = sMix->handleOVKey('1', 0);
+            Expect(selRrr.committedText == L"\u54C1",
+                   "Section 44f: BlendedMixed 'rrr' + '1' commits locked #1 品");
 
             // tlw -> #1 苖, #2 銅鑼灣 strictly ahead of Layer 3.5 prefix tail (黄/蔞)
             sMix->clearComposition();
@@ -7105,9 +7119,6 @@ int main(int argc, char* argv[]) {
                 gpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
                     << "<key>PrimaryInputMethod</key><string>BlendedMixed</string>"
                     << "<key>EnableEnglishTranslation</key><string>true</string></dict></plist>\n";
-                std::ofstream bpl(u48 / "com.keykeywin.KeyKey.BlendedMixed.plist", std::ios::binary);
-                bpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
-                    << "<key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>\n";
             }
             rt48.checkAndReloadConfigIfNeeded(true);
             auto s48 = rt48.createSession();
@@ -7118,7 +7129,7 @@ int main(int argc, char* argv[]) {
             TypeKeys(*s48, "ngo", committed, res);
             KeyKeyStepResult mixP2 = s48->handleOVKey(OVKeyCode::Space, 0);
             Expect(res.pageCount >= 2 && mixP2.candidateVisible && mixP2.currentPage == 1 && mixP2.committedText.empty(),
-                   "Section 48: BlendedMixed.plist Space=NextPage flips multi-page 'ngo' 0 -> 1");
+                   "Section 48: Fresh BlendedMixed default Space=NextPage flips multi-page 'ngo' 0 -> 1");
             s48->clearComposition();
 
             committed.clear();
@@ -7130,20 +7141,29 @@ int main(int argc, char* argv[]) {
             s48->activate();
             committed.clear();
             TypeKeys(*s48, "ni", committed, res);
-            Expect(!s48->handleOVKey(OVKeyCode::Space, 0).committedText.empty(),
-                   "Section 48: HanyuPinyin stays SendCandidate independently of BlendedMixed=false");
+            KeyKeyStepResult pyP2 = s48->handleOVKey(OVKeyCode::Space, 0);
+            Expect(pyP2.candidateVisible && pyP2.currentPage == 1 && pyP2.committedText.empty(),
+                   "Section 48: Fresh HanyuPinyin default Space=NextPage flips 'ni' 0 -> 1");
+            s48->clearComposition();
 
             {
                 std::ofstream ppl(u48 / "com.keykeywin.KeyKey.HanyuPinyin.plist", std::ios::binary);
                 ppl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
-                    << "<key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>\n";
+                    << "<key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string></dict></plist>\n";
             }
             rt48.checkAndReloadConfigIfNeeded(true);
             committed.clear();
             TypeKeys(*s48, "ni", committed, res);
-            KeyKeyStepResult pyP2 = s48->handleOVKey(OVKeyCode::Space, 0);
-            Expect(pyP2.candidateVisible && pyP2.currentPage == 1 && pyP2.committedText.empty(),
-                   "Section 48: HanyuPinyin.plist Space=NextPage flips 'ni' 0 -> 1");
+            Expect(!s48->handleOVKey(OVKeyCode::Space, 0).committedText.empty(),
+                   "Section 48: Opt-in HanyuPinyin.plist Space=SendCandidate commits 'ni' independently of BlendedMixed=false");
+
+            Expect(rt48.setPrimaryInputMethod("BlendedMixed"), "Section 48: Switch back to BlendedMixed");
+            s48->activate();
+            committed.clear();
+            TypeKeys(*s48, "ngo", committed, res);
+            KeyKeyStepResult mixStillP2 = s48->handleOVKey(OVKeyCode::Space, 0);
+            Expect(mixStillP2.candidateVisible && mixStillP2.currentPage == 1 && mixStillP2.committedText.empty(),
+                   "Section 48: BlendedMixed stays Space=NextPage independently of HanyuPinyin=true");
             s48->clearComposition();
             s48->deactivate();
         }

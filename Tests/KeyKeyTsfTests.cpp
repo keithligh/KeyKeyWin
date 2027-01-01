@@ -10876,12 +10876,12 @@ int main(int argc, char* argv[]) {
             svc29g->OnTestKeyDown(&ctx29g, VK_OEM_PERIOD, 0, &eaten);
             Expect(eaten == FALSE, "Section 29g: Idle '.' after '3' passes through half-width (3.14)");
 
-            // After committing Chinese (`oi` + Space -> `伐`), `.` is eaten and commits full-width `。`!
+            // After committing Chinese (`oi` + '1' -> `伐`, since multi-page Space defaults to NextPage), `.` is eaten and commits full-width `。`!
             ctx29g.backend.committedHistory.clear();
-            for (WPARAM vk : {WPARAM('O'), WPARAM('I'), WPARAM(VK_SPACE)}) {
+            for (WPARAM vk : {WPARAM('O'), WPARAM('I'), WPARAM('1')}) {
                 eaten = FALSE;
                 svc29g->OnTestKeyDown(&ctx29g, vk, 0, &eaten);
-                Expect(eaten == TRUE, "Section 29g: BlendedMixed 'oi'+Space eaten");
+                Expect(eaten == TRUE, "Section 29g: BlendedMixed 'oi'+'1' eaten");
                 svc29g->OnKeyDown(&ctx29g, vk, 0, &eaten);
             }
             eaten = FALSE;

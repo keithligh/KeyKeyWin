@@ -897,7 +897,7 @@ namespace KeyKeyPreferences
 
             // 3. Verify 1st-time safe global shortcut defaults (Shift toggle, Ctrl+Alt+S, Ctrl+Alt+G, OneKey all OFF)
             //    and Cantonese/Mixed/Pinyin defaults (NewYale #1 default, Jyutping last #5, ReverseLookup Jyutping last built-in,
-            //    Fuzzy default OFF, Shift+Letter uppercase, dynamic frequency, per-IME Space=SendCandidate, floating bar, Phrases scope note)
+            //    Fuzzy default OFF, Shift+Letter uppercase, dynamic frequency, per-IME Space=NextPage, floating bar, Phrases scope note)
             if (_chkShiftToggle.Checked || _chkCapsLockAlpha.Checked ||
                 SelectedComboKey(_cmbSimpToggleKey, "BAD") != "" ||
                 SelectedComboKey(_cmbRepeatCommitKey, "BAD") != "" ||
@@ -909,9 +909,9 @@ namespace KeyKeyPreferences
                 _chkCantoFuzzy.Checked ||
                 !_chkCantoShiftUppercase.Checked || !_chkCantoDynamicFreq.Checked ||
                 _chkCantoNumericTones.Checked || !_chkShowFloatingBar.Checked ||
-                SelectedComboKey(_cmbCantoSpaceMode, "") != "SendCandidate" ||
-                _cmbBlendedSpaceMode == null || SelectedComboKey(_cmbBlendedSpaceMode, "") != "SendCandidate" ||
-                _cmbPinyinSpaceMode == null || SelectedComboKey(_cmbPinyinSpaceMode, "") != "SendCandidate" ||
+                SelectedComboKey(_cmbCantoSpaceMode, "") != "NextPage" ||
+                _cmbBlendedSpaceMode == null || SelectedComboKey(_cmbBlendedSpaceMode, "") != "NextPage" ||
+                _cmbPinyinSpaceMode == null || SelectedComboKey(_cmbPinyinSpaceMode, "") != "NextPage" ||
                 _lblPhraseScopeNote == null || string.IsNullOrWhiteSpace(_lblPhraseScopeNote.Text)) return false;
             int revJpIdx = -1;
             int revCj3Idx = -1;

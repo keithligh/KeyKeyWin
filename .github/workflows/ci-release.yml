@@ -118,10 +118,20 @@ jobs:
             dist/KeyKeyWin-Setup-*.exe
             dist/KeyKeyWin-Portable-*-win11.zip
 
+      - name: Resolve GitHub Release title from ReleaseNotes.md
+        id: release_meta
+        shell: bash
+        run: |
+          TITLE=$(head -n 1 dist/ReleaseNotes.md | sed -E 's/^#+[[:space:]]+//; s/\r$//')
+          if [ -z "$TITLE" ]; then
+            TITLE="KeyKey for Windows 11 ${{ github.ref_name }}"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release on version tag
         uses: softprops/action-gh-release@v2
         with:
-          name: KeyKey for Windows 11 ${{ github.ref_name }}
+          name: ${{ steps.release_meta.outputs.title }}
           body_path: dist/ReleaseNotes.md
           generate_release_notes: false
           files: |

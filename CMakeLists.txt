@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(KeyKeyWin VERSION 1.1.6 LANGUAGES CXX)
+project(KeyKeyWin VERSION 1.2.0 LANGUAGES CXX)
 
 # Single Source of Truth for build-time version metadata across C++ RC, C# assemblies, and manifests.
 set(KEYKEY_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -135,7 +135,7 @@ target_compile_definitions(KeyKeyPhraseBridgeObj PRIVATE
     _CRT_SECURE_NO_WARNINGS
 )
 if(MSVC)
-    target_compile_options(KeyKeyPhraseBridgeObj PRIVATE "/FI${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyBuildConfig.h" /utf-8 /W3 /wd4996 /EHsc)
+    target_compile_options(KeyKeyPhraseBridgeObj PRIVATE "/FI${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyBuildConfig.h" /utf-8 /W3 /wd4996 /EHsc /Gy)
 endif()
 
 add_library(KeyKeyCore STATIC
@@ -168,7 +168,7 @@ target_link_libraries(KeyKeyCore PUBLIC
 if(MSVC)
     # /utf-8: sources are BOM-less UTF-8 with CJK wide literals; decode identically on every host code page.
     target_compile_options(KeyKeyCore PUBLIC "/FI${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyBuildConfig.h" /utf-8)
-    target_compile_options(KeyKeyCore PRIVATE /W3 /wd4996 /EHsc)
+    target_compile_options(KeyKeyCore PRIVATE /W3 /wd4996 /EHsc /Gy)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -186,7 +186,7 @@ add_library(KeyKeyPhraseHelper SHARED
 target_include_directories(KeyKeyPhraseHelper PRIVATE "${KEYKEY_GENERATED_DIR}")
 target_link_libraries(KeyKeyPhraseHelper PRIVATE KeyKeyCore)
 if(MSVC)
-    target_link_options(KeyKeyPhraseHelper PRIVATE /RELEASE)
+    target_link_options(KeyKeyPhraseHelper PRIVATE /RELEASE /OPT:REF /OPT:ICF)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -235,8 +235,8 @@ target_link_libraries(KeyKeyTSF PRIVATE
     dwmapi
 )
 if(MSVC)
-    target_compile_options(KeyKeyTSF PRIVATE /W3 /wd4996 /EHsc)
-    target_link_options(KeyKeyTSF PRIVATE /RELEASE)
+    target_compile_options(KeyKeyTSF PRIVATE /W3 /wd4996 /EHsc /Gy)
+    target_link_options(KeyKeyTSF PRIVATE /RELEASE /OPT:REF /OPT:ICF)
 endif()
 if(KEYKEY_IS_X64)
     # Compile the Medium-IL UWP UI broker entry point (KeyKeyRunUiHostW) into KeyKeyTSF64.dll

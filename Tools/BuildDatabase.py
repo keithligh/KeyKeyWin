@@ -667,7 +667,7 @@ def verify_cooked_artifacts(db_path: str, klm_path: str, from_source_only: bool 
         ci_anchor_count = cur.execute(
             "SELECT COUNT(*) FROM unigrams WHERE qstring LIKE '@CI:%'"
         ).fetchone()[0]
-        min_ci_rows = 25 if from_source_only else 90000
+        min_ci_rows = 25 if from_source_only else 30000
         if ci_anchor_count < min_ci_rows:
             raise RuntimeError(
                 f"Cooked lexicon missing Cantonese '@CI:%' anchor index: {ci_anchor_count} rows (minimum {min_ci_rows})"

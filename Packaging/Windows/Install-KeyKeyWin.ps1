@@ -208,7 +208,7 @@ function Ensure-SmartCantonesePlistDefaults {
         }
         foreach ($seed in @(
             @("RomanizationScheme", $hasScheme, "NewYale"),
-            @("UseSpaceAsFirstCandidateSelectionKey", $hasUseSpace, "true"),
+            @("UseSpaceAsFirstCandidateSelectionKey", $hasUseSpace, "false"),
             @("FuzzyLazySounds", $hasFuzzy, "false"),
             @("EnablePhonologicalAbbreviations", $hasPhonAbbrev, "false"),
             @("EnableMixedPhonologicalAbbreviations", $hasMixedPhonAbbrev, "false")

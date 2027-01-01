@@ -191,7 +191,7 @@ impl Default for SmartCantoneseConfig {
             clear_composing_text_with_esc: true,
             move_cursor_after_selection: true,
             cursor_at_end_of_target_block: false,
-            use_space_as_first_candidate: true,
+            use_space_as_first_candidate: false,
             shift_key_always_commit_uppercase: true,
             use_dynamic_frequency: true,
             allow_numeric_tone_input: false,
@@ -267,7 +267,7 @@ impl Default for HanyuPinyinConfig {
             use_dynamic_frequency: true,
             use_override_table: String::new(),
             use_encoding: String::new(),
-            use_space_as_first_candidate: true,
+            use_space_as_first_candidate: false,
             clear_composing_text_with_esc: true,
             shift_key_always_commit_uppercase: true,
         }
@@ -291,7 +291,7 @@ impl Default for BlendedMixedConfig {
             cangjie_generation: "3".to_string(),
             use_encoding: "BIG5-HKSCS".to_string(),
             use_dynamic_frequency: true,
-            use_space_as_first_candidate: true,
+            use_space_as_first_candidate: false,
             clear_composing_text_with_esc: true,
             shift_key_always_commit_uppercase: true,
             selection_keys: "123456789".chars().collect(),
@@ -1620,8 +1620,10 @@ impl EngineRuntime {
                 "MoveCursorAfterSelection",
                 !cfg.cursor_at_end_of_target_block,
             );
-            cfg.use_space_as_first_candidate =
-                root.get_bool("UseSpaceAsFirstCandidateSelectionKey", true);
+            cfg.use_space_as_first_candidate = root.get_bool(
+                "UseSpaceAsFirstCandidateSelectionKey",
+                cfg.use_space_as_first_candidate,
+            );
             cfg.shift_key_always_commit_uppercase =
                 root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
             cfg.use_dynamic_frequency = root.get_bool("UseDynamicFrequency", true);
@@ -1705,8 +1707,10 @@ impl EngineRuntime {
             if let Some(enc) = root.get_str("UseCharactersSupportedByEncoding") {
                 cfg.use_encoding = enc.trim().to_string();
             }
-            cfg.use_space_as_first_candidate =
-                root.get_bool("UseSpaceAsFirstCandidateSelectionKey", true);
+            cfg.use_space_as_first_candidate = root.get_bool(
+                "UseSpaceAsFirstCandidateSelectionKey",
+                cfg.use_space_as_first_candidate,
+            );
             cfg.clear_composing_text_with_esc =
                 root.get_bool("ClearComposingTextWithEsc", true);
             cfg.shift_key_always_commit_uppercase =
@@ -1728,8 +1732,10 @@ impl EngineRuntime {
                 cfg.use_encoding = enc.trim().to_string();
             }
             cfg.use_dynamic_frequency = root.get_bool("UseDynamicFrequency", true);
-            cfg.use_space_as_first_candidate =
-                root.get_bool("UseSpaceAsFirstCandidateSelectionKey", true);
+            cfg.use_space_as_first_candidate = root.get_bool(
+                "UseSpaceAsFirstCandidateSelectionKey",
+                cfg.use_space_as_first_candidate,
+            );
             cfg.clear_composing_text_with_esc = root.get_bool("ClearComposingTextWithEsc", true);
             cfg.shift_key_always_commit_uppercase =
                 root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", true);
@@ -13042,31 +13048,12 @@ aA 大小混合
             &["識", "惜", "色", "錫", "食"],
             "True usage-frequency ranking must persist across restarts (3x 識 > 2x 惜 > 1x newer 色 > 1x older 錫 > static 食)"
         );
-        // Default Space behavior (`UseSpaceAsFirstCandidateSelectionKey = true`, Google Cantonese / Rime):
-        // Space commits the highlighted #1 candidate (`識`) immediately, then re-type and verify explicit `false` paging.
-        let space_commit = sess2.handle_ov_key(&mut rt2, KEY_SPACE, 0, "");
-        assert!(
-            space_commit.committed_text == "識" && !space_commit.candidate_visible,
-            "Default SmartCantonese Space must commit highlighted #1 candidate (識), got {:?}",
-            space_commit
-        );
-
-        // Explicit next-page mode (`UseSpaceAsFirstCandidateSelectionKey = false`):
+        // Default Space behavior (`UseSpaceAsFirstCandidateSelectionKey = false`, Cantonese multi-page):
         // Space advances to next candidate page (0 -> 1 -> 0); Esc hides panel, Space re-opens it; Enter commits #1 (`識`).
-        let canto_plist_path = user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist");
-        fs::write(
-            &canto_plist_path,
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>",
-        )
-        .unwrap();
-        rt2.check_and_reload_config_if_needed(true, false);
-        for b in b"sik" {
-            sess2.handle_ov_key(&mut rt2, *b as u32, 0, "");
-        }
         let space_p2 = sess2.handle_ov_key(&mut rt2, KEY_SPACE, 0, "");
         assert!(
             space_p2.candidate_visible && space_p2.current_page == 1 && space_p2.committed_text.is_empty(),
-            "Explicit UseSpaceAsFirstCandidateSelectionKey=false must flip to page 2 without committing, got {:?}",
+            "Default SmartCantonese Space must flip to page 2 without committing, got {:?}",
             space_p2
         );
         let space_p1 = sess2.handle_ov_key(&mut rt2, KEY_SPACE, 0, "");
@@ -13079,10 +13066,29 @@ aA 大小混合
         let space_reopen = sess2.handle_ov_key(&mut rt2, KEY_SPACE, 0, "");
         assert!(
             space_reopen.candidate_visible && space_reopen.committed_text.is_empty(),
-            "Space after Esc in next-page mode must re-open candidate panel instead of committing"
+            "Space after Esc in default next-page mode must re-open candidate panel instead of committing"
         );
         let enter_commit = sess2.handle_ov_key(&mut rt2, KEY_RETURN, 0, "");
         assert_eq!(enter_commit.committed_text, "識");
+
+        // Opt-in SendCandidate mode (`UseSpaceAsFirstCandidateSelectionKey = true`):
+        // Space commits the highlighted #1 candidate (`識`) immediately.
+        let canto_plist_path = user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist");
+        fs::write(
+            &canto_plist_path,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string></dict></plist>",
+        )
+        .unwrap();
+        rt2.check_and_reload_config_if_needed(true, false);
+        for b in b"sik" {
+            sess2.handle_ov_key(&mut rt2, *b as u32, 0, "");
+        }
+        let space_commit = sess2.handle_ov_key(&mut rt2, KEY_SPACE, 0, "");
+        assert!(
+            space_commit.committed_text == "識" && !space_commit.candidate_visible,
+            "Opt-in UseSpaceAsFirstCandidateSelectionKey=true must commit highlighted #1 candidate (識), got {:?}",
+            space_commit
+        );
         let _ = fs::remove_file(&canto_plist_path);
         rt2.check_and_reload_config_if_needed(true, false);
 
@@ -15152,10 +15158,13 @@ abc 乙
         let after_kei = sess.handle_ov_key(&mut rt, (b'1' + kei_pos as u8) as u32, 0, "");
         assert_eq!(after_kei.candidate_header, "奇 mo", "Pinned Chinese + unpinned romanization header");
 
-        // Single Space at the progressive pin frontier immediately selects #1 (`摸`) and commits `奇摸`.
+        // Default Space (NextPage=false) at the progressive pin frontier keeps focus/header without committing;
+        // Enter commits `奇摸` cleanly.
         let sp_pin = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
-        assert_eq!(sp_pin.committed_text, "奇摸", "Single Space at progressive pin frontier must commit 奇摸 immediately");
-        assert!(sp_pin.candidate_header.is_empty());
+        assert!(sp_pin.committed_text.is_empty() && sp_pin.candidate_visible && sp_pin.candidate_header == "奇 mo");
+        let ent_pin = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
+        assert_eq!(ent_pin.committed_text, "奇摸", "Enter at progressive pin frontier must commit 奇摸");
+        assert!(ent_pin.candidate_header.is_empty());
 
         // SmartMandarin keeps candidate_header empty
         assert!(rt.set_primary_input_method("SmartMandarin"));
@@ -15163,8 +15172,8 @@ abc 乙
         let m_snap = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
         assert!(m_snap.candidate_header.is_empty(), "SmartMandarin must keep candidate_header empty");
 
-        // Fresh default Space (UseSpaceAsFirstCandidateSelectionKey omitted -> true) commits #1 at end of buffer,
-        // and `mo` with fuzzy=true keeps `麼` without hijacking to `唔我`.
+        // Fresh default Space (UseSpaceAsFirstCandidateSelectionKey omitted -> false) keeps focus/header without committing,
+        // `mo` with fuzzy=true keeps `麼` without hijacking to `唔我`, and Enter commits #1 (`摸`).
         assert!(rt.set_primary_input_method("SmartCantonese"));
         sess.clear();
         for b in b"mo" {
@@ -15174,8 +15183,24 @@ abc 乙
         assert!(snap.candidates.contains(&"麼".to_string()));
         assert!(!snap.candidates.first().map(|s| s == "唔我").unwrap_or(false));
         let sp = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
-        assert_eq!(sp.committed_text, "摸", "Default Space must commit #1 candidate immediately");
-        assert!(sp.candidate_header.is_empty());
+        assert!(sp.committed_text.is_empty() && sp.candidate_visible && sp.candidate_header == "mo");
+        let ent_mo = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
+        assert_eq!(ent_mo.committed_text, "摸", "Enter must commit #1 candidate immediately");
+        assert!(ent_mo.candidate_header.is_empty());
+
+        // Opt-in SendCandidate (`UseSpaceAsFirstCandidateSelectionKey = true`) commits #1 on single Space.
+        let canto_plist = root.join("user").join("com.keykeywin.KeyKey.SmartCantonese.plist");
+        fs::write(
+            &canto_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>FuzzyLazySounds</key><string>true</string><key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string></dict></plist>",
+        ).unwrap();
+        rt.check_and_reload_config_if_needed(true, false);
+        for b in b"mo" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let sp_opt = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(sp_opt.committed_text, "摸", "Opt-in Space=SendCandidate must commit #1 immediately");
+        assert!(sp_opt.candidate_header.is_empty());
 
         drop(rt);
         let _ = fs::remove_dir_all(&root);
@@ -20113,7 +20138,16 @@ abc 乙
 
         type_str(&mut sess, &mut rt, "rrr");
         let sp = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
-        assert_eq!(sp.committed_text, "品", "Space must still commit locked #1 exact Cangjie '品'");
+        assert!(
+            sp.candidate_visible && sp.current_page == 1 && sp.committed_text.is_empty(),
+            "Default BlendedMixed Space (NextPage) on 2-page 'rrr' must flip to Page 2, got {:?}",
+            sp
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        type_str(&mut sess, &mut rt, "rrr");
+        let sel1 = sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
+        assert_eq!(sel1.committed_text, "品", "Key '1' must commit locked #1 exact Cangjie '品'");
 
         // 2. `tlw`: `#1 苖` (exact CJ) and `#2 銅鑼灣` (Cantonese @CI:) strictly precede Layer 3.5 prefix tail,
         //    even when a strong preceding bigram (`香 -> 黄`) matches a Layer 3.5 prefix completion.
@@ -20781,7 +20815,7 @@ abc 乙
         .unwrap();
         let newyale = CinTable::parse_str(
             "Generic-NewYale-cin",
-            "%gen_inp\n%ename NewYale\n%cname 新耶魯\n%tcname 新耶魯\n%scname 新耶鲁\n%selkey 1234567890\n%auto_compose true\n%keyname begin\nn n\ng g\no o\nz z\na a\n%keyname end\n%chardef begin\nngo 我\nzaa 𠻝\n%chardef end\n",
+            "%gen_inp\n%ename NewYale\n%cname 新耶魯\n%tcname 新耶魯\n%scname 新耶鲁\n%selkey 1234567890\n%auto_compose true\n%keyname begin\nn n\ng g\no o\nz z\na a\n%keyname end\n%chardef begin\nngo 我\nngo 餓\nngo 鵝\nngo 俄\nngo 哦\nngo 娥\nngo 訛\nngo 蛾\nngo 峨\nngo 卧\nngo 臥\nngo 峩\nzaa 𠻝\n%chardef end\n",
         )
         .unwrap();
 
@@ -20813,16 +20847,16 @@ abc 乙
         assert!(sess.snapshot(&rt, true).candidates.iter().any(|c| c == "𠻝"));
         sess.clear();
 
-        // 2. Per-IME Space Key independence (`BlendedMixed`, `HanyuPinyin`, `SmartCantonese` + `english_fallback_keys`):
-        let space_false = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string></dict></plist>";
+        // 2. Default Space=NextPage (false) & per-IME independence (`BlendedMixed`, `HanyuPinyin`, `SmartCantonese` + `english_fallback_keys`):
+        let space_true = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>UseSpaceAsFirstCandidateSelectionKey</key><string>true</string></dict></plist>";
         fs::write(
             user_dir.join("com.keykeywin.KeyKey.plist"),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>PrimaryInputMethod</key><string>BlendedMixed</string><key>EnableEnglishTranslation</key><string>true</string></dict></plist>",
         ).unwrap();
-        fs::write(user_dir.join("com.keykeywin.KeyKey.BlendedMixed.plist"), space_false).unwrap();
         rt.check_and_reload_config_if_needed(true, true);
         sess.activate(&mut rt);
 
+        // Fresh BlendedMixed defaults to Space=NextPage on multi-page `ngo`, while committing single-page `hqi` & `v1.1`.
         for b in b"ngo" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
         let mix_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
         assert!(mix_p2.candidate_visible && mix_p2.current_page == 1 && mix_p2.committed_text.is_empty());
@@ -20832,19 +20866,20 @@ abc 乙
         for b in b"v1.1" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
         assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "v1.1");
 
-        // SmartCantonese & HanyuPinyin stay SendCandidate (true) independently of BlendedMixed=false.
+        // Fresh SmartCantonese & HanyuPinyin also default to Space=NextPage (and `english_fallback_keys` follows active IM).
         assert!(rt.set_primary_input_method("SmartCantonese"));
         sess.activate(&mut rt);
         for b in b"ngo" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
-        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "粵0");
+        let canto_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(canto_p2.candidate_visible && canto_p2.current_page == 1 && canto_p2.committed_text.is_empty());
+        sess.clear();
+        for b in b"forget" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        let en_fb_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(en_fb_p2.candidate_visible && en_fb_p2.current_page == 1 && en_fb_p2.committed_text.is_empty());
+        sess.clear();
 
         assert!(rt.set_primary_input_method("HanyuPinyin"));
         sess.activate(&mut rt);
-        for b in b"ni" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
-        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "拼0");
-
-        fs::write(user_dir.join("com.keykeywin.KeyKey.HanyuPinyin.plist"), space_false).unwrap();
-        rt.check_and_reload_config_if_needed(true, true);
         for b in b"ni" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
         let py_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
         assert!(py_p2.candidate_visible && py_p2.current_page == 1 && py_p2.committed_text.is_empty());
@@ -20852,13 +20887,34 @@ abc 乙
         for b in b"zhuang" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
         assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "裝");
 
-        fs::write(user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"), space_false).unwrap();
+        // Opt-in SendCandidate (true) on BlendedMixed stays independent of SmartCantonese & HanyuPinyin.
+        fs::write(user_dir.join("com.keykeywin.KeyKey.BlendedMixed.plist"), space_true).unwrap();
+        assert!(rt.set_primary_input_method("BlendedMixed"));
+        rt.check_and_reload_config_if_needed(true, true);
+        sess.activate(&mut rt);
+        for b in b"ngo" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "粵0");
+
+        assert!(rt.set_primary_input_method("HanyuPinyin"));
+        sess.activate(&mut rt);
+        for b in b"ni" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        let py_still_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert!(py_still_p2.candidate_visible && py_still_p2.current_page == 1 && py_still_p2.committed_text.is_empty());
+        sess.clear();
+
+        fs::write(user_dir.join("com.keykeywin.KeyKey.HanyuPinyin.plist"), space_true).unwrap();
+        rt.check_and_reload_config_if_needed(true, true);
+        for b in b"ni" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "拼0");
+
+        fs::write(user_dir.join("com.keykeywin.KeyKey.SmartCantonese.plist"), space_true).unwrap();
         assert!(rt.set_primary_input_method("SmartCantonese"));
         rt.check_and_reload_config_if_needed(true, true);
         sess.activate(&mut rt);
+        for b in b"ngo" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
+        assert_eq!(sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text, "粵0");
         for b in b"forget" { sess.handle_ov_key(&mut rt, *b as u32, 0, ""); }
-        let en_fb_p2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
-        assert!(en_fb_p2.candidate_visible && en_fb_p2.current_page == 1 && en_fb_p2.committed_text.is_empty());
+        assert!(!sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "").committed_text.is_empty());
         sess.clear();
 
         // 3. Upgrade safety & explicit empty <array/> for Generic-NewYale-cin:

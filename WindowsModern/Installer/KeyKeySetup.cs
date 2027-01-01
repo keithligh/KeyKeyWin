@@ -969,13 +969,13 @@ namespace KeyKeyInstaller
                 cantoDoc.SetString("RomanizationScheme", "NewYale");
             }
             // Strip legacy ShowCandidateListWithSpace and retired EnableInitialAbbreviations residue
-            // and explicitly seed Space=SendCandidate (matching Google Cantonese Input & Rime) and
+            // and explicitly seed Space=NextPage (Cantonese multi-page default) and
             // FuzzyLazySounds=false when unset (preserving any explicit user-saved choice).
             cantoDoc.Strings.Remove("ShowCandidateListWithSpace");
             cantoDoc.Strings.Remove("EnableInitialAbbreviations");
             if (!cantoDoc.Strings.ContainsKey("UseSpaceAsFirstCandidateSelectionKey"))
             {
-                cantoDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey", true);
+                cantoDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey", PlistStore.DefaultUseSpaceAsFirstCandidate);
             }
             if (!cantoDoc.Strings.ContainsKey("FuzzyLazySounds"))
             {
@@ -1361,8 +1361,6 @@ namespace KeyKeyInstaller
                     "KeyKeyUIHost.exe",
                     "KeyKeyUninstall.exe",
                     @"Databases\KeyKeyLexicon.klm",
-                    @"DataTables\Relaxhk.cin",
-                    @"DataTables\NewYale.cin",
                     "LICENSE.txt",
                     "THIRD_PARTY_NOTICES.md"
                 };
@@ -1374,6 +1372,9 @@ namespace KeyKeyInstaller
                 }
                 if (File.Exists(Path.Combine(extractDir, @"Databases\KeyKey.db")))
                     throw new Exception("Overlay payload should be slim .klm-only (found KeyKey.db).");
+                if (File.Exists(Path.Combine(extractDir, @"DataTables\Relaxhk.cin"))
+                    || File.Exists(Path.Combine(extractDir, @"DataTables\NewYale.cin")))
+                    throw new Exception("Overlay payload must not duplicate built-in Relaxhk.cin/NewYale.cin (already embedded in KeyKeyLexicon.klm).");
 
                 var forbiddenExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -1658,12 +1659,12 @@ namespace KeyKeyInstaller
 
                 PlistDocument cantoDoc = PlistStore.Load(PlistStore.PathForModule(userCfgDir, "SmartCantonese"));
                 if (cantoDoc.GetString("RomanizationScheme") != "Yale" ||
-                    cantoDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) != true ||
+                    cantoDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) != false ||
                     cantoDoc.GetBool("FuzzyLazySounds", true) != false ||
                     cantoDoc.GetBool("EnablePhonologicalAbbreviations", true) != false ||
                     cantoDoc.GetBool("EnableMixedPhonologicalAbbreviations", true) != false ||
                     cantoDoc.Strings.ContainsKey("EnableInitialAbbreviations"))
-                    throw new Exception("SmartCantonese personalization did not persist Yale with Space=SendCandidate, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, and stripped retired abbrev key.");
+                    throw new Exception("SmartCantonese personalization did not persist Yale with Space=NextPage, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, and stripped retired abbrev key.");
 
                 // 3b. Verify TF_INPUTPROCESSORPROFILE struct marshaling size matches Windows SDK msctf.h
                 int expectedProfileSize = (IntPtr.Size == 8) ? 88 : 68;
@@ -1672,7 +1673,7 @@ namespace KeyKeyInstaller
                     throw new Exception("TF_INPUTPROCESSORPROFILE size mismatch: expected " + expectedProfileSize + ", got " + actualProfileSize);
 
                 // 3c. Verify EnsureSmartCantoneseDefaults strips legacy ShowCandidateListWithSpace & retired
-                //     EnableInitialAbbreviations, seeds Space=true / Fuzzy=false when absent even for
+                //     EnableInitialAbbreviations, seeds Space=false / Fuzzy=false when absent even for
                 //     non-Cantonese primary IMs, and preserves explicit user-saved values.
                 string legacyDir = Path.Combine(isolatedDir, "user_legacy_canto");
                 Directory.CreateDirectory(legacyDir);
@@ -1688,17 +1689,17 @@ namespace KeyKeyInstaller
                     legacyAfter.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     legacyAfter.GetString("RomanizationScheme", "") != "NewYale" ||
                     !legacyAfter.Strings.ContainsKey("UseSpaceAsFirstCandidateSelectionKey") ||
-                    legacyAfter.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) != true ||
+                    legacyAfter.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) != false ||
                     !legacyAfter.Strings.ContainsKey("FuzzyLazySounds") ||
                     legacyAfter.GetBool("FuzzyLazySounds", true) != false ||
                     !legacyAfter.Strings.ContainsKey("EnablePhonologicalAbbreviations") ||
                     legacyAfter.GetBool("EnablePhonologicalAbbreviations", true) != false ||
                     !legacyAfter.Strings.ContainsKey("EnableMixedPhonologicalAbbreviations") ||
                     legacyAfter.GetBool("EnableMixedPhonologicalAbbreviations", true) != false)
-                    throw new Exception("EnsureSmartCantoneseDefaults failed to strip legacy keys or seed RomanizationScheme=NewYale / Space=true / FuzzyLazySounds=false / EnablePhonologicalAbbreviations=false / EnableMixedPhonologicalAbbreviations=false.");
+                    throw new Exception("EnsureSmartCantoneseDefaults failed to strip legacy keys or seed RomanizationScheme=NewYale / Space=false / FuzzyLazySounds=false / EnablePhonologicalAbbreviations=false / EnableMixedPhonologicalAbbreviations=false.");
 
                 legacyAfter.SetString("RomanizationScheme", "Yale");
-                legacyAfter.SetBool("UseSpaceAsFirstCandidateSelectionKey", false);
+                legacyAfter.SetBool("UseSpaceAsFirstCandidateSelectionKey", true);
                 legacyAfter.SetBool("FuzzyLazySounds", true);
                 legacyAfter.SetBool("EnablePhonologicalAbbreviations", true);
                 legacyAfter.SetBool("EnableMixedPhonologicalAbbreviations", true);
@@ -1706,7 +1707,7 @@ namespace KeyKeyInstaller
                 ApplyUserPersonalization(legacyDir, "zh-HK", "Generic-simplex5-hk-cin", "", "Auto", "", out unusedLegacy);
                 PlistDocument legacyPreserved = PlistStore.Load(legacyCantoPath);
                 if (legacyPreserved.GetString("RomanizationScheme", "") != "Yale" ||
-                    legacyPreserved.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) != false ||
+                    legacyPreserved.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) != true ||
                     !legacyPreserved.GetBool("FuzzyLazySounds", false) ||
                     legacyPreserved.GetBool("EnablePhonologicalAbbreviations", false) != true ||
                     legacyPreserved.GetBool("EnableMixedPhonologicalAbbreviations", false) != true ||

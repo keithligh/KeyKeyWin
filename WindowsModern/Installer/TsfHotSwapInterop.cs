@@ -4875,8 +4875,6 @@ namespace KeyKeyWinNative
                 "KeyKeyUIHost.exe",
                 "KeyKeyUninstall.exe",
                 @"Databases\KeyKeyLexicon.klm",
-                @"DataTables\Relaxhk.cin",
-                @"DataTables\NewYale.cin",
                 "LICENSE.txt",
                 "THIRD_PARTY_NOTICES.md"
             };
@@ -4917,7 +4915,6 @@ namespace KeyKeyWinNative
                 runtimeDir = runtimeDir + "-" + GetCurrentProcessId().ToString(CultureInfo.InvariantCulture);
             }
             Directory.CreateDirectory(Path.Combine(runtimeDir, "Databases"));
-            Directory.CreateDirectory(Path.Combine(runtimeDir, "DataTables"));
 
             File.Copy(Path.Combine(cleanSourceDir, "KeyKeyTSF64.dll"), Path.Combine(runtimeDir, "KeyKeyTSF64.dll"), true);
             File.Copy(Path.Combine(cleanSourceDir, "KeyKeyTSF32.dll"), Path.Combine(runtimeDir, "KeyKeyTSF32.dll"), true);
@@ -4930,8 +4927,6 @@ namespace KeyKeyWinNative
                 File.Copy(optKeyKeyDb, Path.Combine(runtimeDir, @"Databases\KeyKey.db"), true);
             }
             File.Copy(Path.Combine(cleanSourceDir, @"Databases\KeyKeyLexicon.klm"), Path.Combine(runtimeDir, @"Databases\KeyKeyLexicon.klm"), true);
-            File.Copy(Path.Combine(cleanSourceDir, @"DataTables\Relaxhk.cin"), Path.Combine(runtimeDir, @"DataTables\Relaxhk.cin"), true);
-            File.Copy(Path.Combine(cleanSourceDir, @"DataTables\NewYale.cin"), Path.Combine(runtimeDir, @"DataTables\NewYale.cin"), true);
             File.Copy(Path.Combine(cleanSourceDir, "LICENSE.txt"), Path.Combine(runtimeDir, "LICENSE.txt"), true);
             File.Copy(Path.Combine(cleanSourceDir, "THIRD_PARTY_NOTICES.md"), Path.Combine(runtimeDir, "THIRD_PARTY_NOTICES.md"), true);
 

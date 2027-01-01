@@ -3739,13 +3739,15 @@ fn build_cantonese_anchor_index(
     spoken_word_hits: &HashMap<String, u32>,
 ) {
     // Explicit noise floors:
-    // - `ANCHOR_MIN_PROB_FLOOR` (-7.20): admits all attested `yuetyam_jyutping.txt` +
-    //   `rime-cantonese` HK colloquialisms and place names (`凍檸茶`, `西多士`, `紅磡`, `佐敦`)
-    //   while excluding corrupted/non-CJK/PUA entries.
-    // - `ANCHOR_TOP_K` (120): exposes 12 full 10-key candidate pages per `@CI:` bucket and unlocks
-    //   instant dynamic `@C:` MRU promotion for everyday HK phrases across high-collision 2-letter keys.
-    const ANCHOR_MIN_PROB_FLOOR: f32 = -7.20;
-    const ANCHOR_TOP_K: usize = 120;
+    // - `ANCHOR_MIN_PROB_FLOOR` (-5.55, length-neutralized by `+ 0.25 * (char_len - 2)`): keeps
+    //   100% of `ESSENTIAL_CANTO_PHRASES` (-1.85..-3.00), `CanCLID/expressions` (-4.35..-4.30),
+    //   boosted `HKCanCor`/`CTCPC` spoken phrases (-4.45..-2.25, evaluated AFTER boost), and common
+    //   `YuetYam`/`Rime` HK phrases (incl. 3-char `做起嘢` -5.09 >= -5.30 & 4-char `地下鐵路` -5.00 >= -5.05)
+    //   while pruning the obscure unweighted low-frequency tail (all full phrases remain 100% intact in `@C:`).
+    // - `ANCHOR_TOP_K` (36): exposes 4 full 9-key candidate pages per `@CI:` bucket (exceeding both
+    //   `BlendedMixed` 32-entry scan and `SmartCantonese` 8-entry abbreviation cap).
+    const ANCHOR_MIN_PROB_FLOOR: f32 = -5.55;
+    const ANCHOR_TOP_K: usize = 36;
 
     let mut max_word_prob: HashMap<String, f32> = HashMap::new();
     if !spoken_word_hits.is_empty() {
@@ -3782,9 +3784,9 @@ fn build_cantonese_anchor_index(
             continue;
         };
         let char_len = bases.len();
+        let eff_floor = ANCHOR_MIN_PROB_FLOOR + 0.25 * (char_len.saturating_sub(2) as f32);
         for (word, &(prob, _)) in bucket {
-            if prob < ANCHOR_MIN_PROB_FLOOR
-                || word.chars().count() != char_len
+            if word.chars().count() != char_len
                 || !word.chars().all(is_cjk_char)
                 || is_private_use_tofu(word)
                 || contains_legacy_brand(word)
@@ -3803,6 +3805,9 @@ fn build_cantonese_anchor_index(
                         ci_prob = spoken_ci_floor;
                     }
                 }
+            }
+            if ci_prob < eff_floor {
+                continue;
             }
             let entry_map = grouped.entry(code.clone()).or_default();
             entry_map
@@ -6156,5 +6161,65 @@ mod tests {
         assert!(!unigrams.contains_key("@E:gam"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_v116_cantonese_anchor_index_length_neutralized_floor_and_spoken_boost() {
+        let mut unigrams: BTreeMap<String, BTreeMap<String, (f32, f32)>> = BTreeMap::new();
+        // 2-char: `-5.40` (>= -5.55) kept; `-5.80` (< -5.55) dropped; `-6.50` with spoken hits>=2 promoted & kept.
+        unigrams
+            .entry("@C:sau-gung".to_string())
+            .or_default()
+            .extend([
+                ("收工".to_string(), (-5.40, 0.0)),
+                ("手功".to_string(), (-5.80, 0.0)),
+                ("收宮".to_string(), (-6.50, 0.0)),
+            ]);
+        // 3-char (`eff_floor = -5.30`): `-5.09` kept; `-5.45` dropped.
+        unigrams
+            .entry("@C:zou-hei-je".to_string())
+            .or_default()
+            .extend([
+                ("做起嘢".to_string(), (-5.09, 0.0)),
+                ("做喜嘢".to_string(), (-5.45, 0.0)),
+            ]);
+        // 5-char (`eff_floor = -4.80`): obscure `-5.10` (would pass flat -5.55!) dropped by length neutralization.
+        unigrams
+            .entry("@C:daai-gaa-hou-aa-maa".to_string())
+            .or_default()
+            .insert("大家好呀嗎".to_string(), (-5.10, 0.0));
+        // Top-K cap (`36`): insert 45 entries into `@CI:hh` and verify exactly 36 top-ranked survive.
+        let hh_bucket = unigrams.entry("@C:hung-ham".to_string()).or_default();
+        for idx in 0..45u32 {
+            let ch = char::from_u32(0x4E00 + idx).unwrap();
+            hh_bucket.insert(format!("紅{ch}"), (-2.00 - (idx as f32) * 0.05, 0.0));
+        }
+
+        let mut spoken_hits: HashMap<String, u32> = HashMap::new();
+        spoken_hits.insert("收宮".to_string(), 3);
+        build_cantonese_anchor_index(&mut unigrams, &spoken_hits);
+
+        let sg = unigrams.get("@CI:sg").expect("@CI:sg bucket");
+        assert!(sg.contains_key("收工\tsau-gung"), "2-char -5.40 >= -5.55 must stay");
+        assert!(!sg.contains_key("手功\tsau-gung"), "2-char -5.80 < -5.55 must be pruned");
+        assert!(
+            sg.contains_key("收宮\tsau-gung"),
+            "spoken_word_hits>=2 must boost ci_prob before floor check"
+        );
+
+        let zhj = unigrams.get("@CI:zhj").expect("@CI:zhj bucket");
+        assert!(zhj.contains_key("做起嘢\tzou-hei-je"), "3-char -5.09 >= -5.30 must stay");
+        assert!(!zhj.contains_key("做喜嘢\tzou-hei-je"), "3-char -5.45 < -5.30 must be pruned");
+
+        assert!(
+            !unigrams.contains_key("@CI:dgham"),
+            "5-char -5.10 < -4.80 must be pruned by length-neutralized floor"
+        );
+
+        let hh = unigrams.get("@CI:hh").expect("@CI:hh bucket");
+        assert_eq!(hh.len(), 36, "ANCHOR_TOP_K must cap @CI: bucket at 36 entries");
+        assert!(hh.contains_key("紅一\thung-ham"), "highest-ranked entry must survive top-36 cap");
+        let dropped_44 = format!("紅{}\thung-ham", char::from_u32(0x4E00 + 44).unwrap());
+        assert!(!hh.contains_key(&dropped_44), "45th-ranked entry must be truncated");
     }
 }

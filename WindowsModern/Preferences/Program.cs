@@ -551,15 +551,15 @@ namespace KeyKeyPreferences
                     cantoDefaults.Strings.ContainsKey("EnableInitialAbbreviations") ||
                     !cantoDefaults.GetBool("UseDynamicFrequency", false) ||
                     cantoDefaults.GetBool("AllowNumericToneInput", true) ||
-                    !cantoDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) ||
+                    cantoDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", true) ||
                     cantoDefaults.GetString("CandidateSelectionKeys", "") != "1234567890")
-                    throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=true, and CandidateSelectionKeys=1234567890.");
+                    throw new Exception("SmartCantonese defaults should have RomanizationScheme=NewYale, FuzzyLazySounds=false, EnablePhonologicalAbbreviations=false, EnableMixedPhonologicalAbbreviations=false, no retired EnableInitialAbbreviations key, UseDynamicFrequency=true, AllowNumericToneInput=false, UseSpaceAsFirstCandidateSelectionKey=false, and CandidateSelectionKeys=1234567890.");
                 var blendedDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "BlendedMixed"));
-                if (!blendedDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
-                    throw new Exception("BlendedMixed defaults should have UseSpaceAsFirstCandidateSelectionKey=true.");
+                if (blendedDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
+                    throw new Exception("BlendedMixed defaults should have UseSpaceAsFirstCandidateSelectionKey=false.");
                 var pinyinDefaults = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "HanyuPinyin"));
-                if (!pinyinDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
-                    throw new Exception("HanyuPinyin defaults should have UseSpaceAsFirstCandidateSelectionKey=true.");
+                if (pinyinDefaults.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
+                    throw new Exception("HanyuPinyin defaults should have UseSpaceAsFirstCandidateSelectionKey=false.");
 
                 // 1b. Verify live UI language hot-swap on Apply, disabled ChineseConverterToggleKey, and auto-filled phrase reading.
                 using (var langForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
@@ -1182,12 +1182,12 @@ namespace KeyKeyPreferences
                     customForm.SetCantoneseOptionsForTest("Yale", true, true, true);
                     customForm.SetCantoneseAdvancedForTest(true, true);
                     // Verify per-IME Space Key independence across Cantonese, Mixed Input, and Hanyu Pinyin:
-                    customForm.SetPerImSpaceModesForTest(false, true, false);
-                    if (!customForm.MatchesPerImSpaceModesForTest(false, true, false))
+                    customForm.SetPerImSpaceModesForTest(false, true, true);
+                    if (!customForm.MatchesPerImSpaceModesForTest(false, true, true))
                         throw new Exception("Per-IME Space Key combos unexpectedly cross-synced across tabs.");
-                    customForm.SetPerImSpaceModesForTest(true, false, false);
-                    if (!customForm.MatchesPerImSpaceModesForTest(true, false, false))
-                        throw new Exception("Per-IME Space Key combos failed to hold independent (true, false, false) state.");
+                    customForm.SetPerImSpaceModesForTest(true, true, false);
+                    if (!customForm.MatchesPerImSpaceModesForTest(true, true, false))
+                        throw new Exception("Per-IME Space Key combos failed to hold independent (true, true, false) state.");
                     customForm.SetHanyuPinyinOptionsForTest("234567890", "Punctuations-cj-halfwidth-cin", true, false, false, false);
                     if (customForm.IsEnableEnglishTranslationCheckedForTest())
                         throw new Exception("EnableEnglishTranslation should default to false in General tab.");
@@ -1286,8 +1286,8 @@ namespace KeyKeyPreferences
                     throw new Exception("EnableEnglishTranslation=true did not persist to com.keykeywin.KeyKey.plist.");
                 var blendedDocCheck = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "BlendedMixed"));
                 if (blendedDocCheck.GetString("CangjieGeneration", "") != "5" ||
-                    blendedDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", true))
-                    throw new Exception("BlendedMixed CangjieGeneration=5 / UseSpaceAsFirstCandidateSelectionKey=false did not persist.");
+                    !blendedDocCheck.GetBool("UseSpaceAsFirstCandidateSelectionKey", false))
+                    throw new Exception("BlendedMixed CangjieGeneration=5 / UseSpaceAsFirstCandidateSelectionKey=true did not persist.");
                 string customEnOnDisk = PlistStore.PathForCustomEnglishTranslation(isolatedDir);
                 if (!File.Exists(customEnOnDisk) || !File.ReadAllText(customEnOnDisk, new UTF8Encoding(false)).Contains("but\t點都好,但係"))
                     throw new Exception("CustomEnglishTranslation.txt did not persist cleanly.");
@@ -1301,7 +1301,7 @@ namespace KeyKeyPreferences
                     if (!enReload.IsEnableEnglishTranslationCheckedForTest() ||
                         enReload.GetCustomEnglishTranslationWordCountForTest() != 2)
                         throw new Exception("Reloaded PreferencesForm did not restore EnableEnglishTranslation / CustomEnglishTranslation state.");
-                    if (!enReload.MatchesPerImSpaceModesForTest(true, false, false))
+                    if (!enReload.MatchesPerImSpaceModesForTest(true, true, false))
                         throw new Exception("Reloaded PreferencesForm did not restore independent per-IME Space Key modes.");
                     enReload.ClearCustomEnglishTranslationForTest();
                     enReload.SaveSettings();

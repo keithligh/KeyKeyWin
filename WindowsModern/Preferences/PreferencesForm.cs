@@ -2653,8 +2653,8 @@ namespace KeyKeyPreferences
                 : T("送出首選候選字詞", "送出首选候选字词", "Send first / highlighted candidate");
             cmb.Items.AddRange(new object[]
             {
-                new KeyValuePair<string, string>("SendCandidate", sendLabel),
-                new KeyValuePair<string, string>("NextPage", T("翻到下一頁候選字", "翻到下一页候选字", "Next candidate page"))
+                new KeyValuePair<string, string>("NextPage", T("翻到下一頁候選字（預設）", "翻到下一页候选字（默认）", "Next candidate page (Default)")),
+                new KeyValuePair<string, string>("SendCandidate", sendLabel)
             });
             cmb.DisplayMember = "Value";
             return cmb;
@@ -6572,7 +6572,7 @@ namespace KeyKeyPreferences
             }
             if (_cmbBlendedSpaceMode != null && _blendedMixedDoc != null)
             {
-                bool blendedSpaceSends = _blendedMixedDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", true);
+                bool blendedSpaceSends = _blendedMixedDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", PlistStore.DefaultUseSpaceAsFirstCandidate);
                 SelectComboByKey(_cmbBlendedSpaceMode, blendedSpaceSends ? "SendCandidate" : "NextPage");
             }
             _chkBopomofoCorrection.Checked = aroundFilters.Contains("BopomofoCorrection");
@@ -6605,7 +6605,7 @@ namespace KeyKeyPreferences
             }
             int cskIdx = _cmbCantoSelKeys.Items.IndexOf(cantoSelKeys);
             _cmbCantoSelKeys.SelectedIndex = cskIdx >= 0 ? cskIdx : 0;
-            bool cantoSpaceSends = _cantoneseDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", true);
+            bool cantoSpaceSends = _cantoneseDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", PlistStore.DefaultUseSpaceAsFirstCandidate);
             SelectComboByKey(_cmbCantoSpaceMode, cantoSpaceSends ? "SendCandidate" : "NextPage");
             int cantoBufSize = _cantoneseDoc.GetInt("ComposingTextBufferSize", 15);
             _numCantoBufferSize.Value = Math.Max(_numCantoBufferSize.Minimum, Math.Min(_numCantoBufferSize.Maximum, cantoBufSize));
@@ -6629,7 +6629,7 @@ namespace KeyKeyPreferences
             _cmbPinyinSelKeys.SelectedIndex = pySkIdx >= 0 ? pySkIdx : 0;
             if (_cmbPinyinSpaceMode != null)
             {
-                bool pySpaceSends = _pinyinDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", true);
+                bool pySpaceSends = _pinyinDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", PlistStore.DefaultUseSpaceAsFirstCandidate);
                 SelectComboByKey(_cmbPinyinSpaceMode, pySpaceSends ? "SendCandidate" : "NextPage");
             }
             SelectPunctuationStyleCombo(_cmbPinyinPunctStyle, _pinyinDoc.GetString("UseOverrideTable", string.Empty));
@@ -6824,8 +6824,9 @@ namespace KeyKeyPreferences
                 }
                 if (_cmbBlendedSpaceMode != null)
                 {
+                    string defaultSpaceKey = PlistStore.DefaultUseSpaceAsFirstCandidate ? "SendCandidate" : "NextPage";
                     _blendedMixedDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey",
-                        string.Equals(SelectedComboKey(_cmbBlendedSpaceMode, "SendCandidate"), "SendCandidate", StringComparison.Ordinal));
+                        string.Equals(SelectedComboKey(_cmbBlendedSpaceMode, defaultSpaceKey), "SendCandidate", StringComparison.Ordinal));
                 }
             }
 
@@ -6837,7 +6838,7 @@ namespace KeyKeyPreferences
             _cantoneseDoc.Strings.Remove("EnableInitialAbbreviations");
             _cantoneseDoc.SetString("CandidateSelectionKeys", cantoSel);
             _cantoneseDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey",
-                string.Equals(SelectedComboKey(_cmbCantoSpaceMode, "SendCandidate"), "SendCandidate", StringComparison.Ordinal));
+                string.Equals(SelectedComboKey(_cmbCantoSpaceMode, PlistStore.DefaultUseSpaceAsFirstCandidate ? "SendCandidate" : "NextPage"), "SendCandidate", StringComparison.Ordinal));
             _cantoneseDoc.SetString("ComposingTextBufferSize", ((int)_numCantoBufferSize.Value).ToString());
             _cantoneseDoc.SetString("UseOverrideTable", EffectivePunctuationStyleKey(_cmbCantoPunctStyle));
             _cantoneseDoc.SetBool("UseDynamicFrequency", _chkCantoDynamicFreq.Checked);
@@ -6852,7 +6853,7 @@ namespace KeyKeyPreferences
             if (_cmbPinyinSpaceMode != null)
             {
                 _pinyinDoc.SetBool("UseSpaceAsFirstCandidateSelectionKey",
-                    string.Equals(SelectedComboKey(_cmbPinyinSpaceMode, "SendCandidate"), "SendCandidate", StringComparison.Ordinal));
+                    string.Equals(SelectedComboKey(_cmbPinyinSpaceMode, PlistStore.DefaultUseSpaceAsFirstCandidate ? "SendCandidate" : "NextPage"), "SendCandidate", StringComparison.Ordinal));
             }
             _pinyinDoc.SetString("UseOverrideTable", EffectivePunctuationStyleKey(_cmbPinyinPunctStyle));
             _pinyinDoc.SetBool("AllowNumericToneInput", _chkPinyinNumericTones.Checked);
