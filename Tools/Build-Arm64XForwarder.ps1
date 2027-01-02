@@ -3,13 +3,16 @@
     Builds and verifies the ARM64X pure forwarder DLL (KeyKeyTSF64.dll) for experimental
     Windows 11 on ARM (ARM64) builds.
 .DESCRIPTION
-    Creates a code-free ARM64X pure forwarder DLL that routes:
+    Creates a code-free ARM64X pure forwarder DLL using LLVM clang-cl + lld-link (>= 20)
+    and MSVC static CRT load config (_load_config_used from /MT) so that BOTH native ARM64
+    and emulated x64/ARM64EC views carry /DEPENDENTLOADFLAG:0x100
+    (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR), routing:
       - Native ARM64 hosts -> sibling KeyKeyTSF_arm64.dll
       - Emulated x64 hosts -> sibling KeyKeyTSF_x64.dll
     across all 5 64-bit TSF exports (DllCanUnloadNow, DllGetClassObject, DllRegisterServer,
-    DllUnregisterServer, KeyKeyRunUiHostW), with /DEPENDENTLOADFLAG:0x100
-    (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR) for Start Menu / Settings / LPAC hosts,
-    embedded KeyKeyTSF.res (IDI_KEYKEY_MAIN + VS_VERSION_INFO), /RELEASE PE checksum,
+    DllUnregisterServer, KeyKeyRunUiHostW), with embedded KeyKeyTSF.res
+    (IDI_KEYKEY_MAIN + VS_VERSION_INFO), valid /RELEASE PE checksum, 4-layer static
+    verification (dumpbin, llvm-readobj dual-view, RFC-1071 PE checksum, FileVersionInfo),
     and atomic sibling-temp-replace commit.
 
     With -VerifyStagedDir <dir>, compiles and executes both a native ARM64 probe and an
@@ -51,6 +54,42 @@ $exports = @(
     "KeyKeyRunUiHostW"
 )
 
+function Invoke-ExternalProcessCapture {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$Arguments = "",
+        [string]$WorkingDirectory = ""
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = $Arguments
+    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+        $psi.WorkingDirectory = $WorkingDirectory
+    }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -eq $proc) {
+        throw "Failed to start process '$FilePath'."
+    }
+    try {
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $stdOut = $proc.StandardOutput.ReadToEnd()
+        $proc.WaitForExit()
+        $stdErr = $errTask.GetAwaiter().GetResult()
+        return [pscustomobject]@{
+            ExitCode = $proc.ExitCode
+            StdOut   = $stdOut
+            StdErr   = $stdErr
+        }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 function Find-VisualStudioRoot {
     param([string[]]$RequiredComponents)
     $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -71,19 +110,58 @@ function Find-VisualStudioRoot {
 }
 
 function Resolve-X64VcVarsArch {
-    param([string]$VsRoot)
-    if ($env:PROCESSOR_ARCHITECTURE -ne "ARM64") {
+    param(
+        [Parameter(Mandatory = $true)][string]$VsRoot,
+        [string]$HostArchitecture = $env:PROCESSOR_ARCHITECTURE
+    )
+    if ($HostArchitecture -ne "ARM64") {
         return "amd64"
     }
     $msvcRoot = Join-Path $VsRoot "VC\Tools\MSVC"
     if (Test-Path -LiteralPath $msvcRoot) {
-        $verDirs = Get-ChildItem -LiteralPath $msvcRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
-        foreach ($vd in $verDirs) {
+        $orderedDirs = New-Object 'System.Collections.Generic.List[System.IO.DirectoryInfo]'
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+        $defaultFile = Join-Path $VsRoot "VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt"
+        if (Test-Path -LiteralPath $defaultFile) {
+            $defaultVer = ((Get-Content -LiteralPath $defaultFile -Raw -Encoding UTF8) -replace '\s+', '')
+            if ($defaultVer) {
+                $defaultDir = Join-Path $msvcRoot $defaultVer
+                if (Test-Path -LiteralPath $defaultDir -PathType Container) {
+                    $di = Get-Item -LiteralPath $defaultDir
+                    if ($seen.Add($di.FullName)) {
+                        $orderedDirs.Add($di)
+                    }
+                }
+            }
+        }
+
+        $parsed = @()
+        $unparsed = @()
+        foreach ($d in (Get-ChildItem -LiteralPath $msvcRoot -Directory -ErrorAction SilentlyContinue)) {
+            if ($seen.Contains($d.FullName)) { continue }
+            $verObj = $null
+            if ([version]::TryParse($d.Name, [ref]$verObj)) {
+                $parsed += [pscustomobject]@{ Dir = $d; Ver = $verObj }
+            } else {
+                $unparsed += $d
+            }
+        }
+        foreach ($item in ($parsed | Sort-Object -Property Ver -Descending)) {
+            if ($seen.Add($item.Dir.FullName)) {
+                $orderedDirs.Add($item.Dir)
+            }
+        }
+        foreach ($d in ($unparsed | Sort-Object -Property Name -Descending)) {
+            if ($seen.Add($d.FullName)) {
+                $orderedDirs.Add($d)
+            }
+        }
+
+        foreach ($vd in $orderedDirs) {
             if (Test-Path -LiteralPath (Join-Path $vd.FullName "bin\Hostarm64\x64\cl.exe")) {
                 return "arm64_amd64"
             }
-        }
-        foreach ($vd in $verDirs) {
             if (Test-Path -LiteralPath (Join-Path $vd.FullName "bin\Hostx64\x64\cl.exe")) {
                 return "amd64"
             }
@@ -92,38 +170,287 @@ function Resolve-X64VcVarsArch {
     throw "No x64 C++ compiler (Hostarm64\x64\cl.exe or Hostx64\x64\cl.exe) found under '$msvcRoot'."
 }
 
+function Resolve-LlvmToolchain {
+    param(
+        [Parameter(Mandatory = $true)][string]$VsRoot,
+        [string]$HostArchitecture = $env:PROCESSOR_ARCHITECTURE,
+        [string[]]$FallbackDirs
+    )
+    $candidateDirs = New-Object 'System.Collections.Generic.List[string]'
+    $seenDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    $addCandidateDir = {
+        param([string]$DirPath)
+        if ([string]::IsNullOrWhiteSpace($DirPath)) { return }
+        $clean = $DirPath.Trim().TrimEnd('\', '/')
+        if ($clean -and $seenDirs.Add($clean)) {
+            $candidateDirs.Add($clean)
+        }
+    }
+
+    # Prefer Visual Studio-bundled LLVM matching host architecture (never execute ARM64 binaries on non-ARM64 hosts).
+    if ($HostArchitecture -eq "ARM64") {
+        & $addCandidateDir (Join-Path $VsRoot "VC\Tools\Llvm\ARM64\bin")
+    }
+    & $addCandidateDir (Join-Path $VsRoot "VC\Tools\Llvm\x64\bin")
+    & $addCandidateDir (Join-Path $VsRoot "VC\Tools\Llvm\bin")
+
+    $useDefaultFallbacks = -not $PSBoundParameters.ContainsKey("FallbackDirs")
+    if ($useDefaultFallbacks) {
+        $pathCmd = Get-Command "lld-link.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pathCmd -and $pathCmd.Source) {
+            & $addCandidateDir (Split-Path -Parent $pathCmd.Source)
+        }
+        & $addCandidateDir "C:\Program Files\LLVM\bin"
+    } else {
+        foreach ($fd in $FallbackDirs) {
+            & $addCandidateDir $fd
+        }
+    }
+
+    $searched = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($dir in $candidateDirs) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+            $searched.Add("$dir (not found)")
+            continue
+        }
+        $lldLink = Join-Path $dir "lld-link.exe"
+        $clangCl = Join-Path $dir "clang-cl.exe"
+        if (-not (Test-Path -LiteralPath $lldLink) -or -not (Test-Path -LiteralPath $clangCl)) {
+            $searched.Add("$dir (missing lld-link.exe or clang-cl.exe)")
+            continue
+        }
+
+        try {
+            $verRes = Invoke-ExternalProcessCapture -FilePath $lldLink -Arguments "--version"
+        } catch {
+            $searched.Add("$dir (failed to execute lld-link.exe: $($_.Exception.Message))")
+            continue
+        }
+
+        $verText = (($verRes.StdOut, $verRes.StdErr) | Where-Object { -not [string]::IsNullOrEmpty($_) }) -join "`n"
+        if ($verRes.ExitCode -ne 0 -or ($verText -notmatch '(?i)\bLLD\s+(\d+)\.(\d+)(?:\.(\d+))?')) {
+            $searched.Add("$dir (unrecognized lld-link --version output; exit=$($verRes.ExitCode))")
+            continue
+        }
+
+        $lldVerStr = $Matches[0]
+        $lldMajor = [int]$Matches[1]
+        if ($lldMajor -lt 20) {
+            $searched.Add("$dir ($lldVerStr < 20 required for dual-view ARM64X DependentLoadFlags)")
+            continue
+        }
+
+        # Resolve optional llvm-readobj.exe (prefer sibling next to selected lld-link.exe).
+        $llvmReadobj = $null
+        $siblingReadobj = Join-Path $dir "llvm-readobj.exe"
+        if (Test-Path -LiteralPath $siblingReadobj) {
+            $llvmReadobj = $siblingReadobj
+        } else {
+            foreach ($otherDir in $candidateDirs) {
+                $altReadobj = Join-Path $otherDir "llvm-readobj.exe"
+                if (Test-Path -LiteralPath $altReadobj) {
+                    $llvmReadobj = $altReadobj
+                    break
+                }
+            }
+            if (-not $llvmReadobj -and $useDefaultFallbacks) {
+                $roCmd = Get-Command "llvm-readobj.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($roCmd -and $roCmd.Source -and (Test-Path -LiteralPath $roCmd.Source)) {
+                    $llvmReadobj = $roCmd.Source
+                }
+            }
+        }
+
+        return [pscustomobject]@{
+            BinDir      = $dir
+            LldLink     = $lldLink
+            ClangCl     = $clangCl
+            LlvmReadobj = $llvmReadobj
+            LldVersion  = $lldVerStr
+            LldMajor    = $lldMajor
+        }
+    }
+
+    throw "Unable to locate LLVM >= 20 toolchain (lld-link.exe + sibling clang-cl.exe) required for dual-view ARM64X DependentLoadFlags=0x100. Install Visual Studio component 'Microsoft.VisualStudio.Component.VC.Llvm.Clang' or LLVM >= 20. Searched: $($searched -join '; ')"
+}
+
 function Invoke-VsBatchScript {
     param(
-        [string]$VsRoot,
-        [string]$VcVarsArch,
-        [string]$WorkDir,
-        [string]$ScriptName,
-        [string[]]$Lines,
+        [Parameter(Mandatory = $true)][string]$VsRoot,
+        [Parameter(Mandatory = $true)][string]$VcVarsArch,
+        [Parameter(Mandatory = $true)][string]$WorkDir,
+        [Parameter(Mandatory = $true)][string]$ScriptName,
+        [Parameter(Mandatory = $true)][string[]]$Lines,
         [switch]$CaptureOutput
     )
     $batPath = Join-Path $WorkDir $ScriptName
     $vcvars = Join-Path $VsRoot "VC\Auxiliary\Build\vcvarsall.bat"
+    $vcvarsLog = Join-Path $WorkDir ("vcvars_" + [System.IO.Path]::GetFileNameWithoutExtension($ScriptName) + ".log")
     $content = @(
         "@echo off",
         "setlocal",
-        "call `"$vcvars`" $VcVarsArch >nul",
-        "if errorlevel 1 exit /b %errorlevel%"
-    ) + $Lines
+        "call `"$vcvars`" $VcVarsArch >`"$vcvarsLog`" 2>&1",
+        'if not "%errorlevel%"=="0" goto :kk_vcvars_fail'
+    ) + $Lines + @(
+        'exit /b %errorlevel%',
+        ":kk_vcvars_fail",
+        'set "KK_VC_ERR=%errorlevel%"',
+        "if exist `"$vcvarsLog`" type `"$vcvarsLog`" 1>&2",
+        'exit /b %KK_VC_ERR%'
+    )
     [System.IO.File]::WriteAllLines($batPath, $content, (New-Object System.Text.UTF8Encoding($false)))
 
+    $res = Invoke-ExternalProcessCapture -FilePath "cmd.exe" -Arguments "/d /c `"`"$batPath`"`"" -WorkingDirectory $WorkDir
+
     if ($CaptureOutput) {
-        $outLines = & cmd.exe /d /c "`"$batPath`" 2>&1"
-        $rc = $LASTEXITCODE
+        $combined = (($res.StdOut, $res.StdErr) | Where-Object { -not [string]::IsNullOrEmpty($_) }) -join "`n"
         return [pscustomobject]@{
-            ExitCode = $rc
-            Output   = ($outLines -join "`n")
+            ExitCode = $res.ExitCode
+            StdOut   = $res.StdOut
+            StdErr   = $res.StdErr
+            Output   = $combined
         }
     }
 
-    & cmd.exe /d /c "`"$batPath`""
-    if ($LASTEXITCODE -ne 0) {
-        throw "MSVC batch '$ScriptName' (arch=$VcVarsArch) failed with exit code $LASTEXITCODE."
+    if (-not [string]::IsNullOrEmpty($res.StdOut)) {
+        Write-Host $res.StdOut.TrimEnd("`r", "`n")
     }
+    if (-not [string]::IsNullOrEmpty($res.StdErr)) {
+        [Console]::Error.WriteLine($res.StdErr.TrimEnd("`r", "`n"))
+    }
+    if ($res.ExitCode -ne 0) {
+        $diagParts = @()
+        if (-not [string]::IsNullOrWhiteSpace($res.StdErr)) {
+            $diagParts += "STDERR:`n$($res.StdErr.TrimEnd("`r", "`n"))"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($res.StdOut)) {
+            $diagParts += "STDOUT:`n$($res.StdOut.TrimEnd("`r", "`n"))"
+        }
+        $diag = if ($diagParts.Count -gt 0) { "`n" + ($diagParts -join "`n") } else { "" }
+        throw "MSVC batch '$ScriptName' (arch=$VcVarsArch) failed with exit code $($res.ExitCode).$diag"
+    }
+}
+
+function Assert-DumpbinArm64XOutput {
+    param(
+        [Parameter(Mandatory = $true)][string]$DumpText,
+        [Parameter(Mandatory = $true)][string[]]$RequiredExports
+    )
+    if ($DumpText -notmatch '(?im)^\s*AA64\s+machine\s+\(ARM64\)\s+\(ARM64X\)\s*$') {
+        throw "dumpbin /headers missing ARM64X hybrid header ('AA64 machine (ARM64) (ARM64X)'):`n$DumpText"
+    }
+    if ($DumpText -notmatch '(?im)^\s*0*100\s+Dependent Load Flags?\b') {
+        throw "dumpbin /loadconfig missing exact DependentLoadFlags 0x100 (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR):`n$DumpText"
+    }
+    foreach ($exp in $RequiredExports) {
+        $esc = [regex]::Escape($exp)
+        if ($DumpText -notmatch "(?im)\b$esc\s+\(forwarded to KeyKeyTSF_arm64\.$esc\)") {
+            throw "dumpbin /exports missing ARM64 forwarder '$exp -> KeyKeyTSF_arm64.$exp':`n$DumpText"
+        }
+    }
+}
+
+function Assert-LlvmReadobjArm64XOutput {
+    param(
+        [Parameter(Mandatory = $true)][string]$ReadobjText,
+        [Parameter(Mandatory = $true)][string[]]$RequiredExports
+    )
+    $parts = [regex]::Split($ReadobjText, '(?m)^\s*HybridObject\s*\{\s*$')
+    if ($parts.Count -ne 2) {
+        throw "llvm-readobj output missing 'HybridObject {' dual-view section (not a valid ARM64X hybrid binary):`n$ReadobjText"
+    }
+    $nativeView = $parts[0]
+    $hybridView = $parts[1]
+
+    if ($nativeView -notmatch '(?im)^\s*Format:\s*COFF-ARM64X\s*$') {
+        throw "llvm-readobj native view missing 'Format: COFF-ARM64X':`n$nativeView"
+    }
+    if ($nativeView -notmatch '(?im)^\s*Arm64X\s*\[') {
+        throw "llvm-readobj native view missing 'Arm64X [' dynamic relocations table:`n$nativeView"
+    }
+    if ($nativeView -notmatch '(?im)^\s*DependentLoadFlags:\s*0x0*100\b') {
+        throw "llvm-readobj native ARM64 view missing exact 'DependentLoadFlags: 0x100':`n$nativeView"
+    }
+    if ($nativeView -match '(?i)ForwardedTo:\s*KeyKeyTSF_x64\.') {
+        throw "llvm-readobj native ARM64 view unexpectedly forwards to KeyKeyTSF_x64:`n$nativeView"
+    }
+
+    if ($hybridView -notmatch '(?im)^\s*Format:\s*COFF-ARM64EC\s*$') {
+        throw "llvm-readobj hybrid view missing 'Format: COFF-ARM64EC':`n$hybridView"
+    }
+    if ($hybridView -notmatch '(?im)^\s*DependentLoadFlags:\s*0x0*100\b') {
+        throw "llvm-readobj hybrid x64/ARM64EC view missing exact 'DependentLoadFlags: 0x100' (half-view linker bug):`n$hybridView"
+    }
+    if ($hybridView -match '(?i)ForwardedTo:\s*KeyKeyTSF_arm64\.') {
+        throw "llvm-readobj hybrid x64/ARM64EC view unexpectedly forwards to KeyKeyTSF_arm64:`n$hybridView"
+    }
+
+    foreach ($exp in $RequiredExports) {
+        $esc = [regex]::Escape($exp)
+        if ($nativeView -notmatch "(?is)Export\s*\{[^}]*\bName:\s*$esc\b[^}]*\bForwardedTo:\s*KeyKeyTSF_arm64\.$esc\b[^}]*\}") {
+            throw "llvm-readobj native ARM64 view missing forwarder '$exp -> KeyKeyTSF_arm64.$exp':`n$nativeView"
+        }
+        if ($hybridView -notmatch "(?is)Export\s*\{[^}]*\bName:\s*$esc\b[^}]*\bForwardedTo:\s*KeyKeyTSF_x64\.$esc\b[^}]*\}") {
+            throw "llvm-readobj hybrid x64/ARM64EC view missing forwarder '$exp -> KeyKeyTSF_x64.$exp':`n$hybridView"
+        }
+    }
+}
+
+function Assert-ValidPeHeaderCheckSum {
+    param([Parameter(Mandatory = $true)][string]$PePath)
+    if (-not (Test-Path -LiteralPath $PePath)) {
+        throw "PE file missing for checksum verification: $PePath"
+    }
+    [byte[]]$peBytes = [System.IO.File]::ReadAllBytes($PePath)
+    $len = $peBytes.Length
+    if ($len -lt 0x100) {
+        throw "PE buffer too small ($len bytes): $PePath"
+    }
+    if ($peBytes[0] -ne 0x4D -or $peBytes[1] -ne 0x5A) {
+        throw "Missing DOS MZ signature in PE file: $PePath"
+    }
+    $peOff = [System.BitConverter]::ToInt32($peBytes, 0x3C)
+    if ($peOff -lt 0 -or ($peOff + 24 + 68) -gt $len) {
+        throw "PE header offset ($peOff) out of range in PE file: $PePath"
+    }
+    if ($peBytes[$peOff] -ne 0x50 -or $peBytes[$peOff + 1] -ne 0x45 -or $peBytes[$peOff + 2] -ne 0 -or $peBytes[$peOff + 3] -ne 0) {
+        throw "Missing PE\0\0 signature in PE file: $PePath"
+    }
+
+    $chkOff = $peOff + 24 + 64
+    [uint32]$headerSum = [System.BitConverter]::ToUInt32($peBytes, $chkOff)
+
+    # Zero the 4-byte CheckSum field in our local buffer copy before RFC-1071 folding (matches TsfHotSwapInterop.ComputePeHeaderCheckSum).
+    $peBytes[$chkOff] = 0
+    $peBytes[$chkOff + 1] = 0
+    $peBytes[$chkOff + 2] = 0
+    $peBytes[$chkOff + 3] = 0
+
+    # Use native BlockCopy -> uint16[] + exact signed Int64 DivRem (avoids PS 5.1 signed-int32 bitwise coercion bugs).
+    $limit = $len - ($len % 2)
+    [uint16[]]$words = New-Object uint16[] ([int]($limit / 2))
+    [System.Buffer]::BlockCopy($peBytes, 0, $words, 0, $limit)
+    [int64]$sum = 0L
+    foreach ($w in $words) {
+        $sum += $w
+    }
+    if (($len % 2) -ne 0) {
+        $sum += [int64]$peBytes[$len - 1]
+    }
+    [int64]$rem16 = 0L
+    while ($sum -gt 65535L) {
+        $hi = [System.Math]::DivRem($sum, 65536L, [ref]$rem16)
+        $sum = $rem16 + $hi
+    }
+    [int64]$rem32 = 0L
+    [void][System.Math]::DivRem(($sum + [int64]$len), 4294967296L, [ref]$rem32)
+    [uint32]$computedSum = [uint32]$rem32
+
+    if ($headerSum -eq 0 -or $headerSum -ne $computedSum) {
+        throw ("Invalid PE header CheckSum for '{0}': header=0x{1:X8}, computed=0x{2:X8} (expected non-zero /RELEASE checksum)." -f $PePath, $headerSum, $computedSum)
+    }
+    return $headerSum
 }
 
 function Commit-FileAtomic {
@@ -268,7 +595,7 @@ int wmain(int argc, wchar_t** argv) {
         Invoke-VsBatchScript -VsRoot $vsRootArm64 -VcVarsArch $armVcArch -WorkDir $workDir -ScriptName "build_probe_arm64.cmd" -Lines @(
             "pushd `"$workDir`"",
             "cl /nologo /EHsc /MT /O2 /Fo:`"$probeArm64Obj`" `"$probeSrc`" /Fe:`"$probeArm64`"",
-            "if errorlevel 1 exit /b %errorlevel%",
+            'if not "%errorlevel%"=="0" exit /b %errorlevel%',
             "popd"
         )
 
@@ -278,7 +605,7 @@ int wmain(int argc, wchar_t** argv) {
         Invoke-VsBatchScript -VsRoot $vsRootX64 -VcVarsArch $x64VcArch -WorkDir $workDir -ScriptName "build_probe_x64.cmd" -Lines @(
             "pushd `"$workDir`"",
             "cl /nologo /EHsc /MT /O2 /Fo:`"$probeX64Obj`" `"$probeSrc`" /Fe:`"$probeX64`"",
-            "if errorlevel 1 exit /b %errorlevel%",
+            'if not "%errorlevel%"=="0" exit /b %errorlevel%',
             "popd"
         )
 
@@ -290,27 +617,14 @@ int wmain(int argc, wchar_t** argv) {
             @{ Exe = $probeX64;   Arch = "x64 emulated"; Expected = "KeyKeyTSF_x64.dll";   Forbidden = "KeyKeyTSF_arm64.dll" }
         )
         foreach ($r in $runs) {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $r.Exe
-            $psi.Arguments = "`"$fwdDll`" `"$($r.Expected)`" `"$($r.Forbidden)`""
-            $psi.WorkingDirectory = $unrelatedCwd
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $proc = [System.Diagnostics.Process]::Start($psi)
-            try {
-                $errTask = $proc.StandardError.ReadToEndAsync()
-                $stdOut = $proc.StandardOutput.ReadToEnd()
-                $proc.WaitForExit()
-                $stdErr = $errTask.GetAwaiter().GetResult()
-                if ($proc.ExitCode -ne 0) {
-                    throw "ARM64X live probe ($($r.Arch)) FAILED (exit $($proc.ExitCode)):`nSTDOUT: $stdOut`nSTDERR: $stdErr"
-                }
-                Write-Host "[Build-Arm64XForwarder] $($r.Arch): $($stdOut.Trim())"
-            } finally {
-                $proc.Dispose()
+            $probeRes = Invoke-ExternalProcessCapture `
+                -FilePath $r.Exe `
+                -Arguments "`"$fwdDll`" `"$($r.Expected)`" `"$($r.Forbidden)`"" `
+                -WorkingDirectory $unrelatedCwd
+            if ($probeRes.ExitCode -ne 0) {
+                throw "ARM64X live probe ($($r.Arch)) FAILED (exit $($probeRes.ExitCode)):`nSTDOUT: $($probeRes.StdOut)`nSTDERR: $($probeRes.StdErr)"
             }
+            Write-Host "[Build-Arm64XForwarder] $($r.Arch): $($probeRes.StdOut.Trim())"
         }
         Write-Host "[Build-Arm64XForwarder] Dual-arch ARM64X verification PASSED for '$stagedRoot'."
         return
@@ -319,7 +633,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 }
 
-# Build mode: compile & link ARM64X pure forwarder DLL into atomic sibling temp, verify, then commit.
+# Build mode: compile & link ARM64X pure forwarder DLL in $workDir, verify all 4 layers, then atomically commit.
 $cmakeTxt = Get-Content -LiteralPath (Join-Path $RepoRoot "CMakeLists.txt") -Raw -Encoding UTF8
 if ($cmakeTxt -notmatch 'project\(KeyKeyWin VERSION (\d+\.\d+\.\d+)\s') {
     throw "Unable to parse KeyKeyWin project version from CMakeLists.txt"
@@ -342,6 +656,8 @@ $vsRoot = Find-VisualStudioRoot -RequiredComponents @(
     "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
 )
 $vcArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64_arm64" }
+$llvm = Resolve-LlvmToolchain -VsRoot $vsRoot
+Write-Host "[Build-Arm64XForwarder] Using $($llvm.LldVersion) at '$($llvm.BinDir)' (llvm-readobj=$(if ($llvm.LlvmReadobj) { $llvm.LlvmReadobj } else { 'absent' }))"
 
 $workDir = Join-Path $env:TEMP ("KeyKeyArm64XBuild_" + [Guid]::NewGuid().ToString("N"))
 $outDir = Split-Path -Parent $OutDll
@@ -355,70 +671,83 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText((Join-Path $workDir "empty.cpp"), "// ARM64X pure forwarder anchor`r`n", $utf8NoBom)
 
-    $arm64StubDef = @("LIBRARY KeyKeyTSF_arm64", "EXPORTS") + ($exports | ForEach-Object { "    $_" })
-    $x64StubDef   = @("LIBRARY KeyKeyTSF_x64", "EXPORTS") + ($exports | ForEach-Object { "    $_" })
-    $arm64FwdDef  = @("LIBRARY KeyKeyTSF64", "EXPORTS") + ($exports | ForEach-Object { "    $_ = KeyKeyTSF_arm64.$_" })
-    $x64FwdDef    = @("LIBRARY KeyKeyTSF64", "EXPORTS") + ($exports | ForEach-Object { "    $_ = KeyKeyTSF_x64.$_" })
+    # Canonical 2-.def forwarder layout (no LIBRARY line -> avoids LNK4070; matches google/mozc + Microsoft Learn).
+    $arm64FwdDef = @("EXPORTS") + ($exports | ForEach-Object { "    $_ = KeyKeyTSF_arm64.$_" })
+    $x64FwdDef   = @("EXPORTS") + ($exports | ForEach-Object { "    $_ = KeyKeyTSF_x64.$_" })
 
-    [System.IO.File]::WriteAllLines((Join-Path $workDir "KeyKeyTSF_arm64_stub.def"), $arm64StubDef, $utf8NoBom)
-    [System.IO.File]::WriteAllLines((Join-Path $workDir "KeyKeyTSF_x64_stub.def"), $x64StubDef, $utf8NoBom)
     [System.IO.File]::WriteAllLines((Join-Path $workDir "KeyKeyTSF64_arm64.def"), $arm64FwdDef, $utf8NoBom)
     [System.IO.File]::WriteAllLines((Join-Path $workDir "KeyKeyTSF64_x64.def"), $x64FwdDef, $utf8NoBom)
 
     $tsfInclude = Join-Path $RepoRoot "WindowsModern\TSF"
     $genInclude = Join-Path $BuildArm64 "generated"
     $resPath = Join-Path $workDir "KeyKeyTSF.res"
+    $workDll = Join-Path $workDir "KeyKeyTSF64.dll"
+    $clangCl = $llvm.ClangCl
+    $lldLink = $llvm.LldLink
 
+    # Compile anchor .obj files with /MT so lld-link pulls MSVC _load_config_used for both ARM64 & ARM64EC views,
+    # run lld-link /lib with /lib strictly as argv[1], and link inside $workDir (no leaked .lib/.exp in $outDir).
     Invoke-VsBatchScript -VsRoot $vsRoot -VcVarsArch $vcArch -WorkDir $workDir -ScriptName "build_arm64x.cmd" -Lines @(
         "pushd `"$workDir`"",
-        "cl /nologo /c /MT /Foempty_arm64.obj empty.cpp",
-        "if errorlevel 1 exit /b %errorlevel%",
-        "cl /nologo /c /MT /arm64EC /Foempty_x64.obj empty.cpp",
-        "if errorlevel 1 exit /b %errorlevel%",
-        "link /nologo /lib /machine:arm64 /def:KeyKeyTSF_arm64_stub.def /out:KeyKeyTSF_arm64_fwd.lib",
-        "if errorlevel 1 exit /b %errorlevel%",
-        "link /nologo /lib /machine:x64 /def:KeyKeyTSF_x64_stub.def /out:KeyKeyTSF_x64_fwd.lib",
-        "if errorlevel 1 exit /b %errorlevel%",
+        "`"$clangCl`" /nologo /c /MT --target=aarch64-pc-windows-msvc /Foempty_arm64.obj empty.cpp",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%',
+        "`"$clangCl`" /nologo /c /MT --target=arm64ec-pc-windows-msvc /Foempty_x64.obj empty.cpp",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%',
+        "`"$lldLink`" /lib /nologo /machine:arm64 /ignore:4104 /def:KeyKeyTSF64_arm64.def /out:KeyKeyTSF64_arm64.lib",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%',
+        "`"$lldLink`" /lib /nologo /machine:arm64EC /ignore:4104 /def:KeyKeyTSF64_x64.def /out:KeyKeyTSF64_x64.lib",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%',
         "rc /nologo /I`"$tsfInclude`" /I`"$genInclude`" /fo`"$resPath`" `"$tsfRc`"",
-        "if errorlevel 1 exit /b %errorlevel%",
-        "link /nologo /dll /noentry /machine:arm64x /RELEASE /DEPENDENTLOADFLAG:0x100 /defArm64Native:KeyKeyTSF64_arm64.def /def:KeyKeyTSF64_x64.def empty_arm64.obj empty_x64.obj KeyKeyTSF_arm64_fwd.lib KeyKeyTSF_x64_fwd.lib `"$resPath`" /out:`"$tmpDll`"",
-        "if errorlevel 1 exit /b %errorlevel%",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%',
+        "`"$lldLink`" /nologo /dll /noentry /machine:arm64x /RELEASE /largeaddressaware /dynamicbase /highentropyva /nxcompat /dependentloadflag:0x100 /ignore:4104 /defArm64Native:KeyKeyTSF64_arm64.def /def:KeyKeyTSF64_x64.def /implib:KeyKeyTSF64.imp.lib /out:KeyKeyTSF64.dll empty_arm64.obj empty_x64.obj KeyKeyTSF64_arm64.lib KeyKeyTSF64_x64.lib KeyKeyTSF.res",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%',
         "popd"
     )
 
-    if (-not (Test-Path -LiteralPath $tmpDll) -or ((Get-Item -LiteralPath $tmpDll).Length -le 0)) {
-        throw "ARM64X forwarder link produced missing or empty file: $tmpDll"
+    if (-not (Test-Path -LiteralPath $workDll) -or ((Get-Item -LiteralPath $workDll).Length -le 0)) {
+        throw "ARM64X forwarder link produced missing or empty file: $workDll"
     }
 
-    # Verify ARM64X PE headers, DependentLoadFlags=0x100, all 5 forwarded exports, and embedded VS_VERSION_INFO.
+    # Layer 1: MSVC dumpbin ARM64X header, DependentLoadFlags=0x100, and ARM64 forwarded exports.
     $hdrCheck = Invoke-VsBatchScript -VsRoot $vsRoot -VcVarsArch $vcArch -WorkDir $workDir -ScriptName "check_headers.cmd" -CaptureOutput -Lines @(
-        "dumpbin /nologo /headers /loadconfig /exports `"$tmpDll`"",
-        "if errorlevel 1 exit /b %errorlevel%"
+        "dumpbin /nologo /headers /loadconfig /exports `"$workDll`"",
+        'if not "%errorlevel%"=="0" exit /b %errorlevel%'
     )
     if ($hdrCheck.ExitCode -ne 0) {
         throw "dumpbin verification failed (exit $($hdrCheck.ExitCode)):`n$($hdrCheck.Output)"
     }
-    $dumpTxt = $hdrCheck.Output
-    if ($dumpTxt -notmatch 'ARM64X') {
-        throw "ARM64X forwarder missing ARM64X hybrid header marker:`n$dumpTxt"
-    }
-    if ($dumpTxt -notmatch '(?i)0*100\s+Dependent Load Flags?|Dependent Load Flags?\s*[:=]?\s*(?:0x)?0*100') {
-        throw "ARM64X forwarder missing DependentLoadFlags 0x100 (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR):`n$dumpTxt"
-    }
-    foreach ($exp in $exports) {
-        if ($dumpTxt -notmatch "\b$([regex]::Escape($exp))\b") {
-            throw "ARM64X forwarder missing required export '$exp':`n$dumpTxt"
+    Assert-DumpbinArm64XOutput -DumpText $hdrCheck.Output -RequiredExports $exports
+
+    # Layer 2: llvm-readobj dual-view verification (ARM64 + ARM64EC/x64 DependentLoadFlags=0x100 & forwarded exports).
+    $dualViewVerified = $false
+    if ($llvm.LlvmReadobj) {
+        $roRes = Invoke-ExternalProcessCapture `
+            -FilePath $llvm.LlvmReadobj `
+            -Arguments "--coff-load-config --coff-exports `"$workDll`"" `
+            -WorkingDirectory $workDir
+        if ($roRes.ExitCode -ne 0) {
+            throw "llvm-readobj verification failed (exit $($roRes.ExitCode)):`nSTDOUT: $($roRes.StdOut)`nSTDERR: $($roRes.StdErr)"
         }
+        Assert-LlvmReadobjArm64XOutput -ReadobjText $roRes.StdOut -RequiredExports $exports
+        $dualViewVerified = $true
+    } else {
+        Write-Warning "[Build-Arm64XForwarder] llvm-readobj.exe not found; skipped dual-view static readobj check (dumpbin + live -VerifyStagedDir still enforce dual-view contracts)."
     }
 
-    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($tmpDll)
+    # Layer 3: Strict RFC-1071 PE header CheckSum verification (matches TsfHotSwapInterop.VerifyPeHeaderCheckSum).
+    $peCheckSum = Assert-ValidPeHeaderCheckSum -PePath $workDll
+
+    # Layer 4: Embedded VS_VERSION_INFO verification.
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($workDll)
     if ($vi.FileVersion -ne $expectedFileVer -or $vi.ProductVersion -ne $expectedProdVer) {
         throw "ARM64X forwarder FileVersionInfo mismatch: FileVersion='$($vi.FileVersion)' (expected '$expectedFileVer'), ProductVersion='$($vi.ProductVersion)' (expected '$expectedProdVer')."
     }
 
+    [System.IO.File]::Copy($workDll, $tmpDll, $true)
     Commit-FileAtomic -TempPath $tmpDll -FinalPath $OutDll
     $sizeKb = [math]::Round((Get-Item -LiteralPath $OutDll).Length / 1KB, 1)
-    Write-Host "[Build-Arm64XForwarder] Built & verified ARM64X pure forwarder: $OutDll ($sizeKb KiB, FileVersion=$expectedFileVer, DependentLoadFlag=0x100)"
+    $checkSumHex = ("0x{0:X8}" -f $peCheckSum)
+    Write-Host "[Build-Arm64XForwarder] Built & verified ARM64X pure forwarder: $OutDll ($sizeKb KiB, FileVersion=$expectedFileVer, CheckSum=$checkSumHex, DependentLoadFlag=0x100, DualViewReadobj=$dualViewVerified)"
 } finally {
     if (Test-Path -LiteralPath $tmpDll) {
         Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
