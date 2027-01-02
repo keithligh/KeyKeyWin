@@ -318,6 +318,35 @@ namespace KeyKeyPreferences
                 _genericDocs["Generic-simplex-cin"].GetString("UseCharactersSupportedByEncoding", "BAD") == origSim3Enc &&
                 _genericDocs["Generic-cj5-hk-cin"].GetInt("MaximumRadicalLength", -1) == origCj5MaxLen;
 
+            // Verify partial/custom Cangjie wildcard pairs survive unrelated Cangjie edits until explicitly toggled.
+            string origCj5One = _genericDocs["Generic-cj5-hk-cin"].GetString("MatchOneChar", "?");
+            string origCj5More = _genericDocs["Generic-cj5-hk-cin"].GetString("MatchZeroOrMoreChar", "*");
+            _genericDocs["Generic-cj5-hk-cin"].SetString("MatchOneChar", "!");
+            _genericDocs["Generic-cj5-hk-cin"].SetString("MatchZeroOrMoreChar", string.Empty);
+            SelectGenericModuleForTest("Generic-cj5-hk-cin");
+            bool origCj5ShiftUpper = _chkGenShiftUppercase.Checked;
+            _chkGenShiftUppercase.Checked = !origCj5ShiftUpper;
+            bool partialWildcardPreserved =
+                _chkGenWildcard.Checked &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("MatchOneChar", "BAD") == "!" &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("MatchZeroOrMoreChar", "BAD") == string.Empty;
+            _chkGenShiftUppercase.Checked = origCj5ShiftUpper;
+            _chkGenWildcard.Checked = false;
+            bool wildcardClearedOnExplicitUncheck =
+                _genericDocs["Generic-cj5-hk-cin"].GetString("MatchOneChar", "BAD") == string.Empty &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("MatchZeroOrMoreChar", "BAD") == string.Empty;
+            _chkGenWildcard.Checked = true;
+            bool wildcardRestoredOnExplicitCheck =
+                _genericDocs["Generic-cj5-hk-cin"].GetString("MatchOneChar", "BAD") == "?" &&
+                _genericDocs["Generic-cj5-hk-cin"].GetString("MatchZeroOrMoreChar", "BAD") == "*";
+            _genericDocs["Generic-cj5-hk-cin"].SetString("MatchOneChar", origCj5One);
+            _genericDocs["Generic-cj5-hk-cin"].SetString("MatchZeroOrMoreChar", origCj5More);
+            LoadSelectedGenericPane();
+            if (!partialWildcardPreserved || !wildcardClearedOnExplicitUncheck || !wildcardRestoredOnExplicitCheck)
+            {
+                return false;
+            }
+
             // Verify custom non-preset UseCharactersSupportedByEncoding preservation via Tag without mutating Items
             SelectGenericModuleForTest("Generic-cj5-hk-cin");
             SelectCharacterSetCombo(_cmbGenCharSet, "CUSTOM-ENC");
@@ -419,6 +448,37 @@ namespace KeyKeyPreferences
             SelectCandidateColorCombo(_cmbCandBgColor, _swatchCandBgColor, "Black", v => _prevCandBgColorKey = v);
             SelectCandidateColorCombo(_cmbCandTextColor, _swatchCandTextColor, "White", v => _prevCandTextColorKey = v);
 
+            // Verify ColorSwatchButton claims Enter before Form.AcceptButton (_btnOk) while preserving Space, Escape, and Tab.
+            if (_swatchHighlightColor == null ||
+                !_swatchHighlightColor.AcceptsInputKeyForTest(Keys.Enter) ||
+                _swatchHighlightColor.AcceptsInputKeyForTest(Keys.Escape) ||
+                _swatchHighlightColor.AcceptsInputKeyForTest(Keys.Tab) ||
+                _swatchHighlightColor.AcceptsInputKeyForTest(Keys.Control | Keys.Enter))
+            {
+                return false;
+            }
+            int swatchClicks = 0;
+            EventHandler swatchClickProbe = (s, e) => { ++swatchClicks; };
+            bool prevSupColor = _suppressColorDialog;
+            _suppressColorDialog = true;
+            _swatchHighlightColor.Click += swatchClickProbe;
+            try
+            {
+                IntPtr unusedFormHandle = Handle;
+                IntPtr swatchHandle = _swatchHighlightColor.Handle;
+                if (unusedFormHandle == IntPtr.Zero || swatchHandle == IntPtr.Zero) return false;
+                var enterMsg = new Message { HWnd = swatchHandle, Msg = 0x0100, WParam = (IntPtr)(int)Keys.Enter, LParam = IntPtr.Zero };
+                if (_swatchHighlightColor.PreProcessMessage(ref enterMsg)) return false;
+                Program.SendKeyDownForTest(swatchHandle, Keys.Enter);
+                Program.SendKeyDownForTest(swatchHandle, Keys.Space);
+                if (swatchClicks != 2 || IsDisposed) return false;
+            }
+            finally
+            {
+                _swatchHighlightColor.Click -= swatchClickProbe;
+                _suppressColorDialog = prevSupColor;
+            }
+
             // 5. EditPhraseDialog creation & polyphone ComboBox population (including active scheme in prompt)
             using (Form editDlg = CreateEditPhraseDialog(new PhraseRowKey("\u597D\u884C", "\u7CB5:hou,haang")))
             {
@@ -443,6 +503,13 @@ namespace KeyKeyPreferences
             SelectComboByKey(_cmbCantoScheme, "Jyutping");
             _chkCantoFuzzy.Checked = false;
             _chkPlayErrorSound.Checked = false;
+            // Also mutate an active .cin table on Tab 2 before Restore Defaults so PopulateControls()
+            // proves OnGenericOptionChanged does not overwrite restored defaults with stale control state.
+            SelectPage(_tabMixedAndTables);
+            SelectGenericModuleForTest("Generic-cj-cin");
+            SetSelectedGenericCharSetForTest(string.Empty);
+            _rbGenComposeLive.Checked = true;
+            _chkGenWildcard.Checked = false;
             ResetSettingsToDefaultsInMemory();
 
             bool ok =
@@ -459,6 +526,9 @@ namespace KeyKeyPreferences
                 IsModuleEnabledForTest("BlendedMixed") &&
                 !IsModuleEnabledForTest("Generic-NewYale-cin") &&
                 _genericDocs["Generic-cj-cin"].GetString("UseCharactersSupportedByEncoding", "") == "BIG5-HKSCS" &&
+                !_genericDocs["Generic-cj-cin"].GetBool("ComposeWhileTyping", true) &&
+                _genericDocs["Generic-cj-cin"].GetString("MatchOneChar", "") == "?" &&
+                _genericDocs["Generic-cj-cin"].GetString("MatchZeroOrMoreChar", "") == "*" &&
                 _genericDocs["Generic-NewYale-cin"].GetBool("ComposeWhileTyping", false);
 
             // Reload from disk without saving to prove ResetSettingsToDefaultsInMemory is reversible via Cancel.

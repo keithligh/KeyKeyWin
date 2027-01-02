@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(KeyKeyWin VERSION 1.2.1 LANGUAGES CXX)
+project(KeyKeyWin VERSION 1.2.2 LANGUAGES CXX)
 
 # Single Source of Truth for build-time version metadata across C++ RC, C# assemblies, and manifests.
 set(KEYKEY_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")

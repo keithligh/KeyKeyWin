@@ -723,7 +723,7 @@ namespace KeyKeyPreferences
                 if (PlistStore.Load(cantoPlistPath).GetBool("ShowCantonesePronunciation", true))
                     throw new Exception("ShowCantonesePronunciation=false did not persist cleanly.");
 
-                // 1c. Verify zero clipped/hidden controls across all 9 tabs + dialogs across all 3 locales,
+                // 1c. Verify zero clipped/hidden controls across all 8 tabs + dialogs across all 3 locales,
                 //     live host DPI, 1.0x (incl. live 1.0x->1.5x->1.0x rescale), fractional 1.5x, and max 2.0x.
                 var layoutMatrix = new[]
                 {
@@ -1321,6 +1321,65 @@ namespace KeyKeyPreferences
                     throw new Exception("Generic-HK-cin plist did not round-trip Screenshot 2 Generic settings.");
                 }
 
+                // 4b. Verify PlistStore.Load & LoadUserCannedCategories preserve native XML <true/> / <false/>
+                //     booleans, and live UI language rebuild does not overwrite active custom .cin settings.
+                string boolProbeDir = Path.Combine(isolatedDir, "plist_bool_probe");
+                Directory.CreateDirectory(boolProbeDir);
+                string boolPlistPath = Path.Combine(boolProbeDir, "bool_probe.plist");
+                File.WriteAllText(
+                    boolPlistPath,
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+                    "<key>FuzzyLazySounds</key><false/>" +
+                    "<key>EnablePhonologicalAbbreviations</key><true/>" +
+                    "<key>EnableMixedPhonologicalAbbreviations</key><false></false>" +
+                    "<key>UseDynamicFrequency</key><true></true>" +
+                    "</dict></plist>\n",
+                    new UTF8Encoding(false));
+                var boolDoc = PlistStore.Load(boolPlistPath);
+                if (!boolDoc.Strings.ContainsKey("FuzzyLazySounds") || boolDoc.GetBool("FuzzyLazySounds", true) ||
+                    !boolDoc.Strings.ContainsKey("EnablePhonologicalAbbreviations") || !boolDoc.GetBool("EnablePhonologicalAbbreviations", false) ||
+                    !boolDoc.Strings.ContainsKey("EnableMixedPhonologicalAbbreviations") || boolDoc.GetBool("EnableMixedPhonologicalAbbreviations", true) ||
+                    !boolDoc.Strings.ContainsKey("UseDynamicFrequency") || !boolDoc.GetBool("UseDynamicFrequency", false))
+                {
+                    throw new Exception("PlistStore.Load failed to preserve native XML <true/> / <false/> elements.");
+                }
+                File.WriteAllText(
+                    PlistStore.PathForUserCannedMessages(boolProbeDir),
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CannedMessages</key><array>" +
+                    "<dict><key>Name</key><string>BoolTrueCat</string><key>IsSymbolButtonList</key><true/><key>Messages</key><array><string>*</string></array></dict>" +
+                    "<dict><key>Name</key><string>BoolFalseCat</string><key>IsButtonList</key><false/><key>Messages</key><array><string>hello</string></array></dict>" +
+                    "</array></dict></plist>\n",
+                    new UTF8Encoding(false));
+                var boolCats = PlistStore.LoadUserCannedCategories(boolProbeDir);
+                if (boolCats.Count != 2 || !boolCats[0].IsButtonList || boolCats[1].IsButtonList)
+                {
+                    throw new Exception("PlistStore.LoadUserCannedCategories failed to preserve native XML <true/> / <false/> flags.");
+                }
+
+                using (var langRebuildForm = new PreferencesForm(isolatedDir, systemDb, false, "en", true))
+                {
+                    if (!langRebuildForm.SelectPageByIndexForTest(2) ||
+                        !langRebuildForm.SelectGenericModuleForTest("Generic-HK-cin"))
+                    {
+                        throw new Exception("Language rebuild test failed to select Generic-HK-cin.");
+                    }
+                    langRebuildForm.SetSelectedGenericOptionsForTest(7, false, true, false, true, false, "!", "@");
+                    langRebuildForm.SaveSettings();
+                    langRebuildForm.SetUiLanguageForTest("zh-HK");
+                    langRebuildForm.SaveSettings();
+                    langRebuildForm.SaveSettings();
+                }
+                var hkAfterLangRebuild = PlistStore.Load(PlistStore.PathForModule(isolatedDir, "Generic-HK-cin"));
+                if (hkAfterLangRebuild.GetInt("MaximumRadicalLength", 0) != 7 ||
+                    !hkAfterLangRebuild.GetBool("ComposeWhileTyping", false) ||
+                    hkAfterLangRebuild.GetString("MatchOneChar", "") != "!" ||
+                    hkAfterLangRebuild.GetString("MatchZeroOrMoreChar", "") != "@")
+                {
+                    throw new Exception("Live UI language rebuild clobbered active custom .cin settings: MaxLen=" +
+                        hkAfterLangRebuild.GetString("MaximumRadicalLength", "MISSING") +
+                        ", MatchOne=" + hkAfterLangRebuild.GetString("MatchOneChar", "MISSING"));
+                }
+
                 // 5. Verify removing custom .cin restores PrimaryInputMethod cleanly.
                 if (!CinHelper.RemoveInstalledCin(isolatedDir, "Generic-HK-cin"))
                     throw new Exception("RemoveInstalledCin returned false for Generic-HK-cin.");
@@ -1491,9 +1550,12 @@ namespace KeyKeyPreferences
                 string userDb = Path.Combine(tempDir, "OVIMMandarinPackage", "SmartMandarinUserData.db");
                 Directory.CreateDirectory(Path.GetDirectoryName(userDb));
                 // Seed realistic Cantonese phrases & exclusion so DataGridView headers AND rows render populated text
-                PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u5514\u8A72\u6652", "\u7CB5:m,goi,saai");
-                PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u9999\u6E2F\u4EBA", "\u7CB5:heung,gong,yan");
-                PhraseNative.KeyKeyPhrase_AddExclusion(userDb, "\u6E2C\u8A66\u8A5E", "\u7CB5:chaak,si,chi");
+                if (PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u5514\u8A72\u6652", "\u7CB5:m,goi,saai") == 0 ||
+                    PhraseNative.KeyKeyPhrase_AddOrUpdate(userDb, "\u9999\u6E2F\u4EBA", "\u7CB5:hoeng,gong,jan") == 0 ||
+                    PhraseNative.KeyKeyPhrase_AddExclusion(userDb, "\u6E2C\u8A66\u8A5E", "\u7CB5:cak,si,ci") == 0)
+                {
+                    throw new Exception("RunDumpUiPngs failed to seed sample Cantonese phrases/exclusions.");
+                }
 
                 using (var formHk = new PreferencesForm(tempDir, systemDb, false, "zh-HK", false, 1.5f))
                 {

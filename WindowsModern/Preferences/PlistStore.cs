@@ -245,6 +245,11 @@ namespace KeyKeyPreferences
                             doc.SetString(currentKey, child.InnerText ?? string.Empty);
                             currentKey = null;
                         }
+                        else if ((child.Name == "true" || child.Name == "false") && !string.IsNullOrEmpty(currentKey))
+                        {
+                            doc.SetBool(currentKey, child.Name == "true");
+                            currentKey = null;
+                        }
                         else if (child.Name == "array" && !string.IsNullOrEmpty(currentKey))
                         {
                             var items = new List<string>();
@@ -438,6 +443,12 @@ namespace KeyKeyPreferences
                                         catName = f.InnerText ?? string.Empty;
                                     else if (fieldKey == "IsSymbolButtonList" || fieldKey == "IsButtonList")
                                         isBtn = string.Equals(f.InnerText, "true", StringComparison.OrdinalIgnoreCase);
+                                    fieldKey = null;
+                                }
+                                else if ((f.Name == "true" || f.Name == "false") &&
+                                         (fieldKey == "IsSymbolButtonList" || fieldKey == "IsButtonList"))
+                                {
+                                    isBtn = (f.Name == "true");
                                     fieldKey = null;
                                 }
                                 else if (f.Name == "array" && (fieldKey == "Messages" || fieldKey == "Buttons"))

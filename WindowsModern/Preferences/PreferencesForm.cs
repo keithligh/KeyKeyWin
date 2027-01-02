@@ -201,6 +201,7 @@ namespace KeyKeyPreferences
         private bool _genCommitAtMaxVisible;
         private bool _genWildcardCheckVisible;
         private bool _genWildcardGroupVisible;
+        private bool _genWildcardTouched;
         private string _activeGenericModuleId;
         private bool _loadingGenericPane;
 
@@ -1387,12 +1388,27 @@ namespace KeyKeyPreferences
             protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
             protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
             protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+            internal bool AcceptsInputKeyForTest(Keys keyData)
+            {
+                return IsInputKey(keyData);
+            }
+
+            protected override bool IsInputKey(Keys keyData)
+            {
+                if ((keyData & Keys.KeyCode) == Keys.Enter && (keyData & (Keys.Control | Keys.Alt)) == Keys.None)
+                {
+                    return true;
+                }
+                return base.IsInputKey(keyData);
+            }
+
             protected override void OnKeyDown(KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+                if (!e.Control && !e.Alt && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
                 {
                     OnClick(EventArgs.Empty);
                     e.Handled = true;
+                    e.SuppressKeyPress = true;
                     return;
                 }
                 base.OnKeyDown(e);
@@ -3754,14 +3770,14 @@ namespace KeyKeyPreferences
             };
             _rbGenComposeLive.CheckedChanged += (s, e) =>
             {
-                if (_loadingGenericPane || !_rbGenComposeLive.Checked) return;
+                if (_loadingGenericPane || _suppressDirty || !_rbGenComposeLive.Checked) return;
                 UpdateGenericComposeDependentState();
                 CommitActiveGenericControlsToDoc();
                 MarkDirty();
             };
             _rbGenComposeManual.CheckedChanged += (s, e) =>
             {
-                if (_loadingGenericPane || !_rbGenComposeManual.Checked) return;
+                if (_loadingGenericPane || _suppressDirty || !_rbGenComposeManual.Checked) return;
                 UpdateGenericComposeDependentState();
                 CommitActiveGenericControlsToDoc();
                 MarkDirty();
@@ -3799,7 +3815,7 @@ namespace KeyKeyPreferences
 
             _chkGenDynamicFreq.CheckedChanged += OnGenericOptionChanged;
             _chkGenCommitAtMax.CheckedChanged += OnGenericOptionChanged;
-            _chkGenWildcard.CheckedChanged += OnGenericOptionChanged;
+            _chkGenWildcard.CheckedChanged += OnGenericWildcardCheckedChanged;
             _chkGenShiftUppercase.CheckedChanged += OnGenericOptionChanged;
 
             typingLayout.Controls.Add(_rbGenComposeLive, 0, 1);
@@ -6728,14 +6744,21 @@ namespace KeyKeyPreferences
 
         private void OnGenericModuleSelectedIndexChanged(object sender, EventArgs e)
         {
-            if (_loadingGenericPane) return;
+            if (_loadingGenericPane || _suppressDirty) return;
             CommitActiveGenericControlsToDoc();
             LoadSelectedGenericPane();
         }
 
         private void OnGenericOptionChanged(object sender, EventArgs e)
         {
-            if (_loadingGenericPane) return;
+            if (_loadingGenericPane || _suppressDirty) return;
+            CommitActiveGenericControlsToDoc();
+        }
+
+        private void OnGenericWildcardCheckedChanged(object sender, EventArgs e)
+        {
+            if (_loadingGenericPane || _suppressDirty) return;
+            _genWildcardTouched = true;
             CommitActiveGenericControlsToDoc();
         }
 
@@ -6806,8 +6829,11 @@ namespace KeyKeyPreferences
             }
             if (_genWildcardCheckVisible && _chkGenWildcard != null)
             {
-                doc.SetString("MatchOneChar", _chkGenWildcard.Checked ? "?" : string.Empty);
-                doc.SetString("MatchZeroOrMoreChar", _chkGenWildcard.Checked ? "*" : string.Empty);
+                if (_genWildcardTouched)
+                {
+                    doc.SetString("MatchOneChar", _chkGenWildcard.Checked ? "?" : string.Empty);
+                    doc.SetString("MatchZeroOrMoreChar", _chkGenWildcard.Checked ? "*" : string.Empty);
+                }
             }
             else if (_genWildcardGroupVisible && _txtGenMatchOne != null && _txtGenMatchMore != null)
             {
@@ -6826,6 +6852,7 @@ namespace KeyKeyPreferences
             _loadingGenericPane = true;
             try
             {
+                _genWildcardTouched = false;
                 ModuleListItem selected = _lstGenericModules.SelectedItem as ModuleListItem;
                 if (selected == null)
                 {
@@ -7681,6 +7708,7 @@ namespace KeyKeyPreferences
                 _builtInSnippetsLoaded = false;
                 _snippetsListPopulated = false;
                 _builtInCannedCategories.Clear();
+                _activeGenericModuleId = null;
                 InitializeUi(true);
                 PopulateControls();
                 SelectPhoneticSubView(savedPhoneticView);

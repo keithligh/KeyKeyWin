@@ -1714,6 +1714,26 @@ namespace KeyKeyInstaller
                     legacyPreserved.Strings.ContainsKey("EnableInitialAbbreviations"))
                     throw new Exception("EnsureSmartCantoneseDefaults overwrote explicit user-saved SmartCantonese preferences.");
 
+                // Native Apple XML plist <false/> / <true/> booleans must also survive upgrade untouched.
+                File.WriteAllText(
+                    legacyCantoPath,
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+                    "<key>RomanizationScheme</key><string>Yale</string>" +
+                    "<key>UseSpaceAsFirstCandidateSelectionKey</key><true/>" +
+                    "<key>FuzzyLazySounds</key><false/>" +
+                    "<key>EnablePhonologicalAbbreviations</key><false></false>" +
+                    "<key>EnableMixedPhonologicalAbbreviations</key><true></true>" +
+                    "</dict></plist>\n",
+                    new UTF8Encoding(false));
+                ApplyUserPersonalization(legacyDir, "zh-HK", "Generic-simplex5-hk-cin", "", "Auto", "", out unusedLegacy);
+                PlistDocument nativeBoolPreserved = PlistStore.Load(legacyCantoPath);
+                if (nativeBoolPreserved.GetString("RomanizationScheme", "") != "Yale" ||
+                    nativeBoolPreserved.GetBool("UseSpaceAsFirstCandidateSelectionKey", false) != true ||
+                    nativeBoolPreserved.GetBool("FuzzyLazySounds", true) != false ||
+                    nativeBoolPreserved.GetBool("EnablePhonologicalAbbreviations", true) != false ||
+                    nativeBoolPreserved.GetBool("EnableMixedPhonologicalAbbreviations", false) != true)
+                    throw new Exception("EnsureSmartCantoneseDefaults overwrote native XML <true/> / <false/> SmartCantonese values.");
+
                 // 4. Verify RelaxHK, Quick 3 & Cangjie 3 primary-IM personalization
                 string rhkDir = Path.Combine(isolatedDir, "user_relaxhk");
                 string unusedRhk;
@@ -3087,11 +3107,12 @@ namespace KeyKeyInstaller
             internal bool IsHanyuPinyinAheadOfJyutpingForTest()
             {
                 var grid = _rbHanyuPinyin != null ? (_rbHanyuPinyin.Parent as TableLayoutPanel) : null;
-                if (grid == null || _rbJyutping == null || _rbBlendedMixed == null) return false;
+                if (grid == null || _rbJyutping == null || _rbBlendedMixed == null || _rbRelaxHk == null) return false;
                 int pyOrder = grid.GetRow(_rbHanyuPinyin) * 2 + grid.GetColumn(_rbHanyuPinyin);
                 int jpOrder = grid.GetRow(_rbJyutping) * 2 + grid.GetColumn(_rbJyutping);
                 int mixOrder = grid.GetRow(_rbBlendedMixed) * 2 + grid.GetColumn(_rbBlendedMixed);
-                return mixOrder < jpOrder && pyOrder < jpOrder && jpOrder == 11;
+                int relaxOrder = grid.GetRow(_rbRelaxHk) * 2 + grid.GetColumn(_rbRelaxHk);
+                return mixOrder < relaxOrder && mixOrder < jpOrder && pyOrder < jpOrder && jpOrder == 11;
             }
 
             private string T(string hk, string cn, string en)
