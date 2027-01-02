@@ -116,6 +116,17 @@ jobs:
       - name: Scan staged experimental ARM64 artifacts with Microsoft Defender (MpCmdRun)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          $setupTargets = @(Get-ChildItem -Path "dist\KeyKeyWin-Setup-*-arm64-experimental.exe" -File)
+          $zipTargets = @(Get-ChildItem -Path "dist\KeyKeyWin-Portable-*-arm64-experimental.zip" -File)
+          $targets = @($setupTargets + $zipTargets)
+          if ($setupTargets.Count -ne 1 -or $zipTargets.Count -ne 1 -or $targets.Count -ne 2) {
+            $foundNames = (($targets | ForEach-Object { $_.Name }) -join ', ')
+            throw "Expected exactly 1 Setup EXE and 1 Portable ZIP (2 total) for Defender scan, found $($targets.Count): $foundNames"
+          }
+
           $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
           if (-not (Test-Path -LiteralPath $mp)) {
             $platRoot = Join-Path $env:ProgramData "Microsoft\Windows Defender\Platform"
@@ -126,16 +137,46 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath $mp)) {
             Write-Host "MpCmdRun.exe not present on runner; skipping local Defender scan."
+            $global:LASTEXITCODE = 0
           } else {
-            & $mp -SignatureUpdate | Out-Null
-            $targets = @(Get-ChildItem -Path "dist\KeyKeyWin-Setup-*-arm64-experimental.exe","dist\KeyKeyWin-Portable-*-arm64-experimental.zip")
+            $maxAttempts = 3
             foreach ($target in $targets) {
-              $out = (& $mp -Scan -ScanType 3 -File $target.FullName -DisableRemediation 2>&1 | Out-String)
-              Write-Host "MpCmdRun [$($target.Name)] (exit=$LASTEXITCODE): $($out.Trim())"
-              if ($LASTEXITCODE -eq 2 -or $out -match 'found\s+[1-9]\d*\s+threats' -or $out -match 'Threat\s*:') {
-                throw "Microsoft Defender flagged staged experimental artifact '$($target.Name)':`n$out"
+              $scannedClean = $false
+              for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                  $out = (& $mp -Scan -ScanType 3 -File $target.FullName -DisableRemediation 2>&1 | Out-String)
+                  $rc = $LASTEXITCODE
+                } finally {
+                  $ErrorActionPreference = $prevEap
+                }
+                Write-Host "MpCmdRun [$($target.Name)] attempt $attempt/$maxAttempts (exit=$rc): $($out.Trim())"
+                $hasThreat = ($out -match 'found\s+[1-9]\d*\s+threats?') -or ($out -match 'Threat\s*:')
+                if ($hasThreat) {
+                  throw "Microsoft Defender flagged staged experimental artifact '$($target.Name)':`n$out"
+                }
+                if ($rc -eq 0) {
+                  $scannedClean = $true
+                  break
+                }
+                $isTransient = ($out -match '0x800106ba|service\s+(?:is\s+not\s+running|has\s+been\s+stopped|cannot\s+be\s+started|is\s+unavailable)')
+                if ($isTransient -and $attempt -lt $maxAttempts) {
+                  $delaySec = 5 * $attempt
+                  Write-Warning "Transient Defender service error on '$($target.Name)' (exit=$rc); retrying in ${delaySec}s..."
+                  Start-Sleep -Seconds $delaySec
+                  continue
+                }
+                if ($rc -eq 2 -and -not $isTransient) {
+                  throw "Microsoft Defender flagged or rejected staged experimental artifact '$($target.Name)' (exit=2):`n$out"
+                }
+                throw "Microsoft Defender scan failed for staged experimental artifact '$($target.Name)' after attempt $attempt/$maxAttempts (exit=$rc):`n$out"
+              }
+              if (-not $scannedClean) {
+                throw "Microsoft Defender scan did not complete cleanly for '$($target.Name)'."
               }
             }
+            $global:LASTEXITCODE = 0
           }
 
       - name: Upload experimental ARM64 artifacts

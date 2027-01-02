@@ -1955,9 +1955,28 @@ namespace KeyKeyInstaller
                         }
                         try { File.Delete(probeFile); } catch { }
 
-                        // Verify process-architecture DLL selection for both x64 and native ARM64 AnyCPU runs
-                        // (on Windows 11 22H2+ ARM64, /platform:anycpu .NET 4.8.1 runs natively as ARM64 and
-                        // cannot LoadLibraryW an x64 KeyKeyPhraseHelper.dll).
+                        // Verify ABI struct layouts and process-architecture classifier across all 4 matrix states
+                        // (on Windows 11 ARM64, .NET Framework 4.8.1 runs /platform:anycpu EXEs as emulated x64
+                        // by default unless opted in, and IsWow64Process2 returns procMachine=0 for both native
+                        // ARM64 and emulated x64; ProcessMachineTypeInfo / GetSystemInfo distinguishes them accurately).
+                        if (Marshal.SizeOf(typeof(SelfTestNative.PROCESS_MACHINE_INFORMATION)) != 8)
+                            throw new Exception("Unexpected PROCESS_MACHINE_INFORMATION marshaled size: " + Marshal.SizeOf(typeof(SelfTestNative.PROCESS_MACHINE_INFORMATION)));
+                        int expectedSysInfoSize = (IntPtr.Size == 8) ? 48 : 36;
+                        if (Marshal.SizeOf(typeof(SelfTestNative.SYSTEM_INFO)) != expectedSysInfoSize)
+                            throw new Exception("Unexpected SYSTEM_INFO marshaled size: " + Marshal.SizeOf(typeof(SelfTestNative.SYSTEM_INFO)) + " (expected " + expectedSysInfoSize + ")");
+                        if (!SelfTestNative.IsNativeArm64ProcessMachine(true, SelfTestNative.ImageFileMachineArm64, SelfTestNative.ProcessorArchitectureAmd64))
+                            throw new Exception("IsNativeArm64ProcessMachine failed for native ARM64 (0xAA64).");
+                        if (SelfTestNative.IsNativeArm64ProcessMachine(true, SelfTestNative.ImageFileMachineAmd64, SelfTestNative.ProcessorArchitectureArm64))
+                            throw new Exception("IsNativeArm64ProcessMachine misclassified emulated x64 (0x8664) as native ARM64.");
+                        if (SelfTestNative.IsNativeArm64ProcessMachine(true, SelfTestNative.ImageFileMachineI386, SelfTestNative.ProcessorArchitectureArm64))
+                            throw new Exception("IsNativeArm64ProcessMachine misclassified WOW64 x86 (0x014C) as native ARM64.");
+                        if (!SelfTestNative.IsNativeArm64ProcessMachine(false, 0, SelfTestNative.ProcessorArchitectureArm64))
+                            throw new Exception("IsNativeArm64ProcessMachine fallback failed for PROCESSOR_ARCHITECTURE_ARM64 (12).");
+                        if (SelfTestNative.IsNativeArm64ProcessMachine(false, 0, SelfTestNative.ProcessorArchitectureAmd64))
+                            throw new Exception("IsNativeArm64ProcessMachine fallback misclassified PROCESSOR_ARCHITECTURE_AMD64 (9) as native ARM64.");
+                        if (SelfTestNative.IsNativeArm64ProcessMachine(false, SelfTestNative.ImageFileMachineArm64, SelfTestNative.ProcessorArchitectureAmd64))
+                            throw new Exception("IsNativeArm64ProcessMachine fallback must ignore unpopulated procMachine when hasProcMachineInfo=false.");
+
                         string selX64 = SelfTestNative.SelectLockTestDllPath(selfDir, helperDllPath, false);
                         if (!string.Equals(selX64, helperDllPath, StringComparison.OrdinalIgnoreCase))
                             throw new Exception("SelectLockTestDllPath(isNativeArm64=false) did not return KeyKeyPhraseHelper.dll: " + selX64);
@@ -1973,8 +1992,21 @@ namespace KeyKeyInstaller
                         if (!string.Equals(SelfTestNative.SelectLockTestDllPath(simNoArmDir, helperDllPath, true), expectedSysFallback, StringComparison.OrdinalIgnoreCase))
                             throw new Exception("SelectLockTestDllPath(isNativeArm64=true) did not fall back to System32\\version.dll when KeyKeyTSF_arm64.dll is absent.");
 
+                        bool liveIsNativeArm64 = SelfTestNative.IsCurrentProcessNativeArm64();
+                        if (!TsfHotSwapInterop.IsHostArm64() && liveIsNativeArm64)
+                            throw new Exception("IsCurrentProcessNativeArm64() unexpectedly returned true on a non-ARM64 host.");
                         string lockTestSrcDll = SelfTestNative.SelectLockTestDllPath(
-                            selfDir, helperDllPath, SelfTestNative.IsCurrentProcessNativeArm64());
+                            selfDir, helperDllPath, liveIsNativeArm64);
+                        if (!liveIsNativeArm64)
+                        {
+                            if (!string.Equals(lockTestSrcDll, helperDllPath, StringComparison.OrdinalIgnoreCase))
+                                throw new Exception("Expected KeyKeyPhraseHelper.dll for non-native-ARM64 process, got: " + lockTestSrcDll);
+                        }
+                        else
+                        {
+                            if (string.Equals(lockTestSrcDll, helperDllPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(lockTestSrcDll))
+                                throw new Exception("Expected existing ARM64 DLL for native-ARM64 process, got: " + lockTestSrcDll);
+                        }
                         string simDll = Path.Combine(simRt, "KeyKeyTSF64.dll");
                         string simExe = Path.Combine(simInstall, "KeyKeyUninstall.exe");
                         string simKlm = Path.Combine(simRt, "KeyKeyLexicon.klm");
@@ -2279,30 +2311,83 @@ namespace KeyKeyInstaller
             [DllImport("kernel32.dll", SetLastError = true)]
             internal static extern bool CloseHandle(IntPtr hObject);
 
+            internal const int ProcessMachineTypeInfo = 9;
+            internal const ushort ImageFileMachineI386 = 0x014C;
+            internal const ushort ImageFileMachineAmd64 = 0x8664;
+            internal const ushort ImageFileMachineArm64 = 0xAA64;
+            internal const ushort ProcessorArchitectureAmd64 = 9;
+            internal const ushort ProcessorArchitectureArm64 = 12;
+
+            [StructLayout(LayoutKind.Sequential)]
+            internal struct PROCESS_MACHINE_INFORMATION
+            {
+                public ushort ProcessMachine;
+                public ushort Res0;
+                public uint MachineAttributes;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            internal struct SYSTEM_INFO
+            {
+                public ushort wProcessorArchitecture;
+                public ushort wReserved;
+                public uint dwPageSize;
+                public IntPtr lpMinimumApplicationAddress;
+                public IntPtr lpMaximumApplicationAddress;
+                public UIntPtr dwActiveProcessorMask;
+                public uint dwNumberOfProcessors;
+                public uint dwProcessorType;
+                public uint dwAllocationGranularity;
+                public ushort wProcessorLevel;
+                public ushort wProcessorRevision;
+            }
+
             [DllImport("kernel32.dll", ExactSpelling = true)]
             private static extern IntPtr GetCurrentProcess();
 
             [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
-            private static extern bool IsWow64Process2(IntPtr hProcess, out ushort pProcessMachine, out ushort pNativeMachine);
+            private static extern bool GetProcessInformation(
+                IntPtr hProcess,
+                int ProcessInformationClass,
+                out PROCESS_MACHINE_INFORMATION ProcessInformation,
+                uint ProcessInformationSize);
+
+            [DllImport("kernel32.dll", ExactSpelling = true)]
+            private static extern void GetSystemInfo(out SYSTEM_INFO lpSystemInfo);
+
+            internal static bool IsNativeArm64ProcessMachine(
+                bool hasProcMachineInfo, ushort procMachine, ushort sysInfoProcessorArch)
+            {
+                return hasProcMachineInfo
+                    ? (procMachine == ImageFileMachineArm64)
+                    : (sysInfoProcessorArch == ProcessorArchitectureArm64);
+            }
 
             internal static bool IsCurrentProcessNativeArm64()
             {
+                bool hasProcMachineInfo = false;
+                ushort procMachine = 0;
                 try
                 {
-                    ushort procMachine;
-                    ushort nativeMachine;
-                    if (IsWow64Process2(GetCurrentProcess(), out procMachine, out nativeMachine))
+                    PROCESS_MACHINE_INFORMATION machineInfo;
+                    if (GetProcessInformation(
+                            GetCurrentProcess(),
+                            ProcessMachineTypeInfo,
+                            out machineInfo,
+                            (uint)Marshal.SizeOf(typeof(PROCESS_MACHINE_INFORMATION))) &&
+                        machineInfo.ProcessMachine != 0)
                     {
-                        return procMachine == 0 && nativeMachine == 0xAA64;
+                        hasProcMachineInfo = true;
+                        procMachine = machineInfo.ProcessMachine;
                     }
                 }
                 catch (EntryPointNotFoundException)
                 {
                 }
-                catch
-                {
-                }
-                return false;
+
+                SYSTEM_INFO sysInfo;
+                GetSystemInfo(out sysInfo);
+                return IsNativeArm64ProcessMachine(hasProcMachineInfo, procMachine, sysInfo.wProcessorArchitecture);
             }
 
             internal static string SelectLockTestDllPath(string selfDir, string helperDllPath, bool isNativeArm64Process)

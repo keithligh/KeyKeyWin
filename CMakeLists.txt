@@ -430,10 +430,10 @@ if(KEYKEY_IS_X64)
 
         set(INST_SRC_DIR "${CMAKE_SOURCE_DIR}/WindowsModern/Installer")
         set(UNINST_OUT_EXE "${CMAKE_BINARY_DIR}/KeyKeyUninstall.exe")
-        # Compile as AnyCPU (NOT anycpu32bitpreferred): runs as 64-bit x64 on x64 Windows
-        # and natively as ARM64 on Windows 11 22H2+ (.NET Framework 4.8.1), while allowing
-        # native ARM64 PowerShell to Assembly.Load KeyKeyWinNative.TsfHotSwapInterop without
-        # BadImageFormatException.
+        # Compile as AnyCPU (NOT anycpu32bitpreferred): executes as 64-bit x64 on x64 Windows
+        # and (by default under .NET Framework 4.8.1 without an ARM64 runtime opt-in) as
+        # emulated x64 on Windows 11 ARM64, while remaining IL-only so native ARM64 PowerShell
+        # can Assembly.Load KeyKeyWinNative.TsfHotSwapInterop without BadImageFormatException.
         add_custom_command(
             OUTPUT "${UNINST_OUT_EXE}"
             COMMAND "${KEYKEY_CSC_EXE}"
