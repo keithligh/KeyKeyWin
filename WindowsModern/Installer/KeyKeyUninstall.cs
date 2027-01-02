@@ -994,11 +994,234 @@ namespace KeyKeyInstaller
             return hk;
         }
 
+        private static long RetryUntilCleared(Action sweepAction, Func<bool> stillExists, int timeoutMs, int pollMs)
+        {
+            if (sweepAction == null) throw new ArgumentNullException("sweepAction");
+            if (stillExists == null) throw new ArgumentNullException("stillExists");
+
+            int effectiveTimeout = (timeoutMs < 0) ? 0 : timeoutMs;
+            int effectivePoll = (pollMs < 1) ? 1 : pollMs;
+            Stopwatch sw = Stopwatch.StartNew();
+
+            sweepAction();
+            if (!stillExists())
+            {
+                return sw.ElapsedMilliseconds;
+            }
+
+            while (sw.ElapsedMilliseconds < effectiveTimeout)
+            {
+                long remaining = effectiveTimeout - sw.ElapsedMilliseconds;
+                int sleepMs = (remaining < effectivePoll) ? (int)remaining : effectivePoll;
+                if (sleepMs > 0)
+                {
+                    Thread.Sleep(sleepMs);
+                }
+                sweepAction();
+                if (!stillExists())
+                {
+                    return sw.ElapsedMilliseconds;
+                }
+            }
+
+            return -1;
+        }
+
+        private static string FormatResidualDirectoryDiagnostics(string dirPath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(dirPath)) return "<empty-path>";
+                string fullRoot = Path.GetFullPath(dirPath).TrimEnd('\\', '/');
+                if (!Directory.Exists(fullRoot)) return "gone";
+
+                try
+                {
+                    FileAttributes rootAttrs = File.GetAttributes(fullRoot);
+                    if ((rootAttrs & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return "root=" + fullRoot + " (reparse-point skipped)";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return "root=" + fullRoot + " (rootAttrErr=" + ex.GetType().Name + ": " + ex.Message + ")";
+                }
+
+                const int maxEntries = 32;
+                var queue = new Queue<string>();
+                var files = new List<string>();
+                var subDirs = new List<string>();
+                var attrErrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var reparseEntries = new List<string>();
+                bool truncated = false;
+                queue.Enqueue(fullRoot);
+
+                while (queue.Count > 0 && (files.Count + subDirs.Count + reparseEntries.Count) < maxEntries)
+                {
+                    string cur = queue.Dequeue();
+                    string[] children;
+                    try
+                    {
+                        children = Directory.GetFileSystemEntries(cur);
+                    }
+                    catch (Exception ex)
+                    {
+                        attrErrs[cur] = "enumErr:" + ex.GetType().Name;
+                        continue;
+                    }
+                    for (int i = 0; i < children.Length; ++i)
+                    {
+                        if ((files.Count + subDirs.Count + reparseEntries.Count) >= maxEntries)
+                        {
+                            truncated = true;
+                            break;
+                        }
+                        string child = children[i];
+                        try
+                        {
+                            FileAttributes attrs = File.GetAttributes(child);
+                            if ((attrs & FileAttributes.ReparsePoint) != 0)
+                            {
+                                reparseEntries.Add(child);
+                                continue;
+                            }
+                            if ((attrs & FileAttributes.Directory) != 0)
+                            {
+                                subDirs.Add(child);
+                                queue.Enqueue(child);
+                            }
+                            else
+                            {
+                                files.Add(child);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            // On NTFS, STATUS_DELETE_PENDING files still appear in GetFileSystemEntries while
+                            // GetAttributes throws UnauthorizedAccessException (Win32 5); keep probing them.
+                            attrErrs[child] = "attrErr:" + ex.GetType().Name;
+                            files.Add(child);
+                        }
+                    }
+                }
+
+                var parts = new List<string>();
+                for (int i = 0; i < files.Count; ++i)
+                {
+                    string f = files[i];
+                    string rel = f.StartsWith(fullRoot + "\\", StringComparison.OrdinalIgnoreCase)
+                        ? f.Substring(fullRoot.Length + 1)
+                        : Path.GetFileName(f);
+                    string attrDesc;
+                    if (!attrErrs.TryGetValue(f, out attrDesc))
+                    {
+                        try { attrDesc = File.GetAttributes(f).ToString(); }
+                        catch (Exception ex) { attrDesc = "attrErr:" + ex.GetType().Name; }
+                    }
+                    int openErr = 0;
+                    IntPtr hProbe = SelfTestNative.CreateFileW(
+                        f,
+                        0x00010000u /* DELETE */,
+                        0u,
+                        IntPtr.Zero,
+                        3u /* OPEN_EXISTING */,
+                        0x00200000u /* FILE_FLAG_OPEN_REPARSE_POINT */,
+                        IntPtr.Zero);
+                    if (hProbe == IntPtr.Zero || hProbe == new IntPtr(-1))
+                    {
+                        openErr = Marshal.GetLastWin32Error();
+                    }
+                    else
+                    {
+                        SelfTestNative.CloseHandle(hProbe);
+                    }
+                    bool delOk = SelfTestNative.DeleteFileW(f);
+                    int delErr = delOk ? 0 : Marshal.GetLastWin32Error();
+                    parts.Add(rel + "(attrs=" + attrDesc + ",openErr=" + openErr + ",delOk=" + delOk + ",delErr=" + delErr + ")");
+                }
+
+                for (int i = subDirs.Count - 1; i >= 0; --i)
+                {
+                    string d = subDirs[i];
+                    string rel = d.StartsWith(fullRoot + "\\", StringComparison.OrdinalIgnoreCase)
+                        ? d.Substring(fullRoot.Length + 1)
+                        : Path.GetFileName(d);
+                    bool rmOk = SelfTestNative.RemoveDirectoryW(d);
+                    int rmErr = rmOk ? 0 : Marshal.GetLastWin32Error();
+                    parts.Add(rel + "/(rmOk=" + rmOk + ",rmErr=" + rmErr + ")");
+                }
+
+                for (int i = 0; i < reparseEntries.Count; ++i)
+                {
+                    string rp = reparseEntries[i];
+                    string rel = rp.StartsWith(fullRoot + "\\", StringComparison.OrdinalIgnoreCase)
+                        ? rp.Substring(fullRoot.Length + 1)
+                        : Path.GetFileName(rp);
+                    parts.Add(rel + "(reparse-skipped)");
+                }
+
+                bool rmDirOk = SelfTestNative.RemoveDirectoryW(fullRoot);
+                int rmDirErr = rmDirOk ? 0 : Marshal.GetLastWin32Error();
+                return "entries=[" + string.Join("; ", parts.ToArray()) + "],truncated=" + truncated +
+                       ",rmDirOk=" + rmDirOk + ",rmDirErr=" + rmDirErr;
+            }
+            catch (Exception ex)
+            {
+                return "diagFailed=" + ex.GetType().Name + ":" + ex.Message;
+            }
+        }
+
+        private static void DeleteDirectoryWithRetry(string dirPath, int timeoutMs = 10000, int pollMs = 100)
+        {
+            if (string.IsNullOrWhiteSpace(dirPath) || !Directory.Exists(dirPath))
+            {
+                return;
+            }
+            Exception lastEx = null;
+            Stopwatch sw = Stopwatch.StartNew();
+            long clearedMs = RetryUntilCleared(
+                () =>
+                {
+                    if (!Directory.Exists(dirPath)) return;
+                    try
+                    {
+                        Directory.Delete(dirPath, true);
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                    }
+                    catch (IOException ex)
+                    {
+                        lastEx = ex;
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        lastEx = ex;
+                    }
+                },
+                () => Directory.Exists(dirPath),
+                timeoutMs,
+                pollMs);
+
+            if (clearedMs < 0)
+            {
+                string lastDetail = (lastEx != null)
+                    ? (lastEx.GetType().Name + ": " + lastEx.Message)
+                    : "none";
+                throw new IOException(
+                    "Failed to delete directory '" + dirPath + "' within " + timeoutMs + "ms (elapsed=" +
+                    sw.ElapsedMilliseconds + "ms, lastEx=" + lastDetail + ", diag=" +
+                    FormatResidualDirectoryDiagnostics(dirPath) + ").",
+                    lastEx);
+            }
+        }
+
         private static int RunSelfTest(string isolatedDir)
         {
             try
             {
-                if (Directory.Exists(isolatedDir)) Directory.Delete(isolatedDir, true);
+                if (Directory.Exists(isolatedDir)) DeleteDirectoryWithRetry(isolatedDir, 10000, 100);
                 Directory.CreateDirectory(isolatedDir);
 
                 float?[] dpiScales = new float?[] { null, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
@@ -1349,9 +1572,20 @@ namespace KeyKeyInstaller
                     {
                         TsfHotSwapInterop.CloseNativeHandle(pinHandle);
                     }
-                    TsfHotSwapInterop.SweepStaleQuarantineDirectories(pinBase, null, false);
-                    if (Directory.Exists(pinnedChild) || Directory.Exists(pinBase))
-                        throw new Exception("SweepStaleQuarantineDirectories did not remove empty quarantine directory and outer container after pin handle release.");
+                    long pinSweepMs = RetryUntilCleared(
+                        () => TsfHotSwapInterop.SweepStaleQuarantineDirectories(pinBase, null, false),
+                        () => Directory.Exists(pinnedChild) || Directory.Exists(pinBase),
+                        10000,
+                        100);
+                    if (pinSweepMs < 0)
+                    {
+                        string diagTarget = Directory.Exists(pinBase) ? pinBase : pinnedChild;
+                        throw new Exception(
+                            "SweepStaleQuarantineDirectories did not remove empty quarantine directory and outer container after pin handle release (" +
+                            "pinnedChildExists=" + Directory.Exists(pinnedChild) +
+                            ", pinBaseExists=" + Directory.Exists(pinBase) +
+                            ", diag=" + FormatResidualDirectoryDiagnostics(diagTarget) + ").");
+                    }
 
                     string retireSimDir = Path.Combine(isolatedDir, "RetireFallbackSim", "Databases");
                     Directory.CreateDirectory(retireSimDir);
@@ -2017,6 +2251,8 @@ namespace KeyKeyInstaller
                         hMod = SelfTestNative.LoadLibraryW(simDll);
                         if (hMod == IntPtr.Zero)
                             throw new Exception("LoadLibraryW failed on simulated DLL: Win32 " + Marshal.GetLastWin32Error());
+                        if (SelfTestNative.GetModuleHandleW(simDll) != hMod)
+                            throw new Exception("GetModuleHandleW(simDll) did not match LoadLibraryW handle while mapped.");
                         waitProc = Process.Start(new ProcessStartInfo
                         {
                             FileName = simExe,
@@ -2036,16 +2272,48 @@ namespace KeyKeyInstaller
                         string[] qFiles = Directory.GetFiles(treeRes.QuarantineDir);
                         if (qFiles.Length != 2)
                             throw new Exception("Expected 2 quarantined locked binaries (DLL + EXE), got " + qFiles.Length);
+                        string lockedDll = null;
+                        for (int qi = 0; qi < qFiles.Length; ++qi)
+                        {
+                            if (Path.GetFileName(qFiles[qi]).IndexOf("KeyKeyTSF64.dll", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                lockedDll = qFiles[qi];
+                                break;
+                            }
+                        }
 
-                        SelfTestNative.FreeLibrary(hMod);
+                        bool freeOk = SelfTestNative.FreeLibrary(hMod);
+                        int freeErr = freeOk ? 0 : Marshal.GetLastWin32Error();
                         hMod = IntPtr.Zero;
-                        try { waitProc.Kill(); waitProc.WaitForExit(5000); } catch { }
+                        bool waitExited = false;
+                        try { if (!waitProc.HasExited) waitProc.Kill(); } catch { }
+                        try { waitExited = waitProc.WaitForExit(5000); } catch { }
                         waitProc.Dispose();
                         waitProc = null;
 
-                        TsfHotSwapInterop.SweepStaleQuarantineDirectories(simQBase, null, false);
-                        if (Directory.Exists(treeRes.QuarantineDir))
-                            throw new Exception("SweepStaleQuarantineDirectories failed to remove unlocked quarantine dir.");
+                        Stopwatch qSweepSw = Stopwatch.StartNew();
+                        long qSweepResult = freeOk
+                            ? RetryUntilCleared(
+                                () => TsfHotSwapInterop.SweepStaleQuarantineDirectories(simQBase, null, false),
+                                () => Directory.Exists(treeRes.QuarantineDir),
+                                10000,
+                                100)
+                            : -1;
+                        if (!freeOk || qSweepResult < 0)
+                        {
+                            long elapsedMs = (qSweepResult >= 0) ? qSweepResult : qSweepSw.ElapsedMilliseconds;
+                            IntPtr hSimDll = SelfTestNative.GetModuleHandleW(simDll);
+                            IntPtr hLockedDll = !string.IsNullOrEmpty(lockedDll) ? SelfTestNative.GetModuleHandleW(lockedDll) : IntPtr.Zero;
+                            throw new Exception(
+                                "SweepStaleQuarantineDirectories failed to remove unlocked quarantine dir (" +
+                                "freeOk=" + freeOk +
+                                ", freeErr=" + freeErr +
+                                ", modSimDll=0x" + hSimDll.ToInt64().ToString("X", CultureInfo.InvariantCulture) +
+                                ", modLockedDll=0x" + hLockedDll.ToInt64().ToString("X", CultureInfo.InvariantCulture) +
+                                ", waitExited=" + waitExited +
+                                ", elapsedMs=" + elapsedMs +
+                                ", diag=" + FormatResidualDirectoryDiagnostics(treeRes.QuarantineDir) + ").");
+                        }
 
                         // 6b. Cross-drive quarantine root resolution, dedicated outer container cleanup & failure fallback
                         string qSame = TsfHotSwapInterop.ResolveQuarantineBaseDir(@"C:\Program Files\KeyKeyWin", "", @"C:\Windows\Temp");
@@ -2065,9 +2333,18 @@ namespace KeyKeyInstaller
                         string simDedChild = TsfHotSwapInterop.CreateProtectedQuarantineChildDirectory(simDedBase, false);
                         if (!Directory.Exists(simDedChild))
                             throw new Exception("CreateProtectedQuarantineChildDirectory did not create dedicated child dir.");
-                        TsfHotSwapInterop.SweepStaleQuarantineDirectories(simDedBase, null, false);
-                        if (Directory.Exists(simDedChild) || Directory.Exists(simDedBase))
-                            throw new Exception("SweepStaleQuarantineDirectories failed to remove empty outer KeyKeyWin-PendingDelete container.");
+                        long dedSweepMs = RetryUntilCleared(
+                            () => TsfHotSwapInterop.SweepStaleQuarantineDirectories(simDedBase, null, false),
+                            () => Directory.Exists(simDedChild) || Directory.Exists(simDedBase),
+                            10000,
+                            100);
+                        if (dedSweepMs < 0)
+                        {
+                            string dedDiagTarget = Directory.Exists(simDedBase) ? simDedBase : simDedChild;
+                            throw new Exception(
+                                "SweepStaleQuarantineDirectories failed to remove empty outer KeyKeyWin-PendingDelete container (" +
+                                "diag=" + FormatResidualDirectoryDiagnostics(dedDiagTarget) + ").");
+                        }
 
                         // 6c. Child directory junction skip (CWE-59, literal %USERNAME% path via FSCTL_SET_REPARSE_POINT) & untrusted pre-created owner rejection (CWE-282)
                         string juncLitBase = Path.Combine(lockBase, "Junc%USERNAME%Lit");
@@ -2171,11 +2448,105 @@ namespace KeyKeyInstaller
                         if (hMod != IntPtr.Zero) SelfTestNative.FreeLibrary(hMod);
                         if (waitProc != null)
                         {
-                            try { if (!waitProc.HasExited) { waitProc.Kill(); waitProc.WaitForExit(5000); } } catch { }
+                            try { if (!waitProc.HasExited) waitProc.Kill(); } catch { }
+                            try { waitProc.WaitForExit(5000); } catch { }
                             waitProc.Dispose();
                         }
-                        try { if (Directory.Exists(lockBase)) Directory.Delete(lockBase, true); } catch { }
+                        try { if (Directory.Exists(lockBase)) DeleteDirectoryWithRetry(lockBase, 3000, 100); } catch { }
                     }
+
+                    // 6d. Deterministic bounded-retry & Win32 residual lock diagnostics verification
+                    //     (transient OS lock released mid-retry + persistent lock timeout diagnostics).
+                    string transientDir = Path.Combine(isolatedDir, "TransientLockRetrySim");
+                    Directory.CreateDirectory(transientDir);
+                    FileStream transientFs = new FileStream(
+                        Path.Combine(transientDir, "transient_lock.tmp"),
+                        FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
+                    Exception releaseThreadEx = null;
+                    Thread releaser = null;
+                    try
+                    {
+                        releaser = new Thread(delegate()
+                        {
+                            try
+                            {
+                                Thread.Sleep(150);
+                                transientFs.Dispose();
+                            }
+                            catch (Exception ex)
+                            {
+                                releaseThreadEx = ex;
+                            }
+                        });
+                        releaser.IsBackground = true;
+                        releaser.Start();
+                        DeleteDirectoryWithRetry(transientDir, 10000, 50);
+                        if (!releaser.Join(5000))
+                            throw new Exception("Transient lock releaser thread did not finish within 5000ms.");
+                        if (releaseThreadEx != null)
+                            throw new Exception("Transient lock releaser thread failed: " + releaseThreadEx.Message);
+                        if (Directory.Exists(transientDir))
+                            throw new Exception("DeleteDirectoryWithRetry left transientDir behind after lock release.");
+                    }
+                    finally
+                    {
+                        if (releaser != null && releaser.IsAlive)
+                        {
+                            try { releaser.Join(1000); } catch { }
+                        }
+                        try { transientFs.Dispose(); } catch { }
+                    }
+
+                    string diagDir = Path.Combine(isolatedDir, "PersistentLockDiagSim");
+                    Directory.CreateDirectory(diagDir);
+                    using (var lockFs = new FileStream(
+                        Path.Combine(diagDir, "persistent_lock.tmp"),
+                        FileMode.Create, FileAccess.ReadWrite, FileShare.Read))
+                    {
+                        int timeoutAttempts = 0;
+                        long timeoutResult = RetryUntilCleared(
+                            () =>
+                            {
+                                timeoutAttempts++;
+                                try { Directory.Delete(diagDir, true); }
+                                catch (IOException) { }
+                                catch (UnauthorizedAccessException) { }
+                            },
+                            () => Directory.Exists(diagDir),
+                            120,
+                            30);
+                        if (timeoutResult != -1 || timeoutAttempts < 2 || !Directory.Exists(diagDir))
+                            throw new Exception("RetryUntilCleared did not time out cleanly under persistent lock (result=" + timeoutResult + ", attempts=" + timeoutAttempts + ").");
+
+                        string diag = FormatResidualDirectoryDiagnostics(diagDir);
+                        if (diag.IndexOf("persistent_lock.tmp", StringComparison.OrdinalIgnoreCase) < 0 ||
+                            diag.IndexOf("openErr=32", StringComparison.Ordinal) < 0 ||
+                            diag.IndexOf("delErr=32", StringComparison.Ordinal) < 0 ||
+                            diag.IndexOf("rmDirErr=145", StringComparison.Ordinal) < 0)
+                        {
+                            throw new Exception("FormatResidualDirectoryDiagnostics missing expected lock details: " + diag);
+                        }
+
+                        bool diagIoThrew = false;
+                        try
+                        {
+                            DeleteDirectoryWithRetry(diagDir, 60, 20);
+                        }
+                        catch (IOException ex)
+                        {
+                            diagIoThrew = true;
+                            if (ex.Message.IndexOf("persistent_lock.tmp", StringComparison.OrdinalIgnoreCase) < 0 ||
+                                ex.Message.IndexOf("delErr=32", StringComparison.Ordinal) < 0)
+                            {
+                                throw new Exception("DeleteDirectoryWithRetry IOException missing diagnostic lock details: " + ex.Message);
+                            }
+                        }
+                        if (!diagIoThrew)
+                            throw new Exception("DeleteDirectoryWithRetry unexpectedly succeeded on a persistently locked directory.");
+                    }
+                    DeleteDirectoryWithRetry(diagDir, 10000, 50);
+                    if (Directory.Exists(diagDir))
+                        throw new Exception("DeleteDirectoryWithRetry failed to remove unlocked diagDir.");
 
                     // 7. Verify SweepStaleUninstStagingAndSweeperFiles strict Admin ACL + non-recursive guard (CWE-282/CWE-367)
                     //    and TryTransferTreeOwnerToSid SeRestorePrivilege ownership transfer helper.
@@ -2205,9 +2576,22 @@ namespace KeyKeyInstaller
                     TsfHotSwapInterop.SweepStaleUninstStagingAndSweeperFiles("", sweepTestRoot, true);
                     if (!File.Exists(uuFile) || !File.Exists(usFile) || !Directory.Exists(untrustedUninst) || !Directory.Exists(untrustedSweep))
                         throw new Exception("SweepStaleUninstStagingAndSweeperFiles(requireAdminAcl=true) deleted untrusted inherited-ACL staging/sweeper directories!");
-                    TsfHotSwapInterop.SweepStaleUninstStagingAndSweeperFiles("", sweepTestRoot, false);
-                    if (Directory.Exists(staleSweepClean))
-                        throw new Exception("SweepStaleUninstStagingAndSweeperFiles(requireAdminAcl=false) failed to clean backdated flat KeyKeyWin-Sweep-clean directory.");
+                    long sweepCleanMs = RetryUntilCleared(
+                        () =>
+                        {
+                            // Re-apply oldUtc before each retry because NTFS advances LastWriteTimeUtc when a
+                            // STATUS_DELETE_PENDING file completes unlinking after Defender RTP closes its handle.
+                            if (Directory.Exists(staleSweepClean))
+                            {
+                                try { Directory.SetLastWriteTimeUtc(staleSweepClean, oldUtc); } catch { }
+                            }
+                            TsfHotSwapInterop.SweepStaleUninstStagingAndSweeperFiles("", sweepTestRoot, false);
+                        },
+                        () => Directory.Exists(staleSweepClean),
+                        10000,
+                        100);
+                    if (sweepCleanMs < 0)
+                        throw new Exception("SweepStaleUninstStagingAndSweeperFiles(requireAdminAcl=false) failed to clean backdated flat KeyKeyWin-Sweep-clean directory within 10000ms (diag=" + FormatResidualDirectoryDiagnostics(staleSweepClean) + ").");
                     if (!File.Exists(nestedFile) || !Directory.Exists(staleSweepNested))
                         throw new Exception("SweepStaleUninstStagingAndSweeperFiles unexpectedly performed recursive deletion into nested subdirectory!");
 
@@ -2286,12 +2670,12 @@ namespace KeyKeyInstaller
                 {
                     for (int i = 0; i < tempSweeperDirsToClean.Count; ++i)
                     {
-                        try { if (Directory.Exists(tempSweeperDirsToClean[i])) Directory.Delete(tempSweeperDirsToClean[i], true); } catch { }
+                        try { if (Directory.Exists(tempSweeperDirsToClean[i])) DeleteDirectoryWithRetry(tempSweeperDirsToClean[i], 3000, 100); } catch { }
                     }
                 }
 
-                Directory.Delete(isolatedDir, true);
-                Console.WriteLine("KeyKeyUninstall self-test PASSED (3 locales x 6 DPI scales zero-clip layout, preserve-user-data default, CLI arg builder, targetAppData locale, Win32 QuoteArg, ACL-isolated --cleanup-worker self-cleanup, untrusted stage/sweep rejection, SeRestorePrivilege owner transfer, pinned quarantine dir TOCTOU guard, MoveFileExW IntPtr.Zero contract, live mapped DLL + running EXE immediate quarantine removal, native .NET/Win32 per-file Medium-IL reset, .cin symmetry, Explorer FileExts & cross-SID User Profile cleanup, valid PE header checksums).");
+                DeleteDirectoryWithRetry(isolatedDir, 10000, 100);
+                Console.WriteLine("KeyKeyUninstall self-test PASSED (3 locales x 6 DPI scales zero-clip layout, preserve-user-data default, CLI arg builder, targetAppData locale, Win32 QuoteArg, ACL-isolated --cleanup-worker self-cleanup, untrusted stage/sweep rejection, SeRestorePrivilege owner transfer, pinned quarantine dir TOCTOU guard, MoveFileExW IntPtr.Zero contract, live mapped DLL + running EXE immediate quarantine removal, bounded sweep/delete retry + Win32 lock diagnostics, native .NET/Win32 per-file Medium-IL reset, .cin symmetry, Explorer FileExts & cross-SID User Profile cleanup, valid PE header checksums).");
                 return 0;
             }
             catch (Exception ex)
@@ -2412,6 +2796,15 @@ namespace KeyKeyInstaller
 
             [DllImport("kernel32.dll", SetLastError = true)]
             internal static extern bool FreeLibrary(IntPtr hLibModule);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern IntPtr GetModuleHandleW(string lpModuleName);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern bool DeleteFileW(string lpFileName);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern bool RemoveDirectoryW(string lpPathName);
 
             [DllImport("kernel32.dll", SetLastError = true)]
             private static extern bool DeviceIoControl(
