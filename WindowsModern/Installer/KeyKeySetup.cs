@@ -46,6 +46,11 @@ namespace KeyKeyInstaller
     internal static class KeyKeySetupProgram
     {
         public const string ReleaseVersion = KeyKeyWinVersion.KeyKeyVersionInfo.ReleaseVersion;
+#if KEYKEY_ARM64_EXPERIMENTAL
+        internal static readonly bool IsExperimentalArm64Build = true;
+#else
+        internal static readonly bool IsExperimentalArm64Build = false;
+#endif
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -120,6 +125,12 @@ namespace KeyKeyInstaller
 
             if (quiet)
             {
+                if (IsExperimentalArm64Build && !TsfHotSwapInterop.IsHostArm64())
+                {
+                    Console.Error.WriteLine(
+                        "This experimental ARM64 installer is for Windows 11 on ARM (ARM64) PCs only and cannot run on standard x64 PCs. Please download the standard x64 KeyKeyWin-Setup installer instead.");
+                    return 1;
+                }
                 string userCfgDir = !string.IsNullOrWhiteSpace(callerAppData) ? Path.Combine(callerAppData, "KeyKey") : null;
                 TipSessionSnapshot preSnap = null;
                 if (isTargetCurrentUser && HasExistingInstallation())
@@ -1256,6 +1267,8 @@ namespace KeyKeyInstaller
                                 if (string.IsNullOrEmpty(modPath)) continue;
                                 string leaf = Path.GetFileName(modPath);
                                 bool isTsfDll = string.Equals(leaf, "KeyKeyTSF64.dll", StringComparison.OrdinalIgnoreCase) ||
+                                                string.Equals(leaf, "KeyKeyTSF_arm64.dll", StringComparison.OrdinalIgnoreCase) ||
+                                                string.Equals(leaf, "KeyKeyTSF_x64.dll", StringComparison.OrdinalIgnoreCase) ||
                                                 string.Equals(leaf, "KeyKeyTSF32.dll", StringComparison.OrdinalIgnoreCase) ||
                                                 (!string.IsNullOrEmpty(normInstall) &&
                                                  modPath.StartsWith(normInstall, StringComparison.OrdinalIgnoreCase) &&
@@ -1409,15 +1422,44 @@ namespace KeyKeyInstaller
                 if (TsfHotSwapInterop.HasTrailingZipEocdSignature(setupSelfPath))
                     throw new Exception("Setup executable contains a trailing ZIP EOCD (PK\\x05\\x06) marker that triggers (ZipSfx) AV classification.");
 
-                string[] extractedBinaries = new[]
+                string[] extractedBinaries = IsExperimentalArm64Build
+                    ? new[]
+                    {
+                        "KeyKeyTSF64.dll",
+                        "KeyKeyTSF_arm64.dll",
+                        "KeyKeyTSF_x64.dll",
+                        "KeyKeyTSF32.dll",
+                        "KeyKeyPhraseHelper.dll",
+                        "KeyKeyPreferences.exe",
+                        "KeyKeyUIHost.exe",
+                        "KeyKeyUninstall.exe"
+                    }
+                    : new[]
+                    {
+                        "KeyKeyTSF64.dll",
+                        "KeyKeyTSF32.dll",
+                        "KeyKeyPhraseHelper.dll",
+                        "KeyKeyPreferences.exe",
+                        "KeyKeyUIHost.exe",
+                        "KeyKeyUninstall.exe"
+                    };
+                if (!IsExperimentalArm64Build)
                 {
-                    "KeyKeyTSF64.dll",
-                    "KeyKeyTSF32.dll",
-                    "KeyKeyPhraseHelper.dll",
-                    "KeyKeyPreferences.exe",
-                    "KeyKeyUIHost.exe",
-                    "KeyKeyUninstall.exe"
-                };
+                    if (File.Exists(Path.Combine(extractDir, "KeyKeyTSF_arm64.dll")) ||
+                        File.Exists(Path.Combine(extractDir, "KeyKeyTSF_x64.dll")))
+                    {
+                        throw new Exception("Standard x64 Setup payload must not include experimental ARM64 sibling DLLs.");
+                    }
+                }
+                else
+                {
+                    foreach (string armSib in new[] { "KeyKeyTSF_arm64.dll", "KeyKeyTSF_x64.dll" })
+                    {
+                        string armSibPath = Path.Combine(extractDir, armSib);
+                        if (!File.Exists(armSibPath) || new FileInfo(armSibPath).Length <= 0)
+                            throw new Exception("Experimental ARM64 Setup payload missing required sibling binary: " + armSib);
+                    }
+                }
                 foreach (string binRel in extractedBinaries)
                 {
                     uint binHdr, binComp;
@@ -1426,22 +1468,66 @@ namespace KeyKeyInstaller
                         throw new Exception("Extracted binary '" + binRel + "' has invalid PE checksum: header=0x" + binHdr.ToString("X8") + " computed=0x" + binComp.ToString("X8"));
                 }
 
-                // 1a. Verify extracted KeyKeyTSF64.dll exports KeyKeyRunUiHostW for managed KeyKeyUIHost.exe
+                // 1a. Verify extracted KeyKeyTSF64.dll exports DllGetClassObject + KeyKeyRunUiHostW
+                //     (with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x100 so ARM64X forwarder finds sibling DLLs)
                 //     and verify ExtractTarGzToDirectorySafe rejects Tar-Slip (../) and symlink (typeflag '2') entries.
                 IntPtr hTsfCheck = LoadLibraryExW(
                     Path.Combine(extractDir, "KeyKeyTSF64.dll"),
                     IntPtr.Zero,
-                    0x00000800u /* LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR */ | 0x00001000u /* LOAD_LIBRARY_SEARCH_DEFAULT_DIRS */);
+                    0x00000100u /* LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR */ | 0x00001000u /* LOAD_LIBRARY_SEARCH_DEFAULT_DIRS */);
                 if (hTsfCheck == IntPtr.Zero)
                     throw new Exception("Failed to load extracted KeyKeyTSF64.dll (Win32 " + Marshal.GetLastWin32Error() + ").");
                 try
                 {
+                    if (GetProcAddress(hTsfCheck, "DllGetClassObject") == IntPtr.Zero)
+                        throw new Exception("Extracted KeyKeyTSF64.dll is missing required export DllGetClassObject.");
                     if (GetProcAddress(hTsfCheck, "KeyKeyRunUiHostW") == IntPtr.Zero)
                         throw new Exception("Extracted KeyKeyTSF64.dll is missing required export KeyKeyRunUiHostW.");
                 }
                 finally
                 {
                     FreeLibrary(hTsfCheck);
+                }
+
+                // 1a-arm64. Verify ValidateOptionalArm64PayloadForHost fail-closed contract across all 6 branches.
+                {
+                    string armValRoot = Path.Combine(isolatedDir, "arm64_payload_guard");
+                    string stdDir = Path.Combine(armValRoot, "std");
+                    string pairDir = Path.Combine(armValRoot, "pair");
+                    string halfDir = Path.Combine(armValRoot, "half");
+                    string emptyDir = Path.Combine(armValRoot, "empty_sib");
+                    Directory.CreateDirectory(stdDir);
+                    Directory.CreateDirectory(pairDir);
+                    Directory.CreateDirectory(halfDir);
+                    Directory.CreateDirectory(emptyDir);
+                    File.WriteAllText(Path.Combine(pairDir, "KeyKeyTSF_arm64.dll"), "arm64", new UTF8Encoding(false));
+                    File.WriteAllText(Path.Combine(pairDir, "KeyKeyTSF_x64.dll"), "x64", new UTF8Encoding(false));
+                    File.WriteAllText(Path.Combine(halfDir, "KeyKeyTSF_arm64.dll"), "arm64", new UTF8Encoding(false));
+                    File.WriteAllText(Path.Combine(emptyDir, "KeyKeyTSF_arm64.dll"), "arm64", new UTF8Encoding(false));
+                    File.WriteAllBytes(Path.Combine(emptyDir, "KeyKeyTSF_x64.dll"), new byte[0]);
+
+                    bool gotPair;
+                    TsfHotSwapInterop.ValidateOptionalArm64PayloadForHost(stdDir, false, out gotPair);
+                    if (gotPair) throw new Exception("Standard payload on x64 unexpectedly reported hasArm64Pair=true.");
+                    TsfHotSwapInterop.ValidateOptionalArm64PayloadForHost(stdDir, true, out gotPair);
+                    if (gotPair) throw new Exception("Standard payload on ARM64 unexpectedly reported hasArm64Pair=true.");
+                    TsfHotSwapInterop.ValidateOptionalArm64PayloadForHost(pairDir, true, out gotPair);
+                    if (!gotPair) throw new Exception("Complete ARM64 payload on ARM64 host did not report hasArm64Pair=true.");
+
+                    bool x64Blocked = false;
+                    try { TsfHotSwapInterop.ValidateOptionalArm64PayloadForHost(pairDir, false, out gotPair); }
+                    catch (PlatformNotSupportedException) { x64Blocked = true; }
+                    if (!x64Blocked) throw new Exception("ValidateOptionalArm64PayloadForHost failed to reject ARM64 payload on x64 host.");
+
+                    bool halfBlocked = false;
+                    try { TsfHotSwapInterop.ValidateOptionalArm64PayloadForHost(halfDir, true, out gotPair); }
+                    catch (FileNotFoundException) { halfBlocked = true; }
+                    if (!halfBlocked) throw new Exception("ValidateOptionalArm64PayloadForHost failed to reject half-pair ARM64 payload.");
+
+                    bool emptyBlocked = false;
+                    try { TsfHotSwapInterop.ValidateOptionalArm64PayloadForHost(emptyDir, true, out gotPair); }
+                    catch (FileNotFoundException) { emptyBlocked = true; }
+                    if (!emptyBlocked) throw new Exception("ValidateOptionalArm64PayloadForHost failed to reject 0-byte ARM64 sibling DLL.");
                 }
 
                 Func<string, byte, byte[]> makeBadTarGz = (entryName, typeFlag) =>
@@ -1594,12 +1680,24 @@ namespace KeyKeyInstaller
                 {
                     for (int si = 0; si < dpiScales.Length; ++si)
                     {
-                        using (var wiz = new SetupWizardForm(isolatedDir, "S-1-5-21-0", isolatedDir, loc, dpiScales[si]))
+                        using (var wiz = new SetupWizardForm(isolatedDir, "S-1-5-21-0", isolatedDir, loc, dpiScales[si], false, null, false, false))
                         {
                             if (wiz.Text.Length == 0) throw new Exception("Empty setup wizard title for " + loc);
                             if (!wiz.IsSandboxMultilineAcceptsReturnForTest())
                                 throw new Exception("Setup sandbox TextBox must be Multiline + AcceptsReturn (" + loc + ").");
                             wiz.VerifyAllStepsLayoutForTest();
+                        }
+                        using (var wizStdArm = new SetupWizardForm(isolatedDir, "S-1-5-21-0", isolatedDir, loc, dpiScales[si], false, null, true, false))
+                        {
+                            wizStdArm.VerifyArm64NoticeStep0ForTest("std-on-arm64", true, true);
+                        }
+                        using (var wizExpArm = new SetupWizardForm(isolatedDir, "S-1-5-21-0", isolatedDir, loc, dpiScales[si], false, null, true, true))
+                        {
+                            wizExpArm.VerifyArm64NoticeStep0ForTest("exp-on-arm64", true, true);
+                        }
+                        using (var wizExpX64 = new SetupWizardForm(isolatedDir, "S-1-5-21-0", isolatedDir, loc, dpiScales[si], false, null, false, true))
+                        {
+                            wizExpX64.VerifyArm64NoticeStep0ForTest("exp-on-x64-blocked", true, false);
                         }
                     }
                 }
@@ -2709,9 +2807,21 @@ namespace KeyKeyInstaller
                 };
                 foreach (var pair in locales)
                 {
-                    using (var wiz = new SetupWizardForm(tempDir, "S-1-5-21-0", tempDir, pair.Key, 1.5f))
+                    using (var wiz = new SetupWizardForm(tempDir, "S-1-5-21-0", tempDir, pair.Key, 1.5f, false, null, false, false))
                     {
                         wiz.DumpUiAuditPngsForTest(outDir, pair.Value);
+                    }
+                    using (var wizExpArm = new SetupWizardForm(tempDir, "S-1-5-21-0", tempDir, pair.Key, 1.5f, false, null, true, true))
+                    {
+                        wizExpArm.DumpStep0PngForTest(outDir, "setup_" + pair.Value + "_150_step0_arm64_exp.png");
+                    }
+                    using (var wizExpBlk = new SetupWizardForm(tempDir, "S-1-5-21-0", tempDir, pair.Key, 1.5f, false, null, false, true))
+                    {
+                        wizExpBlk.DumpStep0PngForTest(outDir, "setup_" + pair.Value + "_150_step0_arm64_blocked.png");
+                    }
+                    using (var wizStdArm = new SetupWizardForm(tempDir, "S-1-5-21-0", tempDir, pair.Key, 1.5f, false, null, true, false))
+                    {
+                        wizStdArm.DumpStep0PngForTest(outDir, "setup_" + pair.Value + "_150_step0_std_on_arm64.png");
                     }
                 }
                 Console.WriteLine("Dumped KeyKeySetup 150%-DPI PNGs to: " + outDir);
@@ -2758,6 +2868,8 @@ namespace KeyKeyInstaller
             private readonly string _callerSid;
             private readonly string _callerAppData;
             private readonly float? _testDpiScale;
+            private readonly bool _isExperimentalArm64Build;
+            private readonly bool _isHostArm64;
             private readonly WinFormsDpiHelper.DpiFontBag _fonts = new WinFormsDpiHelper.DpiFontBag();
             private float _scale;
             private string _lang;
@@ -2791,6 +2903,7 @@ namespace KeyKeyInstaller
             // Step 1
             private Panel _stepWelcome;
             private Label _lblWelcomeLead;
+            private Label _lblArm64Notice;
             private TextBox _txtLicense;
             private LinkLabel _lnkWelcomeCredit;
 
@@ -2840,13 +2953,21 @@ namespace KeyKeyInstaller
                 string forceLang = null,
                 float? testDpiScale = null,
                 bool forceUpgradeMode = false,
-                string simulatedInstalledVersionForTest = null)
+                string simulatedInstalledVersionForTest = null,
+                bool? simulatedHostArm64ForTest = null,
+                bool? simulatedExperimentalBuildForTest = null)
                 : base(testDpiScale.HasValue)
             {
                 _installDir = installDir;
                 _callerSid = callerSid;
                 _callerAppData = callerAppData;
                 _testDpiScale = testDpiScale;
+                _isExperimentalArm64Build = simulatedExperimentalBuildForTest.HasValue
+                    ? simulatedExperimentalBuildForTest.Value
+                    : IsExperimentalArm64Build;
+                _isHostArm64 = simulatedHostArm64ForTest.HasValue
+                    ? simulatedHostArm64ForTest.Value
+                    : TsfHotSwapInterop.IsHostArm64();
                 _lang = !string.IsNullOrEmpty(forceLang) ? forceLang : DetectInitialLanguage(callerAppData);
 
                 if (simulatedInstalledVersionForTest != null)
@@ -3358,12 +3479,26 @@ namespace KeyKeyInstaller
             {
                 // Step 0: Welcome & License
                 _stepWelcome = new Panel { Dock = DockStyle.Fill };
-                var wGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+                var wGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
                 wGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                wGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 wGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 wGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
                 wGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 _lblWelcomeLead = new Label { AutoSize = true, UseMnemonic = false, Dock = DockStyle.Fill, Margin = SPad(0, 0, 0, 10) };
+                _lblArm64Notice = new Label
+                {
+                    AutoSize = true,
+                    UseMnemonic = false,
+                    Dock = DockStyle.Fill,
+                    Font = F(9f, FontStyle.Bold),
+                    BackColor = Color.FromArgb(254, 243, 199),
+                    ForeColor = Color.FromArgb(146, 64, 14),
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Padding = SPad(10, 7, 10, 7),
+                    Margin = SPad(0, 0, 0, 10),
+                    Visible = false
+                };
                 _txtLicense = new TextBox
                 {
                     Dock = DockStyle.Fill,
@@ -3376,8 +3511,9 @@ namespace KeyKeyInstaller
                 };
                 _lnkWelcomeCredit = CreateAuthorCreditLink(SPad(0, 8, 0, 0));
                 wGrid.Controls.Add(_lblWelcomeLead, 0, 0);
-                wGrid.Controls.Add(_txtLicense, 0, 1);
-                wGrid.Controls.Add(_lnkWelcomeCredit, 0, 2);
+                wGrid.Controls.Add(_lblArm64Notice, 0, 1);
+                wGrid.Controls.Add(_txtLicense, 0, 2);
+                wGrid.Controls.Add(_lnkWelcomeCredit, 0, 3);
                 _stepWelcome.Controls.Add(wGrid);
 
                 // Step 1: HK Personalize
@@ -3552,16 +3688,70 @@ namespace KeyKeyInstaller
                        string.Equals(_installedVersion, ReleaseVersion, StringComparison.OrdinalIgnoreCase);
             }
 
+            private bool IsBlockedByArchMismatch()
+            {
+                return _isExperimentalArm64Build && !_isHostArm64;
+            }
+
             private void ApplyLocalization()
             {
-                Text = _isExistingInstall
-                    ? T("升級 KeyKey for Windows 11", "升级 KeyKey for Windows 11", "Upgrade KeyKey for Windows 11")
-                    : T("安裝 KeyKey for Windows 11", "安装 KeyKey for Windows 11", "KeyKey for Windows 11 Setup");
-                _lblBannerTitle.Text = "KeyKey for Windows 11  (v" + ReleaseVersion + ")";
+                if (_isExperimentalArm64Build)
+                {
+                    Text = _isExistingInstall
+                        ? T("升級 KeyKey for Windows 11（實驗性 ARM64）", "升级 KeyKey for Windows 11（实验性 ARM64）", "Upgrade KeyKey for Windows 11 (Experimental ARM64)")
+                        : T("安裝 KeyKey for Windows 11（實驗性 ARM64）", "安装 KeyKey for Windows 11（实验性 ARM64）", "KeyKey for Windows 11 Setup (Experimental ARM64)");
+                    _lblBannerTitle.Text = "KeyKey for Windows 11  (v" + ReleaseVersion + " · ARM64 Experimental)";
+                }
+                else
+                {
+                    Text = _isExistingInstall
+                        ? T("升級 KeyKey for Windows 11", "升级 KeyKey for Windows 11", "Upgrade KeyKey for Windows 11")
+                        : T("安裝 KeyKey for Windows 11", "安装 KeyKey for Windows 11", "KeyKey for Windows 11 Setup");
+                    _lblBannerTitle.Text = "KeyKey for Windows 11  (v" + ReleaseVersion + ")";
+                }
                 _lblBannerSub.Text = T(
                     "向經典 KeyKey 致敬：粵語優先的全套繁體中文輸入法",
                     "向经典 KeyKey 致敬：粤语优先的全套繁体中文输入法",
                     "Classic KeyKey reborn for Windows 11: Cantonese-first Traditional Chinese IME");
+
+                if (_lblArm64Notice != null)
+                {
+                    if (IsBlockedByArchMismatch())
+                    {
+                        _lblArm64Notice.BackColor = Color.FromArgb(254, 226, 226);
+                        _lblArm64Notice.ForeColor = Color.FromArgb(153, 27, 27);
+                        _lblArm64Notice.Text = T(
+                            "架構不符：此「實驗性 ARM64」安裝程式僅適用於 Windows 11 on ARM (ARM64) 電腦，無法在標準 x64 電腦安裝。請改為下載標準版 KeyKeyWin-Setup-" + ReleaseVersion + ".exe。",
+                            "架构不符：此“实验性 ARM64”安装程序仅适用于 Windows 11 on ARM (ARM64) 电脑，无法在标准 x64 电脑安装。请改为下载标准版 KeyKeyWin-Setup-" + ReleaseVersion + ".exe。",
+                            "Architecture Mismatch: This Experimental ARM64 installer is for Windows 11 on ARM (ARM64) PCs only and cannot run on standard x64 PCs. Please download the standard KeyKeyWin-Setup-" + ReleaseVersion + ".exe release instead.");
+                        _lblArm64Notice.Visible = true;
+                    }
+                    else if (_isExperimentalArm64Build && _isHostArm64)
+                    {
+                        _lblArm64Notice.BackColor = Color.FromArgb(254, 243, 199);
+                        _lblArm64Notice.ForeColor = Color.FromArgb(146, 64, 14);
+                        _lblArm64Notice.Text = T(
+                            "實驗性 ARM64 版本（非官方支援）：作者手邊沒有 Windows ARM64 實體機可供本地測試，因此此實驗版本並無官方支援，更新頻率亦會較標準 x64 版本低。歡迎社群朋友與貢獻者於 GitHub Issue #48 協助測試及回饋意見。",
+                            "实验性 ARM64 版本（非官方支持）：作者手边没有 Windows ARM64 实体机可供本地测试，因此此实验版本并无官方支持，更新频率亦会较标准 x64 版本低。欢迎社区朋友与贡献者在 GitHub Issue #48 协助测试及反馈意见。",
+                            "Experimental ARM64 Build (Unofficial / Not Officially Supported): The author does not have Windows on ARM hardware for local testing, so this build is experimental and updated less frequently than x64 releases. Community testers & contributors are welcome to share feedback on GitHub Issue #48.");
+                        _lblArm64Notice.Visible = true;
+                    }
+                    else if (!_isExperimentalArm64Build && _isHostArm64)
+                    {
+                        _lblArm64Notice.BackColor = Color.FromArgb(254, 243, 199);
+                        _lblArm64Notice.ForeColor = Color.FromArgb(146, 64, 14);
+                        _lblArm64Notice.Text = T(
+                            "偵測到 Windows on ARM (ARM64) 電腦：此標準 x64 版本僅適用於模擬執行的 x64／x86 應用程式。如需於原生 ARM64 應用程式使用，請前往 GitHub Releases 試用非官方的「實驗性 ARM64」預覽版（歡迎於 Issue #48 回饋）。",
+                            "检测到 Windows on ARM (ARM64) 电脑：此标准 x64 版本仅适用于模拟执行的 x64／x86 应用程序。如需在原生 ARM64 应用程序使用，请前往 GitHub Releases 试用非官方的“实验性 ARM64”预览版（欢迎在 Issue #48 反馈）。",
+                            "Windows on ARM (ARM64) PC Detected: This standard x64 installer works in emulated x64/x86 apps only. For native ARM64 apps, please try the opt-in Experimental ARM64 Pre-release on GitHub Releases (unofficial, community-tested via Issue #48).");
+                        _lblArm64Notice.Visible = true;
+                    }
+                    else
+                    {
+                        _lblArm64Notice.Text = "";
+                        _lblArm64Notice.Visible = false;
+                    }
+                }
 
                 if (IsSameVersionReinstall())
                 {
@@ -3744,12 +3934,13 @@ namespace KeyKeyInstaller
 
             private void UpdateButtonsForStep()
             {
+                bool blocked = (_step == 0 && IsBlockedByArchMismatch());
                 _btnCustomize.Visible = (_step == 0 && _isExistingInstall);
-                _btnCustomize.Enabled = !_installing;
+                _btnCustomize.Enabled = !_installing && !blocked;
                 _btnBack.Visible = (_step == 1);
                 _btnCancel.Visible = (_step < 3);
                 _btnCancel.Enabled = !_installing;
-                _btnNext.Enabled = !_installing;
+                _btnNext.Enabled = !_installing && !blocked;
                 if (_step == 0)
                 {
                     if (IsSameVersionReinstall())
@@ -3787,6 +3978,10 @@ namespace KeyKeyInstaller
             {
                 if (_step == 0)
                 {
+                    if (IsBlockedByArchMismatch())
+                    {
+                        return;
+                    }
                     if (_isExistingInstall)
                     {
                         _installOriginStep = 0;
@@ -4011,6 +4206,55 @@ namespace KeyKeyInstaller
                 finally
                 {
                     _staleLoadedApps = null;
+                    Hide();
+                }
+            }
+
+            internal void VerifyArm64NoticeStep0ForTest(string tag, bool expectNoticeVisible, bool expectNextEnabled)
+            {
+                try
+                {
+                    WinFormsDpiHelper.PrepareOffScreenForLayoutTest(this);
+                    ShowStep(0);
+                    PerformLayout();
+                    Application.DoEvents();
+                    if (_lblArm64Notice == null || _lblArm64Notice.Visible != expectNoticeVisible)
+                        throw new Exception("SetupWizardForm[" + _lang + "," + tag + "] _lblArm64Notice.Visible mismatch: got " + (_lblArm64Notice != null && _lblArm64Notice.Visible));
+                    if (_btnNext.Enabled != expectNextEnabled)
+                        throw new Exception("SetupWizardForm[" + _lang + "," + tag + "] _btnNext.Enabled mismatch: got " + _btnNext.Enabled + ", expected " + expectNextEnabled);
+                    if (!expectNextEnabled && _btnCustomize.Enabled)
+                        throw new Exception("SetupWizardForm[" + _lang + "," + tag + "] _btnCustomize must be disabled when architecture-blocked.");
+                    if (expectNoticeVisible && string.IsNullOrWhiteSpace(_lblArm64Notice.Text))
+                        throw new Exception("SetupWizardForm[" + _lang + "," + tag + "] _lblArm64Notice text is empty.");
+                    string scaleStr = _scale.ToString("0.00", CultureInfo.InvariantCulture);
+                    WinFormsDpiHelper.VerifyNoClippedControls(
+                        this,
+                        "SetupWizardForm[" + _lang + "," + tag + ",step=0,scale=" + scaleStr + "]",
+                        _scale);
+                }
+                finally
+                {
+                    Hide();
+                }
+            }
+
+            public void DumpStep0PngForTest(string outDir, string fileName)
+            {
+                Directory.CreateDirectory(outDir);
+                try
+                {
+                    WinFormsDpiHelper.PrepareOffScreenForLayoutTest(this);
+                    ShowStep(0);
+                    PerformLayout();
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(Width, Height))
+                    {
+                        DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                        bmp.Save(Path.Combine(outDir, fileName), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+                finally
+                {
                     Hide();
                 }
             }

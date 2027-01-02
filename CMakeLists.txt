@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(KeyKeyWin VERSION 1.2.2 LANGUAGES CXX)
+project(KeyKeyWin VERSION 1.2.3 LANGUAGES CXX)
 
 # Single Source of Truth for build-time version metadata across C++ RC, C# assemblies, and manifests.
 set(KEYKEY_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -43,14 +43,65 @@ if(NOT WIN32)
     message(FATAL_ERROR "KeyKeyWin targets Windows 10/11 (MSVC x64 and Win32).")
 endif()
 
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+set(KEYKEY_ARCH "" CACHE STRING "Target Windows architecture (x64, x86, or arm64; auto-detected if empty)")
+if(NOT KEYKEY_ARCH)
+    set(_KEYKEY_ARCH_HINT "")
+    if(CMAKE_GENERATOR_PLATFORM)
+        # Visual Studio -A accepts "platform[,key=value]*" or "key=value[,key=value]*".
+        string(REGEX REPLACE ",.*$" "" _KEYKEY_GEN_PLAT "${CMAKE_GENERATOR_PLATFORM}")
+        string(STRIP "${_KEYKEY_GEN_PLAT}" _KEYKEY_GEN_PLAT)
+        if(_KEYKEY_GEN_PLAT AND NOT _KEYKEY_GEN_PLAT MATCHES "=")
+            set(_KEYKEY_ARCH_HINT "${_KEYKEY_GEN_PLAT}")
+        endif()
+    endif()
+    if(NOT _KEYKEY_ARCH_HINT AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
+        set(_KEYKEY_ARCH_HINT "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+    endif()
+
+    if(_KEYKEY_ARCH_HINT)
+        string(TOUPPER "${_KEYKEY_ARCH_HINT}" _KEYKEY_ARCH_HINT_UPPER)
+        if(_KEYKEY_ARCH_HINT_UPPER MATCHES "^(ARM64|AARCH64)$")
+            set(KEYKEY_ARCH "arm64")
+        elseif(_KEYKEY_ARCH_HINT_UPPER MATCHES "^(X64|AMD64|X86_64)$")
+            set(KEYKEY_ARCH "x64")
+        elseif(_KEYKEY_ARCH_HINT_UPPER MATCHES "^(X86|WIN32|I386|I686)$")
+            set(KEYKEY_ARCH "x86")
+        else()
+            message(FATAL_ERROR "Unsupported detected target architecture '${_KEYKEY_ARCH_HINT}'. Expected x64, x86/Win32, or arm64 (ARM64EC is not supported).")
+        endif()
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        string(TOUPPER "${CMAKE_SYSTEM_PROCESSOR}" _KEYKEY_SYS_PROC)
+        if(_KEYKEY_SYS_PROC MATCHES "^(ARM64|AARCH64)$")
+            set(KEYKEY_ARCH "arm64")
+        else()
+            set(KEYKEY_ARCH "x64")
+        endif()
+    else()
+        set(KEYKEY_ARCH "x86")
+    endif()
+endif()
+string(TOLOWER "${KEYKEY_ARCH}" KEYKEY_ARCH)
+
+if(KEYKEY_ARCH STREQUAL "arm64")
+    set(KEYKEY_ARCH_SUFFIX "_arm64")
+    set(KEYKEY_IS_X64 FALSE)
+    set(KEYKEY_IS_ARM64 TRUE)
+    set(KEYKEY_IS_64BIT TRUE)
+    set(KEYKEY_RUST_TARGET "aarch64-pc-windows-msvc")
+elseif(KEYKEY_ARCH STREQUAL "x64")
     set(KEYKEY_ARCH_SUFFIX "64")
     set(KEYKEY_IS_X64 TRUE)
+    set(KEYKEY_IS_ARM64 FALSE)
+    set(KEYKEY_IS_64BIT TRUE)
     set(KEYKEY_RUST_TARGET "x86_64-pc-windows-msvc")
-else()
+elseif(KEYKEY_ARCH STREQUAL "x86")
     set(KEYKEY_ARCH_SUFFIX "32")
     set(KEYKEY_IS_X64 FALSE)
+    set(KEYKEY_IS_ARM64 FALSE)
+    set(KEYKEY_IS_64BIT FALSE)
     set(KEYKEY_RUST_TARGET "i686-pc-windows-msvc")
+else()
+    message(FATAL_ERROR "Unsupported KEYKEY_ARCH='${KEYKEY_ARCH}'. Expected x64, x86, or arm64.")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -174,19 +225,21 @@ endif()
 # ---------------------------------------------------------------------------
 # 3. User Phrase C-ABI DLL (KeyKeyPhraseHelper.dll) for KeyKeyPreferences.exe
 # ---------------------------------------------------------------------------
-set_source_files_properties(
-    "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
-    PROPERTIES OBJECT_DEPENDS "${KEYKEY_GENERATED_DIR}/KeyKeyVersion.h"
-)
-add_library(KeyKeyPhraseHelper SHARED
-    $<TARGET_OBJECTS:KeyKeyPhraseBridgeObj>
-    "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.def"
-    "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
-)
-target_include_directories(KeyKeyPhraseHelper PRIVATE "${KEYKEY_GENERATED_DIR}")
-target_link_libraries(KeyKeyPhraseHelper PRIVATE KeyKeyCore)
-if(MSVC)
-    target_link_options(KeyKeyPhraseHelper PRIVATE /RELEASE /OPT:REF /OPT:ICF)
+if(NOT KEYKEY_IS_ARM64)
+    set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
+        PROPERTIES OBJECT_DEPENDS "${KEYKEY_GENERATED_DIR}/KeyKeyVersion.h"
+    )
+    add_library(KeyKeyPhraseHelper SHARED
+        $<TARGET_OBJECTS:KeyKeyPhraseBridgeObj>
+        "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.def"
+        "${CMAKE_SOURCE_DIR}/WindowsModern/Core/KeyKeyPhraseHelper.rc"
+    )
+    target_include_directories(KeyKeyPhraseHelper PRIVATE "${KEYKEY_GENERATED_DIR}")
+    target_link_libraries(KeyKeyPhraseHelper PRIVATE KeyKeyCore)
+    if(MSVC)
+        target_link_options(KeyKeyPhraseHelper PRIVATE /RELEASE /OPT:REF /OPT:ICF)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -238,9 +291,10 @@ if(MSVC)
     target_compile_options(KeyKeyTSF PRIVATE /W3 /wd4996 /EHsc /Gy)
     target_link_options(KeyKeyTSF PRIVATE /RELEASE /OPT:REF /OPT:ICF)
 endif()
-if(KEYKEY_IS_X64)
-    # Compile the Medium-IL UWP UI broker entry point (KeyKeyRunUiHostW) into KeyKeyTSF64.dll
-    # so the 6 popup classes are compiled once instead of duplicated in a standalone native EXE.
+if(KEYKEY_IS_64BIT)
+    # Compile the Medium-IL UWP UI broker entry point (KeyKeyRunUiHostW) into 64-bit TSF DLLs
+    # (KeyKeyTSF64.dll on x64 and KeyKeyTSF_arm64.dll on ARM64) so the 6 popup classes are
+    # compiled once instead of duplicated in a standalone native EXE.
     target_sources(KeyKeyTSF PRIVATE "${CMAKE_SOURCE_DIR}/WindowsModern/TSF/KeyKeyUIHost.cpp")
 endif()
 
@@ -248,8 +302,22 @@ endif()
 # 5. Modernized .NET Framework 4.8 Preferences, UIHost & Uninstaller (x64)
 # ---------------------------------------------------------------------------
 if(KEYKEY_IS_X64)
+    set(KEYKEY_VSWHERE_ROSLYN_HINTS "")
+    set(_KEYKEY_VSWHERE_EXE "C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe")
+    if(EXISTS "${_KEYKEY_VSWHERE_EXE}")
+        execute_process(
+            COMMAND "${_KEYKEY_VSWHERE_EXE}" -latest -products * -property installationPath
+            OUTPUT_VARIABLE _KEYKEY_VS_ROOT
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        if(_KEYKEY_VS_ROOT AND EXISTS "${_KEYKEY_VS_ROOT}/MSBuild/Current/Bin/Roslyn/csc.exe")
+            list(APPEND KEYKEY_VSWHERE_ROSLYN_HINTS "${_KEYKEY_VS_ROOT}/MSBuild/Current/Bin/Roslyn")
+        endif()
+    endif()
     find_program(KEYKEY_CSC_EXE
         NAMES csc.exe
+        HINTS ${KEYKEY_VSWHERE_ROSLYN_HINTS}
         PATHS
             "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/MSBuild/Current/Bin/Roslyn"
             "C:/Program Files/Microsoft Visual Studio/2022/Professional/MSBuild/Current/Bin/Roslyn"
@@ -362,12 +430,16 @@ if(KEYKEY_IS_X64)
 
         set(INST_SRC_DIR "${CMAKE_SOURCE_DIR}/WindowsModern/Installer")
         set(UNINST_OUT_EXE "${CMAKE_BINARY_DIR}/KeyKeyUninstall.exe")
+        # Compile as AnyCPU (NOT anycpu32bitpreferred): runs as 64-bit x64 on x64 Windows
+        # and natively as ARM64 on Windows 11 22H2+ (.NET Framework 4.8.1), while allowing
+        # native ARM64 PowerShell to Assembly.Load KeyKeyWinNative.TsfHotSwapInterop without
+        # BadImageFormatException.
         add_custom_command(
             OUTPUT "${UNINST_OUT_EXE}"
             COMMAND "${KEYKEY_CSC_EXE}"
                 /nologo
                 /target:winexe
-                /platform:x64
+                /platform:anycpu
                 /optimize+
                 /utf8output
                 ${KEYKEY_CSC_DETERMINISTIC_FLAG}

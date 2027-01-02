@@ -3,17 +3,25 @@ setlocal
 set "ARCH=%~1"
 if "%ARCH%"=="" set "ARCH=x64"
 
+if /i "%ARCH%"=="arm64" (
+    set "VS_REQ_COMP=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+) else (
+    set "VS_REQ_COMP=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+)
+
 set "VS_ROOT="
 if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
-    for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%i"
+    for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires %VS_REQ_COMP% -property installationPath`) do set "VS_ROOT=%%i"
 )
 if not defined VS_ROOT (
-    if exist "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" (
-        set "VS_ROOT=C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools"
+    if /i not "%ARCH%"=="arm64" (
+        if exist "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" (
+            set "VS_ROOT=C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools"
+        )
     )
 )
 if not defined VS_ROOT (
-    echo ERROR: No Visual Studio installation with the MSVC x86/x64 C++ toolset was found. 1>&2
+    echo ERROR: No Visual Studio installation with MSVC toolset component %VS_REQ_COMP% was found. 1>&2
     exit /b 1
 )
 if not exist "%VS_ROOT%\VC\Auxiliary\Build\vcvarsall.bat" (
@@ -46,10 +54,23 @@ if errorlevel 1 (
 
 if /i "%ARCH%"=="x64" (
     set "VCVARS_ARCH=amd64"
+    set "CMAKE_ARCH=x64"
     set "BUILD_DIR=%~dp0..\build-x64"
-) else (
+) else if /i "%ARCH%"=="arm64" (
+    if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" (
+        set "VCVARS_ARCH=arm64"
+    ) else (
+        set "VCVARS_ARCH=amd64_arm64"
+    )
+    set "CMAKE_ARCH=arm64"
+    set "BUILD_DIR=%~dp0..\build-arm64"
+) else if /i "%ARCH%"=="x86" (
     set "VCVARS_ARCH=x86"
+    set "CMAKE_ARCH=x86"
     set "BUILD_DIR=%~dp0..\build-x86"
+) else (
+    echo ERROR: Unsupported architecture "%ARCH%". Expected x64, x86, or arm64. 1>&2
+    exit /b 1
 )
 if not "%~2"=="" set "BUILD_DIR=%~f2"
 
@@ -58,7 +79,7 @@ if errorlevel 1 exit /b %errorlevel%
 
 set "PATH=%VS_ROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VS_ROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
 
-cmake -G Ninja -S "%~dp0.." -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=Release
+cmake -G Ninja -S "%~dp0.." -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=Release -DKEYKEY_ARCH=%CMAKE_ARCH%
 if errorlevel 1 exit /b %errorlevel%
 
 if "%~3"=="" (

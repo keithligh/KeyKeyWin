@@ -1,0 +1,204 @@
+name: Experimental Windows on ARM (ARM64) Build & Pre-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: 'Publish clearly labeled GitHub Pre-release (arm64-experimental-v<ver>; never replaces Latest)'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-x64-x86-handoff:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchains (x64 & x86 MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build x64 (Rust core, TSF64, PhraseHelper, Preferences, UIHost, AnyCPU Uninstall, Cooker)
+        shell: cmd
+        run: Tools\Build-KeyKeyWin.bat x64
+
+      - name: Cook 2026 KeyKeyLexicon.klm
+        shell: pwsh
+        run: |
+          python Tools\BuildDatabase.py --cooker build-x64\KeyKeyDbCooker.exe --repo-root . --output build\data\Databases\KeyKey.db
+
+      - name: Build x86 (Win32 WOW64 support)
+        shell: cmd
+        run: Tools\Build-KeyKeyWin.bat x86
+
+      - name: Upload minimal x64/x86/KLM handoff artifact for ARM64 runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyKeyWin-Arm64-Handoff
+          retention-days: 1
+          path: |
+            build-x64/KeyKeyTSF64.dll
+            build-x64/KeyKeyPhraseHelper.dll
+            build-x64/KeyKeyPreferences.exe
+            build-x64/KeyKeyUIHost.exe
+            build-x64/KeyKeyUninstall.exe
+            build-x64/generated/KeyKeyVersionInfo.g.cs
+            build-x64/generated/KeyKeyInstaller.app.manifest
+            build-x86/KeyKeyTSF32.dll
+            build/data/Databases/KeyKeyLexicon.klm
+
+  build-and-test-arm64:
+    needs: build-x64-x86-handoff
+    runs-on: windows-11-arm
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download x64/x86/KLM handoff artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: KeyKeyWin-Arm64-Handoff
+          path: .
+
+      - name: Install Rust ARM64 MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Run Rust unit tests (aarch64-pc-windows-msvc)
+        shell: pwsh
+        run: cargo test --manifest-path EngineRust/Cargo.toml --target aarch64-pc-windows-msvc
+
+      - name: Build native ARM64 TSF & test binaries
+        shell: cmd
+        run: Tools\Build-KeyKeyWin.bat arm64
+
+      - name: Run native ARM64 CTest suite (KeyKeyCoreTests & KeyKeyTsfTests)
+        shell: pwsh
+        run: ctest --test-dir build-arm64 --output-on-failure
+
+      - name: Build & verify ARM64X pure forwarder (KeyKeyTSF64.dll)
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File Tools\Build-Arm64XForwarder.ps1
+
+      - name: Stage Experimental ARM64 Setup, Portable ZIP, SHA256SUMS & ReleaseNotes
+        shell: pwsh
+        run: |
+          $cmakeTxt = Get-Content -LiteralPath "CMakeLists.txt" -Raw -Encoding UTF8
+          if ($cmakeTxt -notmatch 'project\(KeyKeyWin VERSION (\d+\.\d+\.\d+)\s') {
+            throw "Unable to parse KeyKeyWin project version from CMakeLists.txt"
+          }
+          $ver = $Matches[1]
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File Packaging\Windows\Stage-Distribution.ps1 -ReleaseVersion $ver -Arm64Experimental
+
+      - name: Verify live dual-arch ARM64 + emulated x64 forwarder loading
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File Tools\Build-Arm64XForwarder.ps1 -VerifyStagedDir dist\KeyKeyWin-arm64-experimental
+
+      - name: Scan staged experimental ARM64 artifacts with Microsoft Defender (MpCmdRun)
+        shell: pwsh
+        run: |
+          $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path -LiteralPath $mp)) {
+            $platRoot = Join-Path $env:ProgramData "Microsoft\Windows Defender\Platform"
+            if (Test-Path -LiteralPath $platRoot) {
+              $cand = Get-ChildItem -LiteralPath $platRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+              if ($cand) { $mp = Join-Path $cand.FullName "MpCmdRun.exe" }
+            }
+          }
+          if (-not (Test-Path -LiteralPath $mp)) {
+            Write-Host "MpCmdRun.exe not present on runner; skipping local Defender scan."
+          } else {
+            & $mp -SignatureUpdate | Out-Null
+            $targets = @(Get-ChildItem -Path "dist\KeyKeyWin-Setup-*-arm64-experimental.exe","dist\KeyKeyWin-Portable-*-arm64-experimental.zip")
+            foreach ($target in $targets) {
+              $out = (& $mp -Scan -ScanType 3 -File $target.FullName -DisableRemediation 2>&1 | Out-String)
+              Write-Host "MpCmdRun [$($target.Name)] (exit=$LASTEXITCODE): $($out.Trim())"
+              if ($LASTEXITCODE -eq 2 -or $out -match 'found\s+[1-9]\d*\s+threats' -or $out -match 'Threat\s*:') {
+                throw "Microsoft Defender flagged staged experimental artifact '$($target.Name)':`n$out"
+              }
+            }
+          }
+
+      - name: Upload experimental ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyKeyWin-Windows11-Arm64-Experimental-Artifacts
+          path: |
+            dist/KeyKeyWin-Setup-*-arm64-experimental.exe
+            dist/KeyKeyWin-Portable-*-arm64-experimental.zip
+            dist/SHA256SUMS-arm64-experimental.txt
+            dist/ReleaseNotes-arm64-experimental.md
+
+  publish-prerelease:
+    needs: build-and-test-arm64
+    if: ${{ inputs.publish_prerelease == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository (version SSOT)
+        uses: actions/checkout@v4
+
+      - name: Download experimental ARM64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: KeyKeyWin-Windows11-Arm64-Experimental-Artifacts
+          path: dist
+
+      - name: Generate GitHub build provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/KeyKeyWin-Setup-*-arm64-experimental.exe
+            dist/KeyKeyWin-Portable-*-arm64-experimental.zip
+
+      - name: Resolve experimental pre-release tag and title
+        id: release_meta
+        shell: bash
+        run: |
+          VER=$(sed -nE 's/^project\(KeyKeyWin VERSION ([0-9]+\.[0-9]+\.[0-9]+)[[:space:]].*/\1/p' CMakeLists.txt | head -n 1)
+          if [ -z "$VER" ]; then
+            echo "Unable to parse KeyKeyWin version from CMakeLists.txt" >&2
+            exit 1
+          fi
+          TITLE=$(head -n 1 dist/ReleaseNotes-arm64-experimental.md | sed -E 's/^\xef\xbb\xbf//; s/^#+[[:space:]]+//; s/\r$//')
+          if [ -z "$TITLE" ]; then
+            TITLE="KeyKey for Windows 11 v${VER} (Experimental ARM64 / Unofficial)"
+          fi
+          echo "tag=arm64-experimental-v${VER}" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Experimental ARM64 GitHub Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.release_meta.outputs.title }}
+          body_path: dist/ReleaseNotes-arm64-experimental.md
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          files: |
+            dist/KeyKeyWin-Setup-*-arm64-experimental.exe
+            dist/KeyKeyWin-Portable-*-arm64-experimental.zip
+            dist/SHA256SUMS-arm64-experimental.txt

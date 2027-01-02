@@ -1955,10 +1955,30 @@ namespace KeyKeyInstaller
                         }
                         try { File.Delete(probeFile); } catch { }
 
+                        // Verify process-architecture DLL selection for both x64 and native ARM64 AnyCPU runs
+                        // (on Windows 11 22H2+ ARM64, /platform:anycpu .NET 4.8.1 runs natively as ARM64 and
+                        // cannot LoadLibraryW an x64 KeyKeyPhraseHelper.dll).
+                        string selX64 = SelfTestNative.SelectLockTestDllPath(selfDir, helperDllPath, false);
+                        if (!string.Equals(selX64, helperDllPath, StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("SelectLockTestDllPath(isNativeArm64=false) did not return KeyKeyPhraseHelper.dll: " + selX64);
+                        string simArmDir = Path.Combine(lockBase, "arm64_sel_with_sib");
+                        string simNoArmDir = Path.Combine(lockBase, "arm64_sel_no_sib");
+                        Directory.CreateDirectory(simArmDir);
+                        Directory.CreateDirectory(simNoArmDir);
+                        string fakeArmSib = Path.Combine(simArmDir, "KeyKeyTSF_arm64.dll");
+                        File.WriteAllText(fakeArmSib, "arm64", new UTF8Encoding(false));
+                        if (!string.Equals(SelfTestNative.SelectLockTestDllPath(simArmDir, helperDllPath, true), fakeArmSib, StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("SelectLockTestDllPath(isNativeArm64=true) did not prefer sibling KeyKeyTSF_arm64.dll.");
+                        string expectedSysFallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "version.dll");
+                        if (!string.Equals(SelfTestNative.SelectLockTestDllPath(simNoArmDir, helperDllPath, true), expectedSysFallback, StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("SelectLockTestDllPath(isNativeArm64=true) did not fall back to System32\\version.dll when KeyKeyTSF_arm64.dll is absent.");
+
+                        string lockTestSrcDll = SelfTestNative.SelectLockTestDllPath(
+                            selfDir, helperDllPath, SelfTestNative.IsCurrentProcessNativeArm64());
                         string simDll = Path.Combine(simRt, "KeyKeyTSF64.dll");
                         string simExe = Path.Combine(simInstall, "KeyKeyUninstall.exe");
                         string simKlm = Path.Combine(simRt, "KeyKeyLexicon.klm");
-                        File.Copy(helperDllPath, simDll, true);
+                        File.Copy(lockTestSrcDll, simDll, true);
                         File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ping.exe"), simExe, true);
                         File.WriteAllText(simKlm, "klm", new UTF8Encoding(false));
 
@@ -2215,6 +2235,8 @@ namespace KeyKeyInstaller
                     string[] siblingBinaries = new[]
                     {
                         "KeyKeyTSF64.dll",
+                        "KeyKeyTSF_arm64.dll",
+                        "KeyKeyTSF_x64.dll",
                         "KeyKeyTSF32.dll",
                         "KeyKeyUIHost.exe",
                         "KeyKeyPreferences.exe"
@@ -2256,6 +2278,49 @@ namespace KeyKeyInstaller
 
             [DllImport("kernel32.dll", SetLastError = true)]
             internal static extern bool CloseHandle(IntPtr hObject);
+
+            [DllImport("kernel32.dll", ExactSpelling = true)]
+            private static extern IntPtr GetCurrentProcess();
+
+            [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+            private static extern bool IsWow64Process2(IntPtr hProcess, out ushort pProcessMachine, out ushort pNativeMachine);
+
+            internal static bool IsCurrentProcessNativeArm64()
+            {
+                try
+                {
+                    ushort procMachine;
+                    ushort nativeMachine;
+                    if (IsWow64Process2(GetCurrentProcess(), out procMachine, out nativeMachine))
+                    {
+                        return procMachine == 0 && nativeMachine == 0xAA64;
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                }
+                catch
+                {
+                }
+                return false;
+            }
+
+            internal static string SelectLockTestDllPath(string selfDir, string helperDllPath, bool isNativeArm64Process)
+            {
+                if (!isNativeArm64Process)
+                {
+                    return helperDllPath;
+                }
+                if (!string.IsNullOrWhiteSpace(selfDir))
+                {
+                    string arm64Sibling = Path.Combine(selfDir, "KeyKeyTSF_arm64.dll");
+                    if (File.Exists(arm64Sibling))
+                    {
+                        return arm64Sibling;
+                    }
+                }
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "version.dll");
+            }
 
             [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
             internal static extern IntPtr LoadLibraryW(string lpLibFileName);

@@ -8,13 +8,46 @@ param(
     [string]$RepoRoot = "",
     [string]$BuildX64 = "",
     [string]$BuildX86 = "",
+    [string]$BuildArm64 = "",
+    [string]$Arm64XForwarderDll = "",
     [string]$DataDir = "",
     [string]$OutDir = "",
     [string]$ReleaseVersion = "",
+    [switch]$Arm64Experimental,
     [switch]$SkipStagedSelfTests
 )
 
 $ErrorActionPreference = "Stop"
+
+function Commit-FileAtomic {
+    param(
+        [string]$TempPath,
+        [string]$FinalPath
+    )
+    if (-not (Test-Path -LiteralPath $TempPath) -or ((Get-Item -LiteralPath $TempPath).Length -le 0)) {
+        throw "Refusing atomic commit of missing or empty temp artifact: $TempPath"
+    }
+    $destDir = Split-Path -Parent $FinalPath
+    if (-not (Test-Path -LiteralPath $destDir)) {
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    }
+    $maxAttempts = 5
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            if (Test-Path -LiteralPath $FinalPath) {
+                [System.IO.File]::Replace($TempPath, $FinalPath, [NullString]::Value, $true)
+            } else {
+                [System.IO.File]::Move($TempPath, $FinalPath)
+            }
+            return
+        } catch {
+            if ($attempt -ge $maxAttempts) {
+                throw
+            }
+            Start-Sleep -Milliseconds (100 * $attempt)
+        }
+    }
+}
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $RepoRoot) { $RepoRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path }
@@ -27,10 +60,18 @@ if ([string]::IsNullOrWhiteSpace($ReleaseVersion)) {
     $ReleaseVersion = $Matches[1]
 }
 
-if (-not $BuildX64) { $BuildX64 = Join-Path $RepoRoot "build-x64" }
-if (-not $BuildX86) { $BuildX86 = Join-Path $RepoRoot "build-x86" }
-if (-not $DataDir)  { $DataDir  = Join-Path $RepoRoot "build\data" }
-if (-not $OutDir)   { $OutDir   = Join-Path $RepoRoot "dist\KeyKeyWin" }
+if (-not $BuildX64)   { $BuildX64   = Join-Path $RepoRoot "build-x64" }
+if (-not $BuildX86)   { $BuildX86   = Join-Path $RepoRoot "build-x86" }
+if (-not $BuildArm64) { $BuildArm64 = Join-Path $RepoRoot "build-arm64" }
+if (-not $Arm64XForwarderDll) { $Arm64XForwarderDll = Join-Path $BuildArm64 "arm64x\KeyKeyTSF64.dll" }
+if (-not $DataDir)    { $DataDir    = Join-Path $RepoRoot "build\data" }
+if (-not $OutDir) {
+    $OutDir = if ($Arm64Experimental) {
+        Join-Path $RepoRoot "dist\KeyKeyWin-arm64-experimental"
+    } else {
+        Join-Path $RepoRoot "dist\KeyKeyWin"
+    }
+}
 if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
     $OutDir = Join-Path (Get-Location).Path $OutDir
 }
@@ -40,6 +81,14 @@ $distRoot = Split-Path -Parent $OutDir
 
 $genVerCs = Join-Path $BuildX64 "generated\KeyKeyVersionInfo.g.cs"
 $genInstManifest = Join-Path $BuildX64 "generated\KeyKeyInstaller.app.manifest"
+
+if ($Arm64Experimental -and (-not (Test-Path -LiteralPath $Arm64XForwarderDll) -or ((Get-Item -LiteralPath $Arm64XForwarderDll).Length -le 0))) {
+    $fwdBuilder = Join-Path $RepoRoot "Tools\Build-Arm64XForwarder.ps1"
+    if (-not (Test-Path -LiteralPath $fwdBuilder)) {
+        throw "ARM64X forwarder builder script missing: $fwdBuilder"
+    }
+    & $fwdBuilder -RepoRoot $RepoRoot -BuildArm64 $BuildArm64 -OutDll $Arm64XForwarderDll
+}
 
 $requiredFiles = @(
     (Join-Path $BuildX64 "KeyKeyTSF64.dll"),
@@ -59,6 +108,12 @@ $requiredFiles = @(
     (Join-Path $RepoRoot "LICENSE.txt"),
     (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md")
 )
+if ($Arm64Experimental) {
+    $requiredFiles += @(
+        (Join-Path $BuildArm64 "KeyKeyTSF_arm64.dll"),
+        $Arm64XForwarderDll
+    )
+}
 
 foreach ($f in $requiredFiles) {
     if (-not (Test-Path $f) -or ((Get-Item $f).Length -le 0)) {
@@ -140,10 +195,17 @@ if (Test-Path $OutDir) {
 
 New-Item -ItemType Directory -Path (Join-Path $OutDir "Databases") -Force | Out-Null
 
-# Stage strictly the 9 script-free runtime & attribution files first so KeyKeyPayload.tar.gz inside
+# Stage strictly the script-free runtime & attribution files first so KeyKeyPayload*.tar.gz inside
 # KeyKeyWin-Setup-*.exe contains ZERO .cmd/.ps1/.cs files (portable scripts are added to $OutDir after packing).
+# Standard mode stages exact 9 files; -Arm64Experimental stages 11 files (ARM64X KeyKeyTSF64.dll + sibling ARM64/x64 DLLs).
 # Built-in Relaxhk.cin and NewYale.cin are already embedded inside Databases\KeyKeyLexicon.klm (SEC_AUX_BLOB).
-Copy-Item (Join-Path $BuildX64 "KeyKeyTSF64.dll") -Destination $OutDir -Force
+if ($Arm64Experimental) {
+    Copy-Item -LiteralPath $Arm64XForwarderDll -Destination (Join-Path $OutDir "KeyKeyTSF64.dll") -Force
+    Copy-Item -LiteralPath (Join-Path $BuildArm64 "KeyKeyTSF_arm64.dll") -Destination (Join-Path $OutDir "KeyKeyTSF_arm64.dll") -Force
+    Copy-Item -LiteralPath (Join-Path $BuildX64 "KeyKeyTSF64.dll") -Destination (Join-Path $OutDir "KeyKeyTSF_x64.dll") -Force
+} else {
+    Copy-Item (Join-Path $BuildX64 "KeyKeyTSF64.dll") -Destination $OutDir -Force
+}
 Copy-Item (Join-Path $BuildX86 "KeyKeyTSF32.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX64 "KeyKeyPhraseHelper.dll") -Destination $OutDir -Force
 Copy-Item (Join-Path $BuildX64 "KeyKeyPreferences.exe") -Destination $OutDir -Force
@@ -162,21 +224,35 @@ foreach ($managedExe in @("KeyKeyPreferences.exe", "KeyKeyUIHost.exe", "KeyKeyUn
     }
 }
 
-foreach ($binName in @("KeyKeyTSF64.dll", "KeyKeyTSF32.dll", "KeyKeyPhraseHelper.dll", "KeyKeyPreferences.exe", "KeyKeyUIHost.exe", "KeyKeyUninstall.exe")) {
+$signTargets = if ($Arm64Experimental) {
+    @("KeyKeyTSF64.dll", "KeyKeyTSF_arm64.dll", "KeyKeyTSF_x64.dll", "KeyKeyTSF32.dll", "KeyKeyPhraseHelper.dll", "KeyKeyPreferences.exe", "KeyKeyUIHost.exe", "KeyKeyUninstall.exe")
+} else {
+    @("KeyKeyTSF64.dll", "KeyKeyTSF32.dll", "KeyKeyPhraseHelper.dll", "KeyKeyPreferences.exe", "KeyKeyUIHost.exe", "KeyKeyUninstall.exe")
+}
+foreach ($binName in $signTargets) {
     Invoke-OptionalCodeSign -TargetPath (Join-Path $OutDir $binName)
 }
 
 # Build compressed script-free POSIX USTAR .tar.gz payload archive for the KKTG2026 PE EOF overlay
 # (keeps Setup .text pure unpacked IL AND eliminates EOF PK\x05\x06 ZipSfx dropper classification).
-$payloadTarGz = Join-Path $BuildX64 "KeyKeyPayload.tar.gz"
+$payloadTarName = if ($Arm64Experimental) { "KeyKeyPayload-arm64-experimental.tar.gz" } else { "KeyKeyPayload.tar.gz" }
+$payloadTarGz = Join-Path $BuildX64 $payloadTarName
 if (Test-Path $payloadTarGz) { Remove-Item -Path $payloadTarGz -Force }
 & $uninstTool --pack-payload-targz $OutDir $payloadTarGz | Out-Null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $payloadTarGz)) {
-    throw "Failed to build KeyKeyPayload.tar.gz (exit code $LASTEXITCODE)."
+    throw "Failed to build $payloadTarName (exit code $LASTEXITCODE)."
 }
 
-# Locate C# compiler (.NET Framework 4.8 Roslyn / inbox csc.exe)
-$cscCandidates = @(
+# Locate C# compiler (.NET Framework 4.8 Roslyn via vswhere first for VS 2026/2022/2019, then inbox csc.exe)
+$cscCandidates = @()
+$vswhereExe = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path -LiteralPath $vswhereExe) {
+    $vsLatestRoot = (& $vswhereExe -latest -products * -property installationPath 2>$null | Select-Object -First 1)
+    if ($vsLatestRoot) {
+        $cscCandidates += (Join-Path $vsLatestRoot.Trim() "MSBuild\Current\Bin\Roslyn\csc.exe")
+    }
+}
+$cscCandidates += @(
     "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
     "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe",
@@ -190,130 +266,142 @@ $cscCandidates = @(
 )
 $cscExe = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $cscExe) {
-    throw "csc.exe not found; cannot build single-file KeyKeyWin-Setup-$ReleaseVersion.exe"
+    throw "csc.exe not found; cannot build single-file Setup executable"
 }
 
-# Remove any older staged Setup/Portable version files so dist\ stays single-version SSOT.
-Get-ChildItem -LiteralPath $distRoot -Filter "KeyKeyWin-Setup-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-Get-ChildItem -LiteralPath $distRoot -Filter "KeyKeyWin-Portable-*-win11.zip" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-
-$setupOut = Join-Path $distRoot "KeyKeyWin-Setup-$ReleaseVersion.exe"
-if (Test-Path $setupOut) { Remove-Item -Path $setupOut -Force }
+# Remove older staged files strictly within this channel (standard x64 vs experimental ARM64) so dist\ stays clean.
+if ($Arm64Experimental) {
+    Get-ChildItem -LiteralPath $distRoot -Filter "KeyKeyWin-Setup-*-arm64-experimental.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $distRoot -Filter "KeyKeyWin-Portable-*-arm64-experimental.zip" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    $setupOut = Join-Path $distRoot "KeyKeyWin-Setup-$ReleaseVersion-arm64-experimental.exe"
+} else {
+    Get-ChildItem -LiteralPath $distRoot -Filter "KeyKeyWin-Setup-*.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "*-arm64-experimental.exe" } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $distRoot -Filter "KeyKeyWin-Portable-*-win11.zip" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    $setupOut = Join-Path $distRoot "KeyKeyWin-Setup-$ReleaseVersion.exe"
+}
 
 $instSrc = Join-Path $RepoRoot "WindowsModern\Installer"
 $prefSrc = Join-Path $RepoRoot "WindowsModern\Preferences"
 $iconPath = Join-Path $RepoRoot "WindowsModern\Resources\KeyKey.ico"
 
-$cscArgs = @(
-    "/nologo",
-    "/target:winexe",
-    "/platform:x64",
-    "/optimize+",
-    "/utf8output"
-)
-if ($cscExe -match 'Roslyn') {
-    $cscArgs += "/deterministic"
-}
-$cscArgs += @(
-    "/win32manifest:$genInstManifest",
-    "/win32icon:$iconPath",
-    "/resource:$iconPath,KeyKey.ico",
-    "/out:$setupOut",
-    "/r:System.dll",
-    "/r:System.Drawing.dll",
-    "/r:System.Windows.Forms.dll",
-    "/r:System.Xml.dll",
-    "/r:System.IO.Compression.dll",
-    "/r:System.IO.Compression.FileSystem.dll",
-    $genVerCs,
-    "$instSrc\KeyKeySetup.cs",
-    "$instSrc\TsfHotSwapInterop.cs",
-    "$prefSrc\PlistStore.cs",
-    "$prefSrc\CinHelper.cs",
-    "$prefSrc\WinFormsDpiHelper.cs"
-)
-
-$hadCscLib = Test-Path Env:\LIB
-$savedCscLib = $env:LIB
+$setupTmp = Join-Path $distRoot ("KeyKeyWin-Setup.tmp." + $PID + "." + [Guid]::NewGuid().ToString("N") + ".exe")
 try {
-    if ($hadCscLib) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
-    & $cscExe @cscArgs
-    $cscExitCode = $LASTEXITCODE
-} finally {
-    if ($hadCscLib) { $env:LIB = $savedCscLib }
-    elseif (Test-Path Env:\LIB) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
-}
-if ($cscExitCode -ne 0) {
-    throw "Failed to compile single-file setup executable: $setupOut (exit code $cscExitCode)"
-}
+    $cscArgs = @(
+        "/nologo",
+        "/target:winexe",
+        "/platform:x64",
+        "/optimize+",
+        "/utf8output"
+    )
+    if ($cscExe -match 'Roslyn') {
+        $cscArgs += "/deterministic"
+    }
+    if ($Arm64Experimental) {
+        $cscArgs += "/define:KEYKEY_ARM64_EXPERIMENTAL"
+    }
+    $cscArgs += @(
+        "/win32manifest:$genInstManifest",
+        "/win32icon:$iconPath",
+        "/resource:$iconPath,KeyKey.ico",
+        "/out:$setupTmp",
+        "/r:System.dll",
+        "/r:System.Drawing.dll",
+        "/r:System.Windows.Forms.dll",
+        "/r:System.Xml.dll",
+        "/r:System.IO.Compression.dll",
+        "/r:System.IO.Compression.FileSystem.dll",
+        $genVerCs,
+        "$instSrc\KeyKeySetup.cs",
+        "$instSrc\TsfHotSwapInterop.cs",
+        "$prefSrc\PlistStore.cs",
+        "$prefSrc\CinHelper.cs",
+        "$prefSrc\WinFormsDpiHelper.cs"
+    )
 
-# Append verified KKTG2026 PE EOF overlay ([8B "KKTG2026"][8B Int64 length][32B SHA-256][payloadTarGz])
-# strictly at EndOfLastSection so .text remains pure unpacked IL (~400 KB, entropy < 6.4) with zero ZipSfx EOCD.
-$stubBytes = [System.IO.File]::ReadAllBytes($setupOut)
-if ($stubBytes.Length -lt 0x100 -or $stubBytes[0] -ne 0x4D -or $stubBytes[1] -ne 0x5A) {
-    throw "Compiled Setup stub '$setupOut' missing DOS MZ header."
-}
-$peOff = [System.BitConverter]::ToInt32($stubBytes, 0x3C)
-$numSec = [System.BitConverter]::ToUInt16($stubBytes, $peOff + 6)
-$optSize = [System.BitConverter]::ToUInt16($stubBytes, $peOff + 20)
-$secBase = $peOff + 24 + $optSize
-[long]$endOfSections = 0
-for ($si = 0; $si -lt $numSec; $si++) {
-    $o = $secBase + ($si * 40)
-    [long]$rawSize = [System.BitConverter]::ToUInt32($stubBytes, $o + 16)
-    [long]$rawPtr  = [System.BitConverter]::ToUInt32($stubBytes, $o + 20)
-    if ($rawSize -gt 0 -and ($rawPtr + $rawSize) -gt $endOfSections) {
-        $endOfSections = $rawPtr + $rawSize
+    $hadCscLib = Test-Path Env:\LIB
+    $savedCscLib = $env:LIB
+    try {
+        if ($hadCscLib) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
+        & $cscExe @cscArgs
+        $cscExitCode = $LASTEXITCODE
+    } finally {
+        if ($hadCscLib) { $env:LIB = $savedCscLib }
+        elseif (Test-Path Env:\LIB) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
+    }
+    if ($cscExitCode -ne 0) {
+        throw "Failed to compile single-file setup executable: $setupOut (exit code $cscExitCode)"
+    }
+
+    # Append verified KKTG2026 PE EOF overlay ([8B "KKTG2026"][8B Int64 length][32B SHA-256][payloadTarGz])
+    # strictly at EndOfLastSection so .text remains pure unpacked IL (~400 KB, entropy < 6.4) with zero ZipSfx EOCD.
+    $stubBytes = [System.IO.File]::ReadAllBytes($setupTmp)
+    if ($stubBytes.Length -lt 0x100 -or $stubBytes[0] -ne 0x4D -or $stubBytes[1] -ne 0x5A) {
+        throw "Compiled Setup stub '$setupTmp' missing DOS MZ header."
+    }
+    $peOff = [System.BitConverter]::ToInt32($stubBytes, 0x3C)
+    $numSec = [System.BitConverter]::ToUInt16($stubBytes, $peOff + 6)
+    $optSize = [System.BitConverter]::ToUInt16($stubBytes, $peOff + 20)
+    $secBase = $peOff + 24 + $optSize
+    [long]$endOfSections = 0
+    for ($si = 0; $si -lt $numSec; $si++) {
+        $o = $secBase + ($si * 40)
+        [long]$rawSize = [System.BitConverter]::ToUInt32($stubBytes, $o + 16)
+        [long]$rawPtr  = [System.BitConverter]::ToUInt32($stubBytes, $o + 20)
+        if ($rawSize -gt 0 -and ($rawPtr + $rawSize) -gt $endOfSections) {
+            $endOfSections = $rawPtr + $rawSize
+        }
+    }
+    if ($endOfSections -ne $stubBytes.Length) {
+        throw "Unexpected trailing bytes on compiled Setup stub '$setupTmp': EndOfLastSection=$endOfSections FileLength=$($stubBytes.Length)."
+    }
+    $payloadBytes = [System.IO.File]::ReadAllBytes($payloadTarGz)
+    $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $payloadHash = $shaAlg.ComputeHash($payloadBytes)
+    } finally {
+        $shaAlg.Dispose()
+    }
+    $magicBytes = [System.Text.Encoding]::ASCII.GetBytes("KKTG2026")
+    $lenBytes = [System.BitConverter]::GetBytes([Int64]$payloadBytes.Length)
+    $outFs = [System.IO.File]::Open($setupTmp, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $outFs.Write($magicBytes, 0, $magicBytes.Length)
+        $outFs.Write($lenBytes, 0, $lenBytes.Length)
+        $outFs.Write($payloadHash, 0, $payloadHash.Length)
+        $outFs.Write($payloadBytes, 0, $payloadBytes.Length)
+        $outFs.Flush($true)
+    } finally {
+        $outFs.Dispose()
+    }
+
+    # Stamp valid PE header checksum AFTER appending overlay (updates only CheckSum field without truncating overlay).
+    & $uninstTool --stamp-pe-checksum $setupTmp | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to stamp valid PE checksum on '$setupTmp' (exit code $LASTEXITCODE)."
+    }
+
+    Invoke-OptionalCodeSign -TargetPath $setupTmp
+    Commit-FileAtomic -TempPath $setupTmp -FinalPath $setupOut
+} finally {
+    if (Test-Path -LiteralPath $setupTmp) {
+        Remove-Item -LiteralPath $setupTmp -Force -ErrorAction SilentlyContinue
     }
 }
-if ($endOfSections -ne $stubBytes.Length) {
-    throw "Unexpected trailing bytes on compiled Setup stub '$setupOut': EndOfLastSection=$endOfSections FileLength=$($stubBytes.Length)."
-}
-$payloadBytes = [System.IO.File]::ReadAllBytes($payloadTarGz)
-$shaAlg = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $payloadHash = $shaAlg.ComputeHash($payloadBytes)
-} finally {
-    $shaAlg.Dispose()
-}
-$magicBytes = [System.Text.Encoding]::ASCII.GetBytes("KKTG2026")
-$lenBytes = [System.BitConverter]::GetBytes([Int64]$payloadBytes.Length)
-$outFs = [System.IO.File]::Open($setupOut, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-try {
-    $outFs.Write($magicBytes, 0, $magicBytes.Length)
-    $outFs.Write($lenBytes, 0, $lenBytes.Length)
-    $outFs.Write($payloadHash, 0, $payloadHash.Length)
-    $outFs.Write($payloadBytes, 0, $payloadBytes.Length)
-    $outFs.Flush($true)
-} finally {
-    $outFs.Dispose()
-}
 
-# Stamp valid PE header checksum AFTER appending overlay (updates only CheckSum field without truncating overlay).
-& $uninstTool --stamp-pe-checksum $setupOut | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to stamp valid PE checksum on '$setupOut' (exit code $LASTEXITCODE)."
-}
-
-Invoke-OptionalCodeSign -TargetPath $setupOut
-
-# Compiled-PE FileVersionInfo SSOT gate: verify every staged x64/x86 DLL/EXE and freshly built Setup
-# actually embeds the exact $ReleaseVersion compiled from CMakeLists.txt (catches stale build-x64 / build-x86).
+# Compiled-PE FileVersionInfo SSOT gate: verify every staged DLL/EXE and freshly built Setup
+# actually embeds the exact $ReleaseVersion compiled from CMakeLists.txt (catches stale builds).
 $expectedFileVer = "$ReleaseVersion.0"
 $expectedProdVer = "$ReleaseVersion-win11-2026"
 $peVersionTargets = @(
-    (Join-Path $OutDir "KeyKeyTSF64.dll"),
-    (Join-Path $OutDir "KeyKeyTSF32.dll"),
-    (Join-Path $OutDir "KeyKeyPhraseHelper.dll"),
-    (Join-Path $OutDir "KeyKeyPreferences.exe"),
-    (Join-Path $OutDir "KeyKeyUIHost.exe"),
-    (Join-Path $OutDir "KeyKeyUninstall.exe"),
+    ($signTargets | ForEach-Object { Join-Path $OutDir $_ }),
     $setupOut
-)
+) | ForEach-Object { $_ }
 foreach ($pePath in $peVersionTargets) {
     $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($pePath)
     if ($vi.FileVersion -ne $expectedFileVer -or $vi.ProductVersion -ne $expectedProdVer) {
-        throw "Compiled PE version mismatch on '$pePath': FileVersion='$($vi.FileVersion)' (expected '$expectedFileVer'), ProductVersion='$($vi.ProductVersion)' (expected '$expectedProdVer'). Rebuild x64/x86."
+        throw "Compiled PE version mismatch on '$pePath': FileVersion='$($vi.FileVersion)' (expected '$expectedFileVer'), ProductVersion='$($vi.ProductVersion)' (expected '$expectedProdVer'). Rebuild target architectures."
     }
 }
 
@@ -531,7 +619,7 @@ if ($env:LIB -ne '%LIB%') { throw "Invoke-KeyKeyAddType failed to restore LIB='%
     Remove-Item -LiteralPath $libSmokeScript -Force -ErrorAction SilentlyContinue
 }
 
-# Package portable zip archive & SHA256SUMS.txt for GitHub Releases
+# Package portable zip archive, release notes, & SHA256SUMS atomically (companions before completion manifest).
 $hadStageLib = Test-Path Env:\LIB
 $savedStageLib = $env:LIB
 try {
@@ -541,18 +629,95 @@ try {
     if ($hadStageLib) { $env:LIB = $savedStageLib }
     elseif (Test-Path Env:\LIB) { Remove-Item Env:\LIB -ErrorAction SilentlyContinue }
 }
-$portableZip = Join-Path $distRoot "KeyKeyWin-Portable-$ReleaseVersion-win11.zip"
-if (Test-Path $portableZip) { Remove-Item -Path $portableZip -Force }
-[System.IO.Compression.ZipFile]::CreateFromDirectory($OutDir, $portableZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
-
-$shaPath = Join-Path $distRoot "SHA256SUMS.txt"
-$shaLines = @()
-foreach ($artifact in @($setupOut, $portableZip)) {
-    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-    $shaLines += "$hash  $(Split-Path -Leaf $artifact)"
+$portableZip = if ($Arm64Experimental) {
+    Join-Path $distRoot "KeyKeyWin-Portable-$ReleaseVersion-arm64-experimental.zip"
+} else {
+    Join-Path $distRoot "KeyKeyWin-Portable-$ReleaseVersion-win11.zip"
 }
-[System.IO.File]::WriteAllLines($shaPath, $shaLines, (New-Object System.Text.UTF8Encoding($false)))
-Copy-Item -LiteralPath (Join-Path $scriptDir "ReleaseNotes.md") -Destination (Join-Path $distRoot "ReleaseNotes.md") -Force
+$portableTmp = Join-Path $distRoot ("KeyKeyWin-Portable.tmp." + $PID + "." + [Guid]::NewGuid().ToString("N") + ".zip")
+try {
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($OutDir, $portableTmp, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+    Commit-FileAtomic -TempPath $portableTmp -FinalPath $portableZip
+} finally {
+    if (Test-Path -LiteralPath $portableTmp) {
+        Remove-Item -LiteralPath $portableTmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$notesOut = if ($Arm64Experimental) {
+    Join-Path $distRoot "ReleaseNotes-arm64-experimental.md"
+} else {
+    Join-Path $distRoot "ReleaseNotes.md"
+}
+$notesTmp = Join-Path $distRoot ("ReleaseNotes.tmp." + $PID + "." + [Guid]::NewGuid().ToString("N") + ".md")
+try {
+    if ($Arm64Experimental) {
+        $expNotes = @'
+## KeyKey for Windows 11 v__VER__ (Experimental ARM64 / Unofficial)
+
+> **重要提示 / Important Notice:** 此版本為 **Windows 11 on ARM (ARM64) 實驗性預覽版（非官方支援）**。作者並無 Windows ARM64 實體機可供本地測試，此實驗版本**不會如正式 x64 版本般頻繁更新**。如使用標準 Intel / AMD x64 電腦，請改為下載 [最新正式版](https://github.com/keithligh/KeyKeyWin/releases/latest)。
+>
+> This is an **Experimental / Unofficial Windows 11 on ARM (ARM64) Pre-release**. The author does not own Windows on ARM hardware for local testing, and **this experimental build will not be updated as frequently as official x64 releases**. Standard Intel / AMD x64 PCs must download the [latest stable x64 release](https://github.com/keithligh/KeyKeyWin/releases/latest) instead.
+
+### 繁體中文
+
+- **架構說明（ARM64X 純轉發器）：**
+  - 原生 ARM64 應用程式（包括 Windows 11 開始功能表、設定、新版記事本、Edge ARM64 與 Office ARM64）會載入原生編譯的 `KeyKeyTSF_arm64.dll`（透過 ARM64X `KeyKeyTSF64.dll` 轉發）。
+  - 模擬執行的 x64 應用程式與 WOW64 x86 應用程式會自動轉發至 `KeyKeyTSF_x64.dll` 與 `KeyKeyTSF32.dll`。
+  - 標準 x64 電腦若誤執行本安裝程式，將自動阻擋並提示改用標準 x64 安裝檔。
+- **誠邀社群測試與回饋：**
+  - 歡迎擁有 Snapdragon / ARM64 Windows 11 電腦的用戶與貢獻者協助測試日常輸入、UWP / 開始功能表 / 記事本 / 瀏覽器與升級／解除安裝流程，並於 [GitHub Issue #48](https://github.com/keithligh/KeyKeyWin/issues/48) 分享測試結果或提交 PR。
+- **安裝後請重新啟動 Windows：** 安裝完成後請重新啟動電腦，再按 `Win + Space` 切換至 KeyKey。
+
+### English
+
+- **Architecture (ARM64X Pure Forwarder):**
+  - Native ARM64 apps (including Windows 11 Start Menu, Settings, New Notepad, Edge ARM64, and Office ARM64) load native `KeyKeyTSF_arm64.dll` through the ARM64X `KeyKeyTSF64.dll` forwarder.
+  - Emulated x64 and WOW64 x86 apps transparently route to `KeyKeyTSF_x64.dll` and `KeyKeyTSF32.dll`.
+  - Standard x64 PCs are blocked fail-closed with a prompt to download the official x64 installer.
+- **Community Testers & Contributors Welcome:**
+  - If you run Windows 11 on ARM (Snapdragon / ARM64), please test typing across Start Menu, Settings, Notepad, browsers, Office, and uninstall/upgrade flows, and share your findings or PRs on [GitHub Issue #48](https://github.com/keithligh/KeyKeyWin/issues/48).
+- **Reboot Required After Install:** Please reboot Windows after installation completes, then press `Win + Space` to select KeyKey.
+
+### 下載與校驗 / Downloads & Checksums
+
+- **Experimental ARM64 Installer:** `KeyKeyWin-Setup-__VER__-arm64-experimental.exe` (Windows 11 on ARM64 only)
+- **Experimental ARM64 Portable ZIP:** `KeyKeyWin-Portable-__VER__-arm64-experimental.zip`
+- **Checksums:** `SHA256SUMS-arm64-experimental.txt`
+
+KeyKeyWin created by Keith Li, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com/). MIT License.
+'@.Replace("__VER__", $ReleaseVersion)
+        [System.IO.File]::WriteAllText($notesTmp, $expNotes, $utf8NoBom)
+    } else {
+        Copy-Item -LiteralPath (Join-Path $scriptDir "ReleaseNotes.md") -Destination $notesTmp -Force
+    }
+    Commit-FileAtomic -TempPath $notesTmp -FinalPath $notesOut
+} finally {
+    if (Test-Path -LiteralPath $notesTmp) {
+        Remove-Item -LiteralPath $notesTmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$shaPath = if ($Arm64Experimental) {
+    Join-Path $distRoot "SHA256SUMS-arm64-experimental.txt"
+} else {
+    Join-Path $distRoot "SHA256SUMS.txt"
+}
+$shaTmp = Join-Path $distRoot ("SHA256SUMS.tmp." + $PID + "." + [Guid]::NewGuid().ToString("N") + ".txt")
+try {
+    $shaLines = @()
+    foreach ($artifact in @($setupOut, $portableZip)) {
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        $shaLines += "$hash  $(Split-Path -Leaf $artifact)"
+    }
+    [System.IO.File]::WriteAllLines($shaTmp, $shaLines, $utf8NoBom)
+    Commit-FileAtomic -TempPath $shaTmp -FinalPath $shaPath
+} finally {
+    if (Test-Path -LiteralPath $shaTmp) {
+        Remove-Item -LiteralPath $shaTmp -Force -ErrorAction SilentlyContinue
+    }
+}
 
 Write-Host "[Stage-Distribution] Staged Windows 11 bundle at: $OutDir"
 Write-Host "[Stage-Distribution] Built single-file GUI installer: $setupOut ($([math]::Round((Get-Item $setupOut).Length / 1MB, 2)) MiB)"

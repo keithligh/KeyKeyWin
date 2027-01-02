@@ -18,6 +18,10 @@ void DllRelease();
 LONG DllRefCount();
 
 HRESULT GetModuleFullPath(HINSTANCE hInst, std::wstring& outPath);
+// Remaps ARM64X pure-forwarder targets (KeyKeyTSF_arm64.dll / KeyKeyTSF_x64.dll) back to the
+// canonical sibling KeyKeyTSF64.dll forwarder when present so InprocServer32 & IconFile serve
+// both native ARM64 and emulated x64 hosts from a single registered path.
+std::wstring ResolveCanonicalRegistrationModulePath(const std::wstring& modulePath);
 HRESULT RegisterTextServiceServer(HINSTANCE hInst);
 HRESULT UnregisterTextServiceServer();
 

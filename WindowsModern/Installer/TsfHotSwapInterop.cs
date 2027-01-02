@@ -161,6 +161,71 @@ namespace KeyKeyWinNative
         private const uint TfIppFlagEnabled = 0x00000002;
         private const uint IlotUninstall = 0x00000001;
         private const uint IlotNoApplyToCurrentSession = 0x00000020;
+        private const ushort ImageFileMachineArm64 = 0xAA64;
+
+        [DllImport("kernel32.dll", EntryPoint = "GetCurrentProcess", ExactSpelling = true)]
+        private static extern IntPtr GetCurrentProcessForArch();
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        private static extern bool IsWow64Process2(IntPtr hProcess, out ushort pProcessMachine, out ushort pNativeMachine);
+
+        // Detects true Windows on ARM (ARM64) hardware even when invoked from an x64-emulated
+        // .NET Framework 4.8 process where PROCESSOR_ARCHITECTURE reports AMD64.
+        public static bool IsHostArm64()
+        {
+            try
+            {
+                ushort procMachine;
+                ushort nativeMachine;
+                if (IsWow64Process2(GetCurrentProcessForArch(), out procMachine, out nativeMachine))
+                {
+                    return nativeMachine == ImageFileMachineArm64;
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        // Fail-closed guard for optional ARM64X forwarder sibling DLLs (KeyKeyTSF_arm64.dll + KeyKeyTSF_x64.dll).
+        // Standard x64 packages contain neither file (hasArm64Pair = false). Experimental ARM64 packages require
+        // both non-empty sibling DLLs and an ARM64 Windows host (ARM64X PE cannot load on standard x64 Windows).
+        public static void ValidateOptionalArm64PayloadForHost(string sourceDir, bool isHostArm64, out bool hasArm64Pair)
+        {
+            hasArm64Pair = false;
+            if (string.IsNullOrWhiteSpace(sourceDir))
+                throw new ArgumentException("Source directory must not be empty.", "sourceDir");
+
+            string cleanSourceDir = Path.GetFullPath(sourceDir);
+            string arm64Dll = Path.Combine(cleanSourceDir, "KeyKeyTSF_arm64.dll");
+            string x64Dll = Path.Combine(cleanSourceDir, "KeyKeyTSF_x64.dll");
+            bool hasArm64File = File.Exists(arm64Dll);
+            bool hasX64File = File.Exists(x64Dll);
+            if (!hasArm64File && !hasX64File)
+            {
+                return;
+            }
+
+            if (!hasArm64File || !hasX64File ||
+                new FileInfo(arm64Dll).Length <= 0 ||
+                new FileInfo(x64Dll).Length <= 0)
+            {
+                throw new FileNotFoundException(
+                    "Incomplete experimental ARM64 package: both KeyKeyTSF_arm64.dll and KeyKeyTSF_x64.dll must be present and non-empty alongside KeyKeyTSF64.dll.");
+            }
+
+            if (!isHostArm64)
+            {
+                throw new PlatformNotSupportedException(
+                    "This experimental ARM64 build is for Windows 11 on ARM (ARM64) PCs only and cannot run on standard x64 PCs. Please download the standard x64 KeyKeyWin-Setup installer instead.");
+            }
+
+            hasArm64Pair = true;
+        }
 
         [ComImport]
         [Guid("71C6E74C-0F28-11D8-A82A-00065B84435C")]
@@ -4887,6 +4952,9 @@ namespace KeyKeyWinNative
                 }
             }
 
+            bool hasArm64Pair;
+            ValidateOptionalArm64PayloadForHost(cleanSourceDir, IsHostArm64(), out hasArm64Pair);
+
             string prevDll64 = null;
             string prevDll32 = null;
             CinAssociationSnapshot existingCinSnapshot = new CinAssociationSnapshot();
@@ -4917,6 +4985,11 @@ namespace KeyKeyWinNative
             Directory.CreateDirectory(Path.Combine(runtimeDir, "Databases"));
 
             File.Copy(Path.Combine(cleanSourceDir, "KeyKeyTSF64.dll"), Path.Combine(runtimeDir, "KeyKeyTSF64.dll"), true);
+            if (hasArm64Pair)
+            {
+                File.Copy(Path.Combine(cleanSourceDir, "KeyKeyTSF_arm64.dll"), Path.Combine(runtimeDir, "KeyKeyTSF_arm64.dll"), true);
+                File.Copy(Path.Combine(cleanSourceDir, "KeyKeyTSF_x64.dll"), Path.Combine(runtimeDir, "KeyKeyTSF_x64.dll"), true);
+            }
             File.Copy(Path.Combine(cleanSourceDir, "KeyKeyTSF32.dll"), Path.Combine(runtimeDir, "KeyKeyTSF32.dll"), true);
             File.Copy(Path.Combine(cleanSourceDir, "KeyKeyPhraseHelper.dll"), Path.Combine(runtimeDir, "KeyKeyPhraseHelper.dll"), true);
             File.Copy(Path.Combine(cleanSourceDir, "KeyKeyPreferences.exe"), Path.Combine(runtimeDir, "KeyKeyPreferences.exe"), true);
@@ -4975,6 +5048,13 @@ namespace KeyKeyWinNative
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                 PropagationFlags.None,
                 true);
+            GrantDirectorySidAccess(
+                runtimeDir,
+                RestrictedAppPackagesSid,
+                FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                false);
 
             // Stage top-level InstallDir\Databases\KeyKeyLexicon.klm via NTFS hard link (0 extra disk bytes, copy fallback).
             string topDbDir = Path.Combine(cleanInstallDir, "Databases");

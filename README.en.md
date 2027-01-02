@@ -132,6 +132,9 @@ While KeyKeyWin remains Cantonese-first with **Smart Cantonese (`NewYale`)** unt
 | [`KeyKeyWin-Portable-1.1.4-win11.zip`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.1.4/KeyKeyWin-Portable-1.1.4-win11.zip) | Portable archive with PowerShell install/uninstall scripts | `~19.2 MiB` |
 | [Latest Release (`v1.1.4`)](https://github.com/keithligh/KeyKeyWin/releases/latest) | Release notes & [`SHA256SUMS.txt`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.1.4/SHA256SUMS.txt) (exact byte sizes & SHA-256 checksums) | - |
 
+> [!NOTE]
+> **Experimental Windows on ARM (ARM64 · Unofficial Preview):** Opt-in **Experimental ARM64 / ARM64X Pre-releases** (`arm64-experimental-v*`) are published under [GitHub Releases](https://github.com/keithligh/KeyKeyWin/releases). Because the author does not own Windows on ARM hardware for local testing, ARM64 builds are **not officially supported and will be updated less frequently than official x64 releases** (standard Intel / AMD x64 PCs should always use the latest stable x64 release). Community testers and contributors on Snapdragon / ARM64 PCs are warmly invited to test and share feedback on [Issue #48](https://github.com/keithligh/KeyKeyWin/issues/48).
+
 ### 3-Step GUI Setup (Reboot Required After Install)
 
 1. **Download & run [`KeyKeyWin-Setup-1.1.4.exe`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.1.4/KeyKeyWin-Setup-1.1.4.exe)** *(if Windows SmartScreen prompts on an unsigned open-source `.exe`, click **More info** → **Run anyway**)*.

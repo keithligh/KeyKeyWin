@@ -627,12 +627,34 @@ HRESULT UnregisterTsfTipTreeAtRoot(HKEY machineOrUserRoot) {
     return firstError;
 }
 
+std::wstring ResolveCanonicalRegistrationModulePath(const std::wstring& modulePath) {
+    if (modulePath.empty()) {
+        return modulePath;
+    }
+    const size_t sepPos = modulePath.find_last_of(L"\\/");
+    if (sepPos == std::wstring::npos) {
+        return modulePath;
+    }
+    const std::wstring leaf = modulePath.substr(sepPos + 1);
+    if (_wcsicmp(leaf.c_str(), L"KeyKeyTSF_arm64.dll") != 0 &&
+        _wcsicmp(leaf.c_str(), L"KeyKeyTSF_x64.dll") != 0) {
+        return modulePath;
+    }
+    const std::wstring canonicalPath = modulePath.substr(0, sepPos + 1) + L"KeyKeyTSF64.dll";
+    const DWORD attrs = GetFileAttributesW(canonicalPath.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return canonicalPath;
+    }
+    return modulePath;
+}
+
 HRESULT RegisterTextServiceServer(HINSTANCE hInst) {
     std::wstring modulePath;
     HRESULT hr = GetModuleFullPath(hInst, modulePath);
     if (FAILED(hr)) {
         return hr;
     }
+    modulePath = ResolveCanonicalRegistrationModulePath(modulePath);
     HKEY hMachineClasses = nullptr;
     // Least privilege: open HKLM\SOFTWARE\Classes with KEY_READ only (never DELETE/KEY_WRITE
     // on the TrustedInstaller-owned parent key); subkey create/delete checks occur on CLSID\{CLSID}.

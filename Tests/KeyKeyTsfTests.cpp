@@ -2444,7 +2444,7 @@ int main(int argc, char* argv[]) {
 
 #ifdef _WIN64
         Expect(GetProcAddress(hDll, "KeyKeyRunUiHostW") != nullptr,
-               "x64 KeyKeyTSF64.dll exports KeyKeyRunUiHostW for managed KeyKeyUIHost.exe");
+               "64-bit TSF DLL exports KeyKeyRunUiHostW for managed KeyKeyUIHost.exe");
         {
             const auto* base = reinterpret_cast<const uint8_t*>(hDll);
             const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
@@ -2474,7 +2474,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             Expect(walkedImports && !foundAttachThreadInput,
-                   "x64 KeyKeyTSF64.dll PE64 Import Table does not import AttachThreadInput");
+                   "64-bit TSF DLL PE64 Import Table does not import AttachThreadInput");
         }
 #else
         Expect(GetProcAddress(hDll, "KeyKeyRunUiHostW") == nullptr,
@@ -3085,6 +3085,43 @@ int main(int argc, char* argv[]) {
         std::wstring selfPath;
         Expect(SUCCEEDED(GetModuleFullPath(nullptr, selfPath)) && !selfPath.empty(),
                "GetModuleFullPath retrieves current executable path cleanly");
+
+        // Verify ARM64X pure-forwarder registration path normalization (remaps KeyKeyTSF_arm64.dll /
+        // KeyKeyTSF_x64.dll -> sibling KeyKeyTSF64.dll only when that sibling exists as a regular file).
+        {
+            const std::filesystem::path canonRoot = tempUser / "registrar_canon_paths";
+            const std::filesystem::path withFwdDir = canonRoot / "with_forwarder";
+            const std::filesystem::path noFwdDir = canonRoot / "no_forwarder";
+            const std::filesystem::path dirCollisionDir = canonRoot / "dir_collision";
+            std::filesystem::remove_all(canonRoot, ec);
+            std::filesystem::create_directories(withFwdDir, ec);
+            std::filesystem::create_directories(noFwdDir, ec);
+            std::filesystem::create_directories(dirCollisionDir / "KeyKeyTSF64.dll", ec);
+            { std::ofstream(withFwdDir / "KeyKeyTSF64.dll", std::ios::binary) << "fwd"; }
+            { std::ofstream(withFwdDir / "KeyKeyTSF_arm64.dll", std::ios::binary) << "arm64"; }
+            { std::ofstream(withFwdDir / "KeyKeyTSF_x64.dll", std::ios::binary) << "x64"; }
+            { std::ofstream(withFwdDir / "KeyKeyTSF32.dll", std::ios::binary) << "x86"; }
+            { std::ofstream(noFwdDir / "KeyKeyTSF_arm64.dll", std::ios::binary) << "arm64"; }
+            { std::ofstream(dirCollisionDir / "KeyKeyTSF_arm64.dll", std::ios::binary) << "arm64"; }
+
+            const std::wstring expectedFwd = (withFwdDir / "KeyKeyTSF64.dll").wstring();
+            Expect(ResolveCanonicalRegistrationModulePath((withFwdDir / "KeyKeyTSF_arm64.dll").wstring()) == expectedFwd,
+                   "Section 8: ResolveCanonicalRegistrationModulePath remaps KeyKeyTSF_arm64.dll to sibling KeyKeyTSF64.dll");
+            Expect(ResolveCanonicalRegistrationModulePath((withFwdDir / "KEYKEYTSF_X64.DLL").wstring()) == expectedFwd,
+                   "Section 8: ResolveCanonicalRegistrationModulePath remaps KeyKeyTSF_x64.dll (case-insensitive) to sibling KeyKeyTSF64.dll");
+            Expect(ResolveCanonicalRegistrationModulePath(expectedFwd) == expectedFwd,
+                   "Section 8: ResolveCanonicalRegistrationModulePath leaves KeyKeyTSF64.dll unchanged");
+            const std::wstring dll32Path = (withFwdDir / "KeyKeyTSF32.dll").wstring();
+            Expect(ResolveCanonicalRegistrationModulePath(dll32Path) == dll32Path,
+                   "Section 8: ResolveCanonicalRegistrationModulePath leaves KeyKeyTSF32.dll unchanged");
+            const std::wstring standaloneArm64 = (noFwdDir / "KeyKeyTSF_arm64.dll").wstring();
+            Expect(ResolveCanonicalRegistrationModulePath(standaloneArm64) == standaloneArm64,
+                   "Section 8: ResolveCanonicalRegistrationModulePath leaves standalone KeyKeyTSF_arm64.dll unchanged without sibling forwarder");
+            const std::wstring dirCollisionArm64 = (dirCollisionDir / "KeyKeyTSF_arm64.dll").wstring();
+            Expect(ResolveCanonicalRegistrationModulePath(dirCollisionArm64) == dirCollisionArm64,
+                   "Section 8: ResolveCanonicalRegistrationModulePath ignores directory named KeyKeyTSF64.dll");
+            std::filesystem::remove_all(canonRoot, ec);
+        }
 
         std::wstring testSubkey = L"Software\\KeyKeyWin_RegistrarTest_" + std::to_wstring(GetCurrentProcessId());
         HKEY hTestRoot = nullptr;

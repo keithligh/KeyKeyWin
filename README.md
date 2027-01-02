@@ -132,6 +132,9 @@ KeyKeyWin 繼續堅持以 **智慧粵語（新耶魯 `NewYale`）** 作為預設
 | [`KeyKeyWin-Portable-1.1.4-win11.zip`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.1.4/KeyKeyWin-Portable-1.1.4-win11.zip) | 免安裝壓縮包（內附 PowerShell 安裝／移除腳本） | `~19.2 MiB` |
 | [最新版本下載頁（Releases）](https://github.com/keithligh/KeyKeyWin/releases/latest) | 版本更新紀錄與 [`SHA256SUMS.txt`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.1.4/SHA256SUMS.txt)（精確檔案大小與 SHA-256 校驗值） | - |
 
+> [!NOTE]
+> **Windows on ARM（ARM64 實驗性預覽版 · 非官方支援）：** 我們於 [GitHub Releases（Pre-releases）](https://github.com/keithligh/KeyKeyWin/releases) 提供選用的 **實驗性 ARM64 / ARM64X 預覽版**（標記 `arm64-experimental-v*`）。由於作者並無 Windows ARM64 實體機可供本地測試，此版本**並非官方支援版本，更新頻率亦會低於正式 x64 版本**；標準 Intel / AMD x64 電腦請維持下載正式版。非常歡迎擁有 Snapdragon / ARM64 Windows 11 筆電的朋友與貢獻者於 [Issue #48](https://github.com/keithligh/KeyKeyWin/issues/48) 協助測試及回饋意見！
+
 ### 3 步圖形介面安裝（安裝後請重新啟動 Windows）
 
 1. **下載並雙擊 [`KeyKeyWin-Setup-1.1.4.exe`](https://github.com/keithligh/KeyKeyWin/releases/download/v1.1.4/KeyKeyWin-Setup-1.1.4.exe)** *（由於屬未簽署的開源執行檔，若 Windows SmartScreen 彈出提示，按「**其他資訊**」→「**仍要執行**」即可）*。
