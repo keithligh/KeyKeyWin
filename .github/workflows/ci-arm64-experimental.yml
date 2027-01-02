@@ -60,6 +60,7 @@ jobs:
             build-x64/generated/KeyKeyInstaller.app.manifest
             build-x86/KeyKeyTSF32.dll
             build/data/Databases/KeyKeyLexicon.klm
+            build/data/Databases/KeyKey.db
 
   build-and-test-arm64:
     needs: build-x64-x86-handoff

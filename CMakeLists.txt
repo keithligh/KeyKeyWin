@@ -481,6 +481,10 @@ set(KEYKEY_COOKED_DATA_DIR "${CMAKE_SOURCE_DIR}/build/data")
 
 add_executable(KeyKeyCoreTests "${CMAKE_SOURCE_DIR}/Tests/KeyKeyCoreTests.cpp")
 target_link_libraries(KeyKeyCoreTests PRIVATE KeyKeyCore)
+add_dependencies(KeyKeyCoreTests KeyKeyTSF)
+target_compile_definitions(KeyKeyCoreTests PRIVATE
+    KEYKEY_TSF_DLL_NAME_TOKEN=$<TARGET_FILE_NAME:KeyKeyTSF>
+)
 add_test(NAME KeyKeyCoreTests COMMAND KeyKeyCoreTests "${KEYKEY_COOKED_DATA_DIR}")
 
 add_executable(KeyKeyTsfTests

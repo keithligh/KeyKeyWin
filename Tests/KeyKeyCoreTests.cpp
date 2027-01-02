@@ -28,6 +28,20 @@ using namespace KeyKeyWin;
 
 namespace {
 
+#define KEYKEY_STRINGIFY_IMPL(x) #x
+#define KEYKEY_STRINGIFY(x) KEYKEY_STRINGIFY_IMPL(x)
+#ifdef KEYKEY_TSF_DLL_NAME_TOKEN
+constexpr const char* kKeyKeyTsfDllName = KEYKEY_STRINGIFY(KEYKEY_TSF_DLL_NAME_TOKEN);
+#elif defined(_M_ARM64) || defined(__aarch64__)
+constexpr const char* kKeyKeyTsfDllName = "KeyKeyTSF_arm64.dll";
+#elif defined(_WIN64)
+constexpr const char* kKeyKeyTsfDllName = "KeyKeyTSF64.dll";
+#else
+constexpr const char* kKeyKeyTsfDllName = "KeyKeyTSF32.dll";
+#endif
+#undef KEYKEY_STRINGIFY
+#undef KEYKEY_STRINGIFY_IMPL
+
 int g_failures = 0;
 
 void Expect(bool cond, const std::string& label) {
@@ -664,12 +678,21 @@ int main(int argc, char* argv[]) {
         std::filesystem::create_directories(roUserDir, ec);
         std::filesystem::path srcDb = std::filesystem::path(dataDir) / "Databases" / "KeyKey.db";
         std::filesystem::path dstDb = roDataDir / "Databases" / "KeyKey.db";
-        std::filesystem::copy_file(srcDb, dstDb, std::filesystem::copy_options::overwrite_existing, ec);
-        SetFileAttributesW(dstDb.c_str(), FILE_ATTRIBUTE_READONLY);
+        std::error_code copyEc;
+        const bool dbCopied = std::filesystem::copy_file(
+            srcDb, dstDb, std::filesystem::copy_options::overwrite_existing, copyEc);
+        Expect(dbCopied && !copyEc,
+               std::string("Section 10: Copied cooked KeyKey.db fixture for read-only fallback test") +
+                   (copyEc ? (" (" + copyEc.message() + ")") : ""));
+        const bool markedReadOnly = dbCopied && !copyEc &&
+            (SetFileAttributesW(dstDb.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE);
+        Expect(markedReadOnly, "Section 10: Marked copied KeyKey.db fixture FILE_ATTRIBUTE_READONLY");
 
         {
             KeyKeyEngineRuntime roRt(roDataDir.wstring(), roUserDir.wstring(), "zh_TW", false);
-            Expect(roRt.isInitialized(), "Runtime initializes cleanly against FILE_ATTRIBUTE_READONLY KeyKey.db");
+            Expect(roRt.isInitialized(),
+                   std::string("Runtime initializes cleanly against FILE_ATTRIBUTE_READONLY KeyKey.db") +
+                       (roRt.lastError().empty() ? "" : (" (" + roRt.lastError() + ")")));
             Expect(roRt.setPrimaryInputMethod("SmartMandarin"), "Select SmartMandarin on read-only KeyKey.db");
             auto s = roRt.createSession();
             s->activate();
@@ -682,7 +705,9 @@ int main(int argc, char* argv[]) {
             s->deactivate();
         }
 
-        SetFileAttributesW(dstDb.c_str(), FILE_ATTRIBUTE_NORMAL);
+        if (dbCopied && !copyEc) {
+            SetFileAttributesW(dstDb.c_str(), FILE_ATTRIBUTE_NORMAL);
+        }
     }
 
     {
@@ -2163,7 +2188,7 @@ int main(int argc, char* argv[]) {
                "Section 23a: Opt-in experimental @CI: gwdw -> 廣東話");
         Expect(typeAndCommit("jhy") == L"\u5F35\u5B78\u53CB",
                "Section 23a: Opt-in experimental @CI: jhy -> 張學友");
-        // Reset back to default EnablePhonologicalAbbreviations=false for remaining Section 23a checks
+        // Explicitly disable EnablePhonologicalAbbreviations=false for remaining Section 23a baseline checks
         {
             std::ofstream optResetFs(cantoUser / "com.keykeywin.KeyKey.SmartCantonese.plist", std::ios::binary);
             optResetFs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -3904,18 +3929,33 @@ int main(int argc, char* argv[]) {
             // requires passing HMODULE (g_hInstance) and works with zero Local\ event or .keykey_evict_active.
             wchar_t selfExeBuf[MAX_PATH] = {};
             DWORD selfExeLen = GetModuleFileNameW(nullptr, selfExeBuf, MAX_PATH);
-            std::filesystem::path helperSrc = (selfExeLen > 0)
-                ? (std::filesystem::path(selfExeBuf).parent_path() / "KeyKeyPhraseHelper.dll")
+            std::filesystem::path runtimeDllSrc = (selfExeLen > 0 && selfExeLen < MAX_PATH)
+                ? (std::filesystem::path(selfExeBuf).parent_path() / kKeyKeyTsfDllName)
                 : std::filesystem::path();
-            Expect(!helperSrc.empty() && std::filesystem::exists(helperSrc, ec),
-                   "Section 29e: Located adjacent KeyKeyPhraseHelper.dll for <moduleDir>\\.keykey_evicted test");
+            std::error_code dllEc;
+            const bool runtimeDllFound =
+                !runtimeDllSrc.empty() && std::filesystem::exists(runtimeDllSrc, dllEc) && !dllEc;
+            Expect(runtimeDllFound,
+                   std::string("Section 29e: Located adjacent ") + kKeyKeyTsfDllName +
+                       " for <moduleDir>\\.keykey_evicted test");
             std::filesystem::path retiredDir = tempUser / "wave2b_retired_runtime";
-            std::filesystem::create_directories(retiredDir, ec);
-            std::filesystem::path retiredDll = retiredDir / "KeyKeyPhraseHelper.dll";
-            std::filesystem::copy_file(helperSrc, retiredDll, std::filesystem::copy_options::overwrite_existing, ec);
-            HMODULE hRetiredMod = LoadLibraryW(retiredDll.c_str());
+            std::error_code retiredDirEc;
+            std::filesystem::create_directories(retiredDir, retiredDirEc);
+            std::filesystem::path retiredDll = retiredDir / kKeyKeyTsfDllName;
+            std::error_code copyDllEc;
+            const bool dllCopied = runtimeDllFound && !retiredDirEc &&
+                std::filesystem::copy_file(
+                    runtimeDllSrc, retiredDll, std::filesystem::copy_options::overwrite_existing, copyDllEc) &&
+                !copyDllEc;
+            Expect(dllCopied,
+                   std::string("Section 29e: Copied ") + kKeyKeyTsfDllName +
+                       " into isolated retired runtime directory" +
+                       (copyDllEc ? (" (" + copyDllEc.message() + ")") : ""));
+            HMODULE hRetiredMod = dllCopied ? LoadLibraryW(retiredDll.c_str()) : nullptr;
+            const DWORD loadErr = hRetiredMod ? ERROR_SUCCESS : GetLastError();
             Expect(hRetiredMod != nullptr,
-                   "Section 29e: Loaded isolated runtime DLL copy for <moduleDir>\\.keykey_evicted verification");
+                   std::string("Section 29e: Loaded isolated runtime DLL copy for <moduleDir>\\.keykey_evicted verification") +
+                       (hRetiredMod ? "" : (" (GetLastError=" + std::to_string(loadErr) + ")")));
             if (hRetiredMod) {
                 Expect(!KeyKeyEngineRuntime::IsEvictionSignaled(hRetiredMod),
                        "Section 29e: IsEvictionSignaled(hModule) is false before <moduleDir>\\.keykey_evicted exists");
